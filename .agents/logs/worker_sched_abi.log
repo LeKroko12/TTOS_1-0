@@ -1,0 +1,17 @@
+Verstanden. Ich arbeite als OS-Worker für TTOS_1-0 und habe den Masterplan (`PLAN.md`) gelesen. Ziel ist ein 64-Bit-Kernel für x86_64 mit diesen Bausteinen:
+- Limine als Bootloader
+- Kern in C/C++ und Assembly
+- Rust-Module für TTFS, Netzwerk/Firewall und Sandbox
+- Userspace mit MicroPython/QuickJS, TT-UI und 7 Standard-Apps
+
+Der Build läuft über WSL2 und QEMU.
+
+Im Repo liegen bereits `kernel/`, `boot/`, `rust_modules/`, `userspace/`, `scripts/`, ein `Makefile` und ein gebautes `ttos-1.0.iso`. Noch ist nichts davon committet.
+
+Was soll ich als Nächstes tun? Zum Beispiel:
+- **Stand prüfen:** Bauen, in QEMU booten und abgleichen, welche Phase aus `docs/ROADMAP.md` schon erreicht ist
+- **Feature umsetzen:** etwa PMM/VMM, IDT/ISRs, Scheduler, Framebuffer-Compositor, ein Rust-Modul (TTFS, Firewall) oder eine App
+- **Bug suchen:** Triple-Fault, Boot-Problem, Build-Fehler
+- **Code-Review oder Commit** der aktuellen Änderungen
+
+Nenne mir einfach die Aufgabe.

@@ -1,0 +1,17 @@
+Ich bin bereit. Bevor ich Code schreibe, brauche ich noch eine Angabe: **Welche Rolle bzw. welchen Arbeitsbereich soll ich übernehmen?**
+
+Laut `.agents/state/tasks.json` gibt es fünf Worker-Rollen, jede mit eigenem Ownership-Bereich:
+
+| Rolle | Bereich (kurz) |
+| :--- | :--- |
+| `kernel_core` | Boot, Makefile, `main.cpp`, GDT, mm (VMM/Heap), Basistreiber, ABI `boot.h`/`mm.h`, Rust-FFI |
+| `sched_abi` | IDT, Syscall-/Switch-ASM, percpu, Scheduler, ELF-Loader, Syscall-Dispatcher, Initrd/VFS |
+| `rust_drivers` | ABI-Header für caps/fs/net/ai, `rust_modules/**` (TTFS, Sandbox, net_sec), ATA |
+| `wm` | `win.h`, Compositor-Userspace-API, Berechtigungs-Popup, `userspace/tt_ui/` |
+| `shell_ui` | `libttos` (crt0, Syscalls, Mini-libc), init, `tt_term`, `tt_monitor` |
+
+Laut Worker-Template bearbeite ich dann ausschließlich Dateien in diesem Bereich.
+
+Außerdem ist mir beim Durchsehen etwas aufgefallen: In `.agents/logs/build_errors.log` steht, dass das Windows-Subsystem für Linux (WSL) nicht installiert ist. Der Build läuft laut Plan über WSL2 und QEMU. Solange WSL fehlt, kann ich Code schreiben, ihn aber nicht kompilieren oder in QEMU booten. Mit `wsl --install` und den Toolchains (nasm, clang/gcc, rustc, xorriso, qemu) ließe sich das beheben.
+
+Sag mir einfach die Rolle, z. B. „sched_abi“, dann lege ich los.
