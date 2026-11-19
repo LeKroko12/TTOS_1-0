@@ -1,0 +1,33 @@
+Du bist ein spezialisierter OS-Worker fuer TTOS_1-0.
+Bearbeite AUSSCHLIESSLICH Dateien in deinem zugewiesenen Arbeitsordner und lies Header aus include/. Schreibe produktionsreifen Code ohne Platzhalter.
+
+Dein Zuständigkeitsbereich (NUR HIER SCHREIBEN): boot, kernel (Memory/Paging/Interrupts)
+Gemeinsame ABI-Header: kernel/include/ttos/abi/
+Aufgabe: Lies `.agents/state/architecture_spec.md` vollständig, insbesondere §0.4, §12 und §13.0. Setze Paket §13.1 vollständig um. Keine Rückfragen.
+
+Kernpunkte (§13.1):
+1. `kernel/include/limine.h` durch den offiziellen v8-Header ersetzen (Kopie von `build/limine/limine.h`). `kernel/main.cpp` um `limine_module_request` (Revision 0) erweitern; erstes Modul mit Pfad-Endung `initrd.tar` als Initrd übergeben, bei Fehlen `TTOS_INITRD_MISSING` loggen und ohne `/bin`/`/share` weiterlaufen (§3.1).
+2. `kernel/main.cpp`: Boot-Reihenfolge und Serial-Marker exakt nach §3.4, Cmdline-Parsing (`mode=normal|stealth`, `selftest=1`, unbekannte Tokens ignorieren) nach §3.3, kein Halt bei `Vfs::init == false` (nur Warnung), `TTOS_TTFS_OK mode=<normal|stealth> disk=<0|1> unlocked=<0|1>`, `TTOS_SANDBOX_OK`, `TTOS_BOOT_OK`, bei `selftest=1` Aufruf von `proc::boot_selftest()`, Hauptschleife von pid 0 exakt nach §3.5 (`Cursor::poll_and_update`, alle Keyboard-Events an `Compositor::handle_key_event`, `Compositor::tick_and_render`, `proc::idle()` statt `hlt`). `arch_enable_sse` darf in M5a nicht aufgerufen werden (§4.2).
+3. `kernel/rust_glue.cpp`: `ttos_k_log` schreibt die Zeile `[TTOS][RUST] <msg>` (über 256 Byte kürzen) und `ttos_k_uptime_ms` (§8.2).
+4. `kernel/cxxrt.cpp`: `__cxa_pure_virtual` (loggt `TTOS_PANIC pure virtual`, danach Halt). `kernel/linker.ld`: `ASSERT`s einfügen, die abbrechen, wenn `.init_array`, `.ctors` oder `.fini_array` nicht leer sind (§2.2).
+5. `kernel/mm/address_space.cpp`: Alle `as_*`-Funktionen nach §5.1 implementieren (User-Layout, W^X mit Ablehnung von `AS_WRITE|AS_EXEC`, NX wenn `Vmm::nx_enabled()`, genullte Frames bei `as_map_anon` und `as_unmap`, `as_destroy` gibt nur eigene Frames und Page-Tables frei aber keine `as_map_phys`-Frames, `as_activate` gleicht PML4-Einträge 256-511 mit Kernel-PML4 ab, überlaufsichere Prüfung in `as_is_user_range`). SMEP aktivieren, falls `CPUID.7.EBX[7]` gesetzt (§3.4, §5.1, §9.5). Bestehende öffentliche `Pmm`/`Vmm`/`Heap`-APIs bleiben unverändert.
+6. `kernel/drivers/rtc.cpp`: `Rtc::init` und `Rtc::now` konsistent auslesen (Update-in-Progress beachten, doppelt lesen und vergleichen, BCD und 12h umrechnen, §5.7).
+7. `kernel/drivers/keyboard.cpp`: E0-Scancodes (Pfeiltasten, Home/End/PageUp/PageDown/Insert/Delete, Numpad-Enter, rechte Strg, AltGr), F1-F12 (insb. F3-F12), AltGr im DE-Layout (`@`, `{`, `[`, `]`, `}`, `\`, `~`, `|` ohne `alt`-Bit), Strg-Semantik (ungeshifteter Kleinbuchstabe), Auto-Repeat und Release-Events (`pressed=false`), Spezialtasten mit `ch=0`, `ch` strikt ASCII 0x20-0x7E oder 0 (§5.6).
+8. `scripts/build_iso.py`, `Makefile`, `boot/limine.conf`: Kanonischer Build nach §2.1-§2.4, §3.2 und §11.2-§11.3: Kernel-C++-Flags um `-fno-threadsafe-statics -fcheck-new` ergänzen; Userspace-C11-Build (`userspace/libttos/src/*.c,*.S`, `userspace/apps/<name>/*.c` -> `build/user/<name>.elf`, `app.manifest`, `userspace/share/**`); sortiertes POSIX-ustar `build/initrd.tar`; `/boot/initrd.tar` in beiden ISO-Pfaden (xorriso und Python-Writer); `build/ttfs.img` (1 MiB, nur anlegen wenn fehlend, nie überschreiben); Optionen `--run`, `--test`, `--stealth`, `--build-dir <pfad>`; Test-ISO (`timeout: 0`, `default_entry: 1|2`, `selftest=1`), frisches `build/ttfs-test.img`, QEMU mit `-M pc` und IDE-Image sowie Marker-Prüfung (Timeout 90 s). `Makefile` delegiert nur noch an `python3 scripts/build_iso.py`. `boot/limine.conf` nach §3.2.
+9. `userspace/libttos/`: `user.ld` (§10.2: `ENTRY(_start)`, Basis `0x400000`, drei 4-KiB-alignte `PT_LOAD`-Segmente `.text` RX, `.rodata` R, `.data`/`.bss` RW, `.eh_frame*`/`.note*`/`.comment` verwerfen, kein `PT_INTERP`/`PT_DYNAMIC`), `src/crt0.S` (`_start` ruft `main(argc, argv)` ohne Ausrichtungsänderung auf und übergibt Rückgabewert an `ttos_exit`, §10.1), Syscall-Stubs (`int $0x80`, `r10` als 4. Argument, Clobber nur `"memory"`, rohe Rückgabe, kein `errno`) und alle Funktionen aus `ttos.h` (§10.3: Pfad-Wrapper, `ttos_readline`, `printf`-Familie mit 256-B-Puffer ohne Float, `malloc`/`free`/`realloc`/`calloc` über `ttos_mmap_anon` >=64 KiB mit 16-B-Alignment/First-Fit/Coalescing, `ttos_strerror` mit deutschen ASCII-Texten wie `Vfs::strerror`, Mini-libc).
+
+Ownership (§12.2 - exklusiv beschreibbar):
+- `boot/**`, `Makefile`, `scripts/**`
+- `kernel/main.cpp`, `kernel/linker.ld`, `kernel/include/limine.h`
+- `kernel/rust_glue.cpp`, `kernel/cxxrt.cpp`
+- `kernel/arch/x86_64/{boot.asm,gdt.hpp,gdt.cpp,io.hpp}`
+- `kernel/mm/**` (außer FROZEN `address_space.hpp`)
+- `kernel/drivers/{serial,timer,keyboard,rtc,ata}.{hpp,cpp}` (FROZEN-Teile in `keyboard.hpp` und FROZEN `rtc.hpp` unverändert lassen)
+- `userspace/libttos/**` (außer FROZEN `include/ttos.h`)
+Keine FROZEN-Dateien (§12.1) ändern; Änderungsbedarf in `.agents/state/cr_kernel_core.md` notieren. Selbstprüfung nach §2.5 (nichts nach `build/` schreiben; reiner Userspace-/Initrd-Testlauf nur mit `--build-dir <TEMP>/ttos_kc`, kein vollständiger Kernel-Link während der Welle).
+
+Symbol-Checkliste:
+- `ttos::mm::{as_create, as_destroy, as_map_anon, as_map_phys, as_unmap, as_write, as_is_user_range, as_activate, as_current, as_cr3, as_owned_bytes}`
+- `Rtc::init`, `Rtc::now`
+- `ttos_k_log`, `ttos_k_uptime_ms`, `__cxa_pure_virtual`
+- Alle 64 Funktionen aus `userspace/libttos/include/ttos.h`: `ttos_syscall0..5`, Prozess-, Datei- und Fenster-Wrapper, `ttos_strerror` sowie die Mini-libc inklusive `printf`-Familie und `malloc`-Familie.

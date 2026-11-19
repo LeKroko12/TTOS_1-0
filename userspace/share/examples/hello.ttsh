@@ -1,0 +1,13 @@
+# TTOS 1.0 Shell-Demo (.ttsh)
+# Kommentarzeilen beginnen mit '#'
+
+echo === TTOS 1.0 Shell-Demo ===
+date
+sysinfo
+echo --- Inhalt von /bin ---
+ls /bin
+echo --- Starte hello.elf ---
+hello TTOS Shell Demo
+echo --- SHA-256 Test fuer 'abc' ---
+sha256 -t abc
+echo === Demo beendet ===

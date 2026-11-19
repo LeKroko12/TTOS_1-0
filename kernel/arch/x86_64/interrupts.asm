@@ -1,4 +1,8 @@
-; TTOS 1.0 - x86_64 GDT, TSS, IDT & 48 ISR/IRQ Stubs
+; TTOS 1.0 - x86_64 GDT, TSS, IDT, 48 ISR/IRQ stubs and the int 0x80 stub
+;
+; Stub contract (spec 4.2): push error code (0 or CPU), push vector,
+; isr_common_stub saves rax..r15, calls isr_dispatch(frame) and resumes the
+; frame returned in rax (frame swap = task switch). NASM subset only (spec 2.3).
 
 [bits 64]
 
@@ -8,6 +12,7 @@ global gdt_load
 global tss_load
 global idt_load
 global isr_stub_table
+global isr_stub_128
 
 extern isr_dispatch
 
@@ -58,6 +63,7 @@ isr_common_stub:
     cld
     mov rdi, rsp
     call isr_dispatch
+    mov rsp, rax
 
     pop r15
     pop r14
@@ -261,6 +267,12 @@ isr_stub_46:
 isr_stub_47:
     push 0
     push 47
+    jmp isr_common_stub
+
+; System call gate (vector 0x80, DPL 3, interrupt gate)
+isr_stub_128:
+    push 0
+    push 0x80
     jmp isr_common_stub
 
 section .rodata

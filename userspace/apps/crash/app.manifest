@@ -1,0 +1,3 @@
+name=crash
+caps=console
+description=Tests Ring-3 page fault isolation by writing to NULL

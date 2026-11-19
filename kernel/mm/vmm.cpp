@@ -41,6 +41,19 @@ inline bool cpu_supports_nx() {
     return (edx & CPUID_EXT_NX) != 0;
 }
 
+constexpr uint64_t CR4_SMEP      = (1ULL << 20);
+constexpr uint32_t CPUID7_EBX_SMEP = (1U << 7);
+
+inline bool cpu_supports_smep() {
+    uint32_t eax = 0, ebx = 0, ecx = 0, edx = 0;
+    asm volatile("cpuid" : "=a"(eax), "=b"(ebx), "=c"(ecx), "=d"(edx) : "a"(0U), "c"(0U));
+    if (eax < 7U) {
+        return false;
+    }
+    asm volatile("cpuid" : "=a"(eax), "=b"(ebx), "=c"(ecx), "=d"(edx) : "a"(7U), "c"(0U));
+    return (ebx & CPUID7_EBX_SMEP) != 0;
+}
+
 inline void invlpg(uint64_t virt) {
     asm volatile("invlpg (%0)" :: "r"(virt) : "memory");
 }
@@ -59,6 +72,14 @@ bool Vmm::init() {
             wrmsr(MSR_IA32_EFER, efer | EFER_NXE);
         }
         nx_enabled_ = (rdmsr(MSR_IA32_EFER) & EFER_NXE) != 0;
+    }
+
+    // SMEP (spec §3.4, §9.5): the kernel never executes user pages.
+    if (cpu_supports_smep()) {
+        uint64_t cr4 = 0;
+        asm volatile("mov %%cr4, %0" : "=r"(cr4));
+        cr4 |= CR4_SMEP;
+        asm volatile("mov %0, %%cr4" :: "r"(cr4) : "memory");
     }
 
     kernel_pml4_phys_ = read_cr3() & ADDR_MASK;

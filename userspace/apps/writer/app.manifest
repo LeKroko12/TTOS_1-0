@@ -1,0 +1,3 @@
+name=writer
+caps=console,fs_write
+description=Appends a line to /home/documents/log.txt (sandbox popup demo)

@@ -13,11 +13,19 @@ int Cursor::x_ = 0;
 int Cursor::y_ = 0;
 volatile int Cursor::pending_dx_ = 0;
 volatile int Cursor::pending_dy_ = 0;
+volatile int Cursor::pending_wheel_ = 0;
 volatile uint8_t Cursor::buttons_ = 0;
 volatile bool Cursor::state_changed_ = false;
 bool Cursor::visible_ = false;
 bool Cursor::ps2_ready_ = false;
-uint8_t Cursor::packet_[3] = {0, 0, 0};
+bool Cursor::has_wheel_ = false;
+
+uint64_t Cursor::last_click_ms_ = 0;
+int Cursor::last_click_x_ = 0;
+int Cursor::last_click_y_ = 0;
+uint8_t Cursor::last_click_btn_ = 0;
+
+uint8_t Cursor::packet_[4] = {0, 0, 0, 0};
 int Cursor::packet_cycle_ = 0;
 uint32_t Cursor::save_under_[Cursor::WIDTH * Cursor::HEIGHT] = {};
 
@@ -28,14 +36,6 @@ constexpr uint16_t PS2_STATUS_PORT = 0x64;
 constexpr uint16_t PS2_CMD_PORT    = 0x64;
 
 // 24x24 macOS-style arrow cursor sprite with anti-aliased edges and drop shadow.
-// Legend:
-//   'W' = White outline (0xFFFFFFFF)
-//   'w' = Anti-aliased outer white edge (0xB8FFFFFF)
-//   'B' = Dark anthracite fill (0xFF1D1D1F)
-//   'g' = Anti-aliased interior edge (0xFF545458)
-//   'S' = Drop shadow core (0x58000000)
-//   's' = Drop shadow feather (0x28000000)
-//   '.' = Transparent
 const char* const CURSOR_SPRITE[Cursor::HEIGHT] = {
     "Ww......................",
     "WWw.....................",
@@ -81,6 +81,11 @@ inline int clamp_coord(int val, int min_v, int max_v) {
     return val;
 }
 
+inline int abs_diff(int a, int b) {
+    int d = a - b;
+    return d < 0 ? -d : d;
+}
+
 bool ps2_wait_write() {
     for (uint32_t i = 0; i < 100000U; ++i) {
         if ((inb(PS2_STATUS_PORT) & 0x02U) == 0) {
@@ -118,6 +123,25 @@ bool ps2_mouse_write(uint8_t cmd) {
     return ack == 0xFA;
 }
 
+bool ps2_mouse_set_sample_rate(uint8_t rate) {
+    return ps2_mouse_write(0xF3) && ps2_mouse_write(rate);
+}
+
+bool ps2_mouse_get_id(uint8_t* out_id) {
+    if (!ps2_mouse_write(0xF2)) {
+        return false;
+    }
+    if (!ps2_wait_read()) {
+        return false;
+    }
+    if (out_id) {
+        *out_id = inb(PS2_DATA_PORT);
+    } else {
+        (void)inb(PS2_DATA_PORT);
+    }
+    return true;
+}
+
 } // namespace
 
 void Cursor::init_ps2_mouse() {
@@ -126,6 +150,7 @@ void Cursor::init_ps2_mouse() {
     // Enable auxiliary PS/2 port
     if (!ps2_wait_write()) {
         ps2_ready_ = false;
+        has_wheel_ = false;
         return;
     }
     outb(PS2_CMD_PORT, 0xA8);
@@ -135,7 +160,7 @@ void Cursor::init_ps2_mouse() {
         outb(PS2_CMD_PORT, 0x20);
         if (ps2_wait_read()) {
             uint8_t config = inb(PS2_DATA_PORT);
-            config |= 0x03U;                       // Enable IRQ1 (bit 0) and IRQ12 (bit 1)
+            config |= 0x03U;                        // Enable IRQ1 (bit 0) and IRQ12 (bit 1)
             config &= static_cast<uint8_t>(~0x30U); // Clear bits 4 & 5 (enable kbd & mouse clocks)
             if (ps2_wait_write()) {
                 outb(PS2_CMD_PORT, 0x60);
@@ -146,14 +171,28 @@ void Cursor::init_ps2_mouse() {
         }
     }
 
-    // Set default mouse parameters & enable streaming
+    // Set default mouse parameters
     bool ok_defaults = ps2_mouse_write(0xF6);
+
+    // IntelliMouse scroll wheel handshake: sample rate 200, 100, 80, then check device ID == 3
+    has_wheel_ = false;
+    if (ps2_mouse_set_sample_rate(200) &&
+        ps2_mouse_set_sample_rate(100) &&
+        ps2_mouse_set_sample_rate(80)) {
+        uint8_t dev_id = 0;
+        if (ps2_mouse_get_id(&dev_id) && dev_id == 3) {
+            has_wheel_ = true;
+        }
+    }
+
+    // Enable packet streaming
     bool ok_stream = ps2_mouse_write(0xF4);
     ps2_flush_output();
 
     packet_cycle_ = 0;
     pending_dx_ = 0;
     pending_dy_ = 0;
+    pending_wheel_ = 0;
     ps2_ready_ = ok_defaults || ok_stream;
 
     Idt::register_irq_handler(12, &Cursor::on_irq12);
@@ -181,28 +220,43 @@ void Cursor::handle_mouse_byte(uint8_t data) {
         }
         packet_[0] = data;
         packet_cycle_ = 1;
-    } else if (packet_cycle_ == 1) {
-        packet_[1] = data;
-        packet_cycle_ = 2;
-    } else {
-        packet_[2] = data;
-        packet_cycle_ = 0;
+        return;
+    }
 
-        if ((packet_[0] & 0xC0U) != 0) {
-            return;
-        }
+    packet_[packet_cycle_] = data;
+    ++packet_cycle_;
 
-        uint8_t new_btns = packet_[0] & 0x07U;
-        if (new_btns != buttons_) {
-            buttons_ = new_btns;
-            state_changed_ = true;
-        }
+    int expected = has_wheel_ ? 4 : 3;
+    if (packet_cycle_ < expected) {
+        return;
+    }
+    packet_cycle_ = 0;
 
-        int dx = static_cast<int>(packet_[1]) - ((packet_[0] & 0x10U) ? 256 : 0);
-        int dy = static_cast<int>(packet_[2]) - ((packet_[0] & 0x20U) ? 256 : 0);
-        if (dx != 0 || dy != 0) {
-            pending_dx_ = pending_dx_ + dx;
-            pending_dy_ = pending_dy_ - dy; // Screen Y grows downward
+    // Discard packet on X/Y overflow
+    if ((packet_[0] & 0xC0U) != 0) {
+        return;
+    }
+
+    uint8_t new_btns = packet_[0] & 0x07U;
+    if (new_btns != buttons_) {
+        buttons_ = new_btns;
+        state_changed_ = true;
+    }
+
+    int dx = static_cast<int>(packet_[1]) - ((packet_[0] & 0x10U) ? 256 : 0);
+    int dy = static_cast<int>(packet_[2]) - ((packet_[0] & 0x20U) ? 256 : 0);
+    if (dx != 0 || dy != 0) {
+        pending_dx_ = pending_dx_ + dx;
+        pending_dy_ = pending_dy_ - dy; // Screen Y grows downward
+        state_changed_ = true;
+    }
+
+    if (has_wheel_) {
+        // IntelliMouse Z byte: -1 = scroll up, +1 = scroll down.
+        // ui::MouseEvent::wheel convention: +1 = up, -1 = down.
+        int dz = static_cast<int>(static_cast<int8_t>(packet_[3]));
+        if (dz != 0) {
+            pending_wheel_ = pending_wheel_ - dz;
             state_changed_ = true;
         }
     }
@@ -247,6 +301,10 @@ void Cursor::init(int start_x, int start_y) {
     y_ = clamp_coord(start_y, 0, max_y);
     buttons_ = 0;
     visible_ = true;
+    last_click_ms_ = 0;
+    last_click_x_ = 0;
+    last_click_y_ = 0;
+    last_click_btn_ = 0;
 
     init_ps2_mouse();
 
@@ -280,7 +338,6 @@ void Cursor::move_to(int new_x, int new_y) {
     save_background(x_, y_);
     draw_sprite();
 
-    // Update bounding union atomically if overlapping, else update old and new rects
     int min_x = (old_x < x_) ? old_x : x_;
     int min_y = (old_y < y_) ? old_y : y_;
     int max_rx = ((old_x > x_) ? old_x : x_) + WIDTH;
@@ -346,6 +403,18 @@ void Cursor::poll_and_update() {
 int Cursor::x() { return x_; }
 int Cursor::y() { return y_; }
 uint8_t Cursor::buttons() { return buttons_; }
+bool Cursor::has_wheel() { return has_wheel_; }
+
+int Cursor::consume_wheel() {
+    uint64_t rflags = 0;
+    asm volatile("pushfq; pop %0; cli" : "=r"(rflags) :: "memory");
+    int w = pending_wheel_;
+    pending_wheel_ = 0;
+    if (rflags & (1ULL << 9)) {
+        asm volatile("sti" ::: "memory");
+    }
+    return w;
+}
 
 bool Cursor::consume_state_changed() {
     if (!state_changed_) {
@@ -353,6 +422,25 @@ bool Cursor::consume_state_changed() {
     }
     state_changed_ = false;
     return true;
+}
+
+uint8_t Cursor::record_button_down(uint8_t button, int px, int py, uint64_t now_ms) {
+    if (button == 0) {
+        return 1;
+    }
+    if (button == last_click_btn_ &&
+        now_ms >= last_click_ms_ &&
+        (now_ms - last_click_ms_) <= DOUBLE_CLICK_MS &&
+        abs_diff(px, last_click_x_) <= DOUBLE_CLICK_PX &&
+        abs_diff(py, last_click_y_) <= DOUBLE_CLICK_PX) {
+        last_click_btn_ = 0;
+        return 2;
+    }
+    last_click_btn_ = button;
+    last_click_ms_ = now_ms;
+    last_click_x_ = px;
+    last_click_y_ = py;
+    return 1;
 }
 
 } // namespace ttos::gui

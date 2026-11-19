@@ -84,14 +84,21 @@ private:
     static void on_irq1(ttos::arch::InterruptFrame* frame);
     static void push_event(const KeyEvent& ev);
     static char translate_scancode(uint8_t code, bool shift_active);
+    static void handle_extended(uint8_t code, bool released);
+    static void emit(uint8_t code, bool released, char ch, KeySpecial special);
+    static void update_typed_text(char ch, KeySpecial special);
 
     static KeyLayout layout_;
     static bool left_shift_;
     static bool right_shift_;
-    static bool ctrl_;
-    static bool alt_;
+    static bool left_ctrl_;
+    static bool right_ctrl_;
+    static bool left_alt_;
+    static bool right_alt_;     // AltGr in the DE layout, plain Alt in the US layout
     static bool caps_lock_;
+    static bool num_lock_;
     static bool extended_prefix_;
+    static uint8_t pause_skip_; // remaining bytes of an E1 (Pause) sequence
 
     static KeyEvent event_queue_[EVENT_QUEUE_SIZE];
     static volatile size_t queue_head_;

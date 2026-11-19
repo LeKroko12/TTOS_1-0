@@ -26,6 +26,7 @@ public:
 
 private:
     static bool probe_primary_master();
+    static bool ata_read_sectors(uint32_t lba, uint8_t count, uint8_t* data);
     static bool ata_write_sectors(uint32_t lba, uint8_t count, const uint8_t* data);
 
     static uint8_t* ram_disk_;

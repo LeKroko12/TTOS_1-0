@@ -6,6 +6,7 @@
 .global tss_load
 .global idt_load
 .global isr_stub_table
+.global isr_stub_128
 .extern isr_dispatch
 gdt_load:
     lgdt [rdi]
@@ -46,6 +47,7 @@ isr_common_stub:
     cld
     mov rdi, rsp
     call isr_dispatch
+    mov rsp, rax
     pop r15
     pop r14
     pop r13
@@ -244,6 +246,10 @@ isr_stub_46:
 isr_stub_47:
     push 0
     push 47
+    jmp isr_common_stub
+isr_stub_128:
+    push 0
+    push 0x80
     jmp isr_common_stub
 .section .rodata
     .balign 8

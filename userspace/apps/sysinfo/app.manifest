@@ -1,0 +1,3 @@
+name=sysinfo
+caps=console,sysinfo
+description=Displays system telemetry and process list

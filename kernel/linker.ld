@@ -40,6 +40,18 @@ SECTIONS
 
     .data : {
         *(.data .data.*)
+
+        /* Static constructors/destructors are forbidden (spec §0.4.4, §2.2).
+         * They are collected here only so the ASSERTs below can reject them. */
+        __ttos_init_array_start = .;
+        KEEP(*(.init_array .init_array.*))
+        __ttos_init_array_end = .;
+        __ttos_ctors_start = .;
+        KEEP(*(.ctors .ctors.*))
+        __ttos_ctors_end = .;
+        __ttos_fini_array_start = .;
+        KEEP(*(.fini_array .fini_array.* .dtors .dtors.*))
+        __ttos_fini_array_end = .;
     } :data
 
     . = ALIGN(0x1000);
@@ -55,3 +67,10 @@ SECTIONS
         *(.comment)
     }
 }
+
+ASSERT(__ttos_init_array_end == __ttos_init_array_start,
+       "TTOS: .init_array is not empty - global objects with constructors are forbidden (spec 0.4.4)")
+ASSERT(__ttos_ctors_end == __ttos_ctors_start,
+       "TTOS: .ctors is not empty - global objects with constructors are forbidden (spec 0.4.4)")
+ASSERT(__ttos_fini_array_end == __ttos_fini_array_start,
+       "TTOS: .fini_array is not empty - global destructors are forbidden (spec 0.4.4)")

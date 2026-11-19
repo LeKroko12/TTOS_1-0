@@ -1,81 +1,117 @@
 #include "gui/compositor.hpp"
-#include "drivers/ata.hpp"
+
+#include "apps/registry.hpp"
 #include "drivers/framebuffer.hpp"
 #include "drivers/keyboard.hpp"
+#include "drivers/rtc.hpp"
+#include "drivers/serial.hpp"
 #include "drivers/timer.hpp"
 #include "fs/vfs.hpp"
 #include "gui/cursor.hpp"
 #include "gui/font.hpp"
-#include "mm/heap.hpp"
+#include "gui/server_internal.hpp"
+#include "gui/ui.hpp"
+#include "gui/wm.hpp"
 #include "mm/pmm.hpp"
-#include "mm/vmm.hpp"
+#include "proc/proc.hpp"
+#include "ttos/abi/caps.h"
+#include "ttos/abi/kernel_rust.h"
+#include "ttos/abi/types.h"
+#include "ttos/abi/win.h"
 
 namespace ttos::gui {
 
-using ttos::drivers::Ata;
+using ttos::apps::AppInfo;
+using ttos::apps::LaunchKind;
+using ttos::apps::LaunchResult;
+using ttos::drivers::DateTime;
 using ttos::drivers::Framebuffer;
 using ttos::drivers::KeyEvent;
 using ttos::drivers::KeySpecial;
-using ttos::drivers::Keyboard;
+using ttos::drivers::Rtc;
+using ttos::drivers::Serial;
 using ttos::drivers::Timer;
-using ttos::fs::TtfsStats;
 using ttos::fs::Vfs;
-using ttos::fs::VfsDirEntry;
-using ttos::mm::Heap;
 using ttos::mm::Pmm;
-using ttos::mm::Vmm;
-
-WindowState Compositor::windows_[Compositor::APP_COUNT]{};
-int Compositor::z_order_[Compositor::APP_COUNT]{};
-
-ThemeMode Compositor::theme_mode_ = ThemeMode::LIGHT;
-bool Compositor::stealth_mode_ = false;
-bool Compositor::heap_ok_ = false;
-bool Compositor::firewall_active_ = true;
-bool Compositor::code_ran_ = false;
-int Compositor::files_section_ = 0;
-
-bool Compositor::unlock_modal_open_ = false;
-bool Compositor::unlock_error_ = false;
-char Compositor::unlock_pw_buf_[33]{};
-size_t Compositor::unlock_pw_len_ = 0;
-
-uint64_t Compositor::files_cur_inode_ = 1;
-char Compositor::files_cur_path_[64] = "/";
-VfsDirEntry Compositor::files_entries_[16]{};
-size_t Compositor::files_entry_count_ = 0;
-int Compositor::files_selected_idx_ = -1;
-char Compositor::files_preview_[256]{};
-bool Compositor::files_preview_verified_ = false;
-uint32_t Compositor::files_new_counter_ = 1;
-
-bool Compositor::sysmenu_open_ = false;
-bool Compositor::spotlight_open_ = false;
-int Compositor::hovered_dock_idx_ = -1;
-
-int Compositor::dragging_app_ = -1;
-int Compositor::drag_off_x_ = 0;
-int Compositor::drag_off_y_ = 0;
-uint8_t Compositor::prev_buttons_ = 0;
-
-uint64_t Compositor::last_uptime_sec_ = 0;
-uint64_t Compositor::last_blink_phase_ = 0;
-bool Compositor::blink_on_ = true;
-
-bool Compositor::dirty_ = false;
-int Compositor::dirty_x0_ = 0;
-int Compositor::dirty_y0_ = 0;
-int Compositor::dirty_x1_ = 0;
-int Compositor::dirty_y1_ = 0;
+using ttos::ui::ButtonKind;
+using ttos::ui::LineEdit;
+using ttos::ui::MouseEvent;
+using ttos::ui::MouseKind;
+using ttos::ui::Rect;
+using ttos::ui::rect_contains;
 
 namespace {
 
-inline bool pt_in_rect(int px, int py, int x, int y, int w, int h) {
-    return px >= x && px < (x + w) && py >= y && py < (y + h);
-}
+enum DragMode : uint8_t {
+    DRAG_NONE    = 0,
+    DRAG_MOVE    = 1,
+    DRAG_RESIZE  = 2,
+    DRAG_CONTENT = 3,
+};
 
-inline bool rects_intersect(int ax, int ay, int aw, int ah, int bx, int by, int bw, int bh) {
-    return ax < (bx + bw) && (ax + aw) > bx && ay < (by + bh) && (ay + ah) > by;
+// All server state is trivially constructible (no .init_array entries).
+detail::WinSlot      g_slots[Wm::MAX_WINDOWS]{};
+int                  g_z_order[Wm::MAX_WINDOWS]{};
+size_t               g_z_count = 0;
+uint32_t             g_next_win_id = 1;
+int                  g_cascade_idx = 0;
+uint32_t             g_focused_id = 0;
+
+ThemeMode            g_theme = ThemeMode::LIGHT;
+bool                 g_stealth = false;
+
+bool                 g_sysmenu_open = false;
+
+bool                 g_spotlight_open = false;
+LineEdit*            g_spotlight_edit = nullptr;
+LaunchResult         g_spotlight_results[8]{};
+size_t               g_spotlight_count = 0;
+int                  g_spotlight_sel = 0;
+
+bool                 g_unlock_open = false;
+bool                 g_unlock_error = false;
+LineEdit*            g_unlock_edit = nullptr;
+
+detail::ToastEntry   g_toasts[detail::MAX_TOASTS]{};
+detail::PromptEntry  g_prompts[detail::PROMPT_SLOTS]{};
+int32_t              g_next_prompt_id = 1;
+
+int                  g_hovered_dock = -1;
+
+DragMode             g_drag_mode = DRAG_NONE;
+uint32_t             g_drag_win_id = 0;
+int                  g_drag_off_x = 0;
+int                  g_drag_off_y = 0;
+int                  g_resize_mx0 = 0;
+int                  g_resize_my0 = 0;
+int                  g_resize_w0 = 0;
+int                  g_resize_h0 = 0;
+
+uint8_t              g_prev_btns = 0;
+int                  g_prev_mx = -1;
+int                  g_prev_my = -1;
+bool                 g_mod_shift = false;
+bool                 g_mod_ctrl = false;
+bool                 g_mod_alt = false;
+
+uint64_t             g_last_app_tick_ms = 0;
+uint64_t             g_last_sec = 0;
+bool                 g_last_vfs_unlocked = false;
+
+bool                 g_dirty = false;
+int                  g_dirty_x0 = 0;
+int                  g_dirty_y0 = 0;
+int                  g_dirty_x1 = 0;
+int                  g_dirty_y1 = 0;
+
+// ---------------------------------------------------------------------------
+// Small pure helpers
+// ---------------------------------------------------------------------------
+
+inline int clamp_i(int v, int lo, int hi) {
+    if (v < lo) return lo;
+    if (v > hi) return hi;
+    return v;
 }
 
 inline bool pt_in_circle(int px, int py, int cx, int cy, int r) {
@@ -84,22 +120,22 @@ inline bool pt_in_circle(int px, int py, int cx, int cy, int r) {
     return (dx * dx + dy * dy) <= (r * r);
 }
 
-inline int clamp_i(int v, int lo, int hi) {
-    if (v < lo) return lo;
-    if (v > hi) return hi;
-    return v;
+inline bool rects_intersect(int ax, int ay, int aw, int ah, int bx, int by, int bw, int bh) {
+    return ax < (bx + bw) && (ax + aw) > bx && ay < (by + bh) && (ay + ah) > by;
 }
 
-size_t append_str(char* dst, size_t pos, size_t max_len, const char* src) {
+size_t append_str(char* dst, size_t pos, size_t cap, const char* src) {
+    if (!dst || cap == 0) return 0;
     if (!src) src = "";
-    while (*src && pos + 1 < max_len) {
-        dst[pos++] = *src++;
+    while (*src && pos + 1 < cap) {
+        uint8_t u = static_cast<uint8_t>(*src++);
+        dst[pos++] = (u >= 0x20U && u <= 0x7EU) ? static_cast<char>(u) : ' ';
     }
     dst[pos] = '\0';
     return pos;
 }
 
-size_t append_uint(char* dst, size_t pos, size_t max_len, uint64_t val) {
+size_t append_uint(char* dst, size_t pos, size_t cap, uint64_t val) {
     char tmp[24];
     int len = 0;
     if (val == 0) {
@@ -110,1126 +146,892 @@ size_t append_uint(char* dst, size_t pos, size_t max_len, uint64_t val) {
             val /= 10ULL;
         }
     }
-    for (int i = len - 1; i >= 0 && pos + 1 < max_len; --i) {
+    for (int i = len - 1; i >= 0 && pos + 1 < cap; --i) {
         dst[pos++] = tmp[i];
     }
-    dst[pos] = '\0';
+    if (pos < cap) {
+        dst[pos] = '\0';
+    }
     return pos;
 }
 
-void format_mm_ss(char* buf, size_t max_len, uint64_t sec, const char* prefix) {
-    size_t p = append_str(buf, 0, max_len, prefix);
-    uint64_t m = (sec / 60ULL) % 100ULL;
-    uint64_t s = sec % 60ULL;
-    if (p + 5 < max_len) {
-        buf[p++] = static_cast<char>('0' + (m / 10ULL));
-        buf[p++] = static_cast<char>('0' + (m % 10ULL));
-        buf[p++] = ':';
-        buf[p++] = static_cast<char>('0' + (s / 10ULL));
-        buf[p++] = static_cast<char>('0' + (s % 10ULL));
-        buf[p] = '\0';
-    }
-}
-
 void draw_pill(int x, int y, int w, int h, int radius, uint32_t bg, uint32_t border, uint32_t fg, const char* text, bool bold) {
-    Framebuffer::draw_rounded_rect(x, y, w, h, radius, bg);
+    if (w <= 0 || h <= 0) return;
+    if ((bg >> 24) > 0) {
+        Framebuffer::draw_rounded_rect(x, y, w, h, radius, bg);
+    }
     if ((border >> 24) > 0) {
         Framebuffer::draw_rounded_rect_outline(x, y, w, h, radius, 1, border);
     }
-    int tw = Font::measure_string(text, 1, bold);
-    int tx = x + (w - tw) / 2;
-    int ty = y + (h - Font::line_height(1)) / 2 + 1;
-    Font::draw_string(tx, ty, text, fg, 1, bold);
-}
-
-void draw_progress_bar(int x, int y, int w, int h, uint64_t num, uint64_t den, uint32_t fill_color, const ThemePalette& theme) {
-    Framebuffer::draw_rounded_rect(x, y, w, h, h / 2, theme.surface_border);
-    if (den == 0) return;
-    uint64_t pct_w = (num * static_cast<uint64_t>(w)) / den;
-    int fw = static_cast<int>(pct_w);
-    if (fw < h && num > 0) fw = h;
-    if (fw > w) fw = w;
-    if (fw > 0) {
-        Framebuffer::draw_rounded_rect(x, y, fw, h, h / 2, fill_color);
+    if (text && *text) {
+        int tw = Font::measure_string(text, 1, bold);
+        int tx = x + (w - tw) / 2;
+        if (tx < x + 4) tx = x + 4;
+        int ty = y + (h - Font::line_height(1)) / 2 + 1;
+        Font::draw_string(tx, ty, text, fg, 1, bold);
     }
 }
 
-Rect sysmenu_rect() {
-    return Rect{8, Compositor::TOPBAR_HEIGHT + 4, 244, 152};
+uint16_t current_mods_mask() {
+    uint16_t m = 0;
+    if (g_mod_shift) m |= TTOS_MOD_SHIFT;
+    if (g_mod_ctrl)  m |= TTOS_MOD_CTRL;
+    if (g_mod_alt)   m |= TTOS_MOD_ALT;
+    return m;
 }
 
-Rect spotlight_rect() {
+// ---------------------------------------------------------------------------
+// Layout rectangles
+// ---------------------------------------------------------------------------
+
+struct TopbarLayout {
+    Rect tt_btn;
+    Rect ttfs_badge;
+    Rect fw_badge;
+    Rect ai_btn;
+    Rect clock_rect;
+};
+
+TopbarLayout compute_topbar_layout() {
     int sw = Framebuffer::width();
-    int sh = Framebuffer::height();
-    int w = (sw >= 600) ? 540 : (sw - 40);
-    int h = 116;
-    return Rect{(sw - w) / 2, sh / 3 - 40, w, h};
+    TopbarLayout l{};
+    l.tt_btn = Rect{10, 4, 28, 20};
+
+    int rx = sw - 8;
+
+    int clock_w = 64;
+    rx -= clock_w;
+    l.clock_rect = Rect{rx, 4, clock_w, 20};
+    rx -= 8;
+
+    int ai_w = 34;
+    rx -= ai_w;
+    l.ai_btn = Rect{rx, 4, ai_w, 20};
+    rx -= 8;
+
+    int fw_w = 62;
+    rx -= fw_w;
+    l.fw_badge = Rect{rx, 4, fw_w, 20};
+    rx -= 8;
+
+    int ttfs_w = g_stealth ? 164 : (Vfs::is_unlocked() ? 114 : 136);
+    rx -= ttfs_w;
+    l.ttfs_badge = Rect{rx, 4, ttfs_w, 20};
+
+    return l;
+}
+
+Rect sysmenu_rect() {
+    return Rect{8, Compositor::TOPBAR_HEIGHT + 4, 220, 128};
 }
 
 Rect unlock_modal_rect() {
     int sw = Framebuffer::width();
     int sh = Framebuffer::height();
     int w = 460;
-    int h = 248;
+    int h = 220;
     return Rect{(sw - w) / 2, (sh - h) / 2, w, h};
 }
 
-const char* const FILES_SIDEBAR_LABELS[9] = {
-    "Home", "Projects", "Docs", "SecRpt", "Vault", "Apps", "System", "Models", "Tmp",
-};
-
-const char* const FILES_SIDEBAR_PATHS[9] = {
-    "/home", "/home/projects", "/home/documents", "/home/security_reports",
-    "/home/vault", "/apps", "/system", "/models", "/tmp",
-};
-
-} // namespace
-
-void Compositor::init_windows() {
+Rect prompt_modal_rect() {
     int sw = Framebuffer::width();
     int sh = Framebuffer::height();
-
-    windows_[0] = WindowState{
-        AppId::TERM, "TT-Term", ">_", 0xFF1F2430,
-        64, 72, 490, 320, 64, 72, 490, 320,
-        true, false, false,
-    };
-    windows_[1] = WindowState{
-        AppId::CODE, "TT-Code - scanner.py", "<>", 0xFF007AFF,
-        (sw >= 960) ? 270 : 110, (sh >= 660) ? 210 : 120, 560, 370,
-        (sw >= 960) ? 270 : 110, (sh >= 660) ? 210 : 120, 560, 370,
-        true, false, false,
-    };
-    windows_[2] = WindowState{
-        AppId::FILES, "TT-Files (TTFS Explorer)", "FL", 0xFF34AADC,
-        150, 108, 560, 380, 150, 108, 560, 380,
-        true, false, false,
-    };
-    windows_[3] = WindowState{
-        AppId::SEC, "TT-Sec", "SC", 0xFFFF3B30,
-        240, 140, 560, 360, 240, 140, 560, 360,
-        false, false, false,
-    };
-    windows_[4] = WindowState{
-        AppId::AI, "TT-AI", "AI", 0xFF5856D6,
-        300, 130, 520, 350, 300, 130, 520, 350,
-        false, false, false,
-    };
-    windows_[5] = WindowState{
-        AppId::MONITOR, "TT-Monitor", "MN", 0xFF28CD41,
-        (sw >= 1180) ? (sw - 530) : 220, 76, 480, 330,
-        (sw >= 1180) ? (sw - 530) : 220, 76, 480, 330,
-        true, false, false,
-    };
-    windows_[6] = WindowState{
-        AppId::SETTINGS, "TT-Settings", "ST", 0xFF8E8E93,
-        (sw - 520) / 2, 140, 520, 350, (sw - 520) / 2, 140, 520, 350,
-        false, false, false,
-    };
-
-    // Bottom-to-top initial Z-order: Term -> Monitor -> Code -> Files (focused on top)
-    z_order_[0] = static_cast<int>(AppId::SEC);
-    z_order_[1] = static_cast<int>(AppId::AI);
-    z_order_[2] = static_cast<int>(AppId::SETTINGS);
-    z_order_[3] = static_cast<int>(AppId::TERM);
-    z_order_[4] = static_cast<int>(AppId::MONITOR);
-    z_order_[5] = static_cast<int>(AppId::CODE);
-    z_order_[6] = static_cast<int>(AppId::FILES);
+    int w = 520;
+    int h = 204;
+    return Rect{(sw - w) / 2, (sh - h) / 2, w, h};
 }
 
-void Compositor::init(bool stealth_mode, bool heap_ok) {
-    stealth_mode_ = stealth_mode;
-    heap_ok_ = heap_ok;
-    theme_mode_ = ThemeMode::LIGHT;
-    firewall_active_ = true;
-    code_ran_ = false;
-    files_section_ = 1; // /home/projects
-    unlock_error_ = false;
-    unlock_pw_len_ = 0;
-    unlock_pw_buf_[0] = '\0';
-    unlock_modal_open_ = !Vfs::is_unlocked();
-    files_new_counter_ = 1;
-    sysmenu_open_ = false;
-    spotlight_open_ = false;
-    hovered_dock_idx_ = -1;
-    dragging_app_ = -1;
-    prev_buttons_ = 0;
-    last_uptime_sec_ = 0;
-    last_blink_phase_ = 0;
-    blink_on_ = true;
-
-    init_windows();
-    if (Vfs::is_unlocked()) {
-        navigate_files_path("/home/projects", 1);
+Rect spotlight_max_rect() {
+    int sw = Framebuffer::width();
+    int sh = Framebuffer::height();
+    int w = (sw >= 600) ? 540 : (sw - 40);
+    int y = sh / 5;
+    if (y < Compositor::TOPBAR_HEIGHT + 24) {
+        y = Compositor::TOPBAR_HEIGHT + 24;
     }
-    invalidate_all();
-    render();
+    int max_h = 62 + 8 * 40 + 14;
+    return Rect{(sw - w) / 2, y, w, max_h};
 }
 
-Rect Compositor::effective_window_rect(const WindowState& win) {
-    if (win.maximized) {
-        int sw = Framebuffer::width();
-        int sh = Framebuffer::height();
-        int work_h = sh - TOPBAR_HEIGHT - DOCK_HEIGHT - DOCK_MARGIN * 2;
-        if (work_h < 220) work_h = sh - TOPBAR_HEIGHT - 10;
-        return Rect{0, TOPBAR_HEIGHT + 1, sw, work_h};
+Rect spotlight_rect() {
+    Rect mr = spotlight_max_rect();
+    int rows_h = (g_spotlight_count > 0) ? (static_cast<int>(g_spotlight_count) * 40 + 12) : 40;
+    return Rect{mr.x, mr.y, mr.w, 62 + rows_h};
+}
+
+Rect toast_region_rect() {
+    int sw = Framebuffer::width();
+    int w = 312;
+    int h = static_cast<int>(detail::MAX_TOASTS) * 46 + 16;
+    return Rect{sw - w - 12, Compositor::TOPBAR_HEIGHT + 8, w + 12, h};
+}
+
+struct DockItem {
+    bool        is_user;
+    size_t      registry_idx;
+    uint32_t    win_id;
+    const char* title;
+    char        glyph[4];
+    uint32_t    color;
+    bool        running;
+    bool        minimized;
+    Rect        icon_rect;
+};
+
+constexpr size_t MAX_DOCK_ITEMS = 24;
+
+size_t build_dock_items(DockItem out[MAX_DOCK_ITEMS], Rect* out_dock_rect, int* out_sep_x) {
+    size_t reg_n = ttos::apps::app_count();
+    size_t count = 0;
+
+    for (size_t i = 0; i < reg_n && count < MAX_DOCK_ITEMS; ++i) {
+        const AppInfo* info = ttos::apps::app_at(i);
+        if (!info) continue;
+        DockItem& item = out[count++];
+        item.is_user = false;
+        item.registry_idx = i;
+        item.win_id = 0;
+        item.title = info->title ? info->title : info->id;
+        detail::copy_ascii_cstr(item.glyph, sizeof(item.glyph), info->dock_glyph ? info->dock_glyph : "?");
+        item.color = info->dock_color;
+        detail::WinSlot* running = detail::find_builtin_by_app_id(info->id);
+        item.running = (running != nullptr);
+        item.minimized = (running != nullptr && running->minimized);
+        if (running) {
+            item.win_id = running->id;
+        }
     }
-    return Rect{win.x, win.y, win.w, win.h};
-}
 
-Rect Compositor::dock_rect() {
+    size_t builtin_end = count;
+
+    // Append open user windows after a divider so minimized user windows can be restored from the dock.
+    for (size_t i = 0; i < Wm::MAX_WINDOWS && count < MAX_DOCK_ITEMS; ++i) {
+        const detail::WinSlot& s = g_slots[i];
+        if (!s.active || s.owner_pid == 0) continue;
+        DockItem& item = out[count++];
+        item.is_user = true;
+        item.registry_idx = 0;
+        item.win_id = s.id;
+        item.title = s.title[0] ? s.title : "App";
+        item.glyph[0] = s.title[0] ? s.title[0] : 'U';
+        item.glyph[1] = s.title[1] ? s.title[1] : '\0';
+        item.glyph[2] = '\0';
+        item.color = COLOR_INDIGO_ACCENT;
+        item.running = true;
+        item.minimized = s.minimized;
+    }
+
     constexpr int icon_size = 38;
     constexpr int icon_gap  = 12;
     constexpr int pad_x     = 16;
-    int dock_w = pad_x * 2 + APP_COUNT * icon_size + (APP_COUNT - 1) * icon_gap;
-    int dock_x = (Framebuffer::width() - dock_w) / 2;
-    int dock_y = Framebuffer::height() - DOCK_HEIGHT - DOCK_MARGIN;
-    return Rect{dock_x, dock_y, dock_w, DOCK_HEIGHT};
-}
+    constexpr int sep_extra = 16;
 
-void Compositor::bring_to_front(int app_idx) {
-    int pos = -1;
-    for (int i = 0; i < APP_COUNT; ++i) {
-        if (z_order_[i] == app_idx) {
-            pos = i;
-            break;
+    bool has_sep = (builtin_end > 0 && count > builtin_end);
+    int dock_w = pad_x * 2;
+    if (count > 0) {
+        dock_w += static_cast<int>(count) * icon_size + static_cast<int>(count - 1) * icon_gap;
+        if (has_sep) {
+            dock_w += sep_extra;
         }
-    }
-    if (pos < 0 || pos == APP_COUNT - 1) {
-        return;
-    }
-    for (int i = pos; i < APP_COUNT - 1; ++i) {
-        z_order_[i] = z_order_[i + 1];
-    }
-    z_order_[APP_COUNT - 1] = app_idx;
-}
-
-int Compositor::top_visible_app() {
-    for (int i = APP_COUNT - 1; i >= 0; --i) {
-        int idx = z_order_[i];
-        if (windows_[idx].open && !windows_[idx].minimized) {
-            return idx;
-        }
-    }
-    return -1;
-}
-
-void Compositor::toggle_theme() {
-    theme_mode_ = (theme_mode_ == ThemeMode::LIGHT) ? ThemeMode::DARK : ThemeMode::LIGHT;
-    invalidate_all();
-}
-
-void Compositor::invalidate_rect(int x, int y, int w, int h) {
-    if (w <= 0 || h <= 0 || !Framebuffer::is_ready()) {
-        return;
-    }
-    int x0 = clamp_i(x, 0, Framebuffer::width());
-    int y0 = clamp_i(y, 0, Framebuffer::height());
-    int x1 = clamp_i(x + w, 0, Framebuffer::width());
-    int y1 = clamp_i(y + h, 0, Framebuffer::height());
-    if (x0 >= x1 || y0 >= y1) {
-        return;
-    }
-
-    if (!dirty_) {
-        dirty_x0_ = x0;
-        dirty_y0_ = y0;
-        dirty_x1_ = x1;
-        dirty_y1_ = y1;
-        dirty_ = true;
     } else {
-        if (x0 < dirty_x0_) dirty_x0_ = x0;
-        if (y0 < dirty_y0_) dirty_y0_ = y0;
-        if (x1 > dirty_x1_) dirty_x1_ = x1;
-        if (y1 > dirty_y1_) dirty_y1_ = y1;
+        dock_w = 80;
     }
+
+    int dock_x = (Framebuffer::width() - dock_w) / 2;
+    int dock_y = Framebuffer::height() - Compositor::DOCK_HEIGHT - Compositor::DOCK_MARGIN;
+
+    if (out_dock_rect) {
+        *out_dock_rect = Rect{dock_x, dock_y, dock_w, Compositor::DOCK_HEIGHT};
+    }
+    if (out_sep_x) {
+        *out_sep_x = -1;
+    }
+
+    int cur_x = dock_x + pad_x;
+    for (size_t i = 0; i < count; ++i) {
+        if (has_sep && i == builtin_end) {
+            if (out_sep_x) {
+                *out_sep_x = cur_x + 1;
+            }
+            cur_x += sep_extra;
+        }
+        out[i].icon_rect = Rect{cur_x, dock_y + 7, icon_size, icon_size};
+        cur_x += icon_size + icon_gap;
+    }
+
+    return count;
 }
 
-void Compositor::invalidate_all() {
-    dirty_x0_ = 0;
-    dirty_y0_ = 0;
-    dirty_x1_ = Framebuffer::width();
-    dirty_y1_ = Framebuffer::height();
-    dirty_ = true;
+// ---------------------------------------------------------------------------
+// Active prompt helpers
+// ---------------------------------------------------------------------------
+
+detail::PromptEntry* active_prompt() {
+    detail::PromptEntry* best = nullptr;
+    for (size_t i = 0; i < detail::PROMPT_SLOTS; ++i) {
+        detail::PromptEntry& p = g_prompts[i];
+        if (!p.in_use || p.state != 0) continue;
+        if (!best || p.id < best->id) {
+            best = &p;
+        }
+    }
+    return best;
 }
 
-void Compositor::invalidate_window_bounds(const Rect& r) {
-    invalidate_rect(r.x - SHADOW_MARGIN, r.y - SHADOW_MARGIN,
-                    r.w + SHADOW_MARGIN * 2, r.h + SHADOW_MARGIN * 2 + 8);
-}
-
-void Compositor::invalidate_dock() {
-    Rect dr = dock_rect();
-    invalidate_rect(dr.x - SHADOW_MARGIN, dr.y - 36,
-                    dr.w + SHADOW_MARGIN * 2, dr.h + 36 + SHADOW_MARGIN);
-}
-
-void Compositor::navigate_files_path(const char* path, int sidebar_idx) {
-    if (!Vfs::is_unlocked()) {
-        files_entry_count_ = 0;
-        files_selected_idx_ = -1;
-        files_preview_[0] = '\0';
-        files_preview_verified_ = false;
+void resolve_prompt(detail::PromptEntry& p, int32_t new_state, const char* result_str) {
+    if (!p.in_use || p.state != 0) {
         return;
     }
-    uint64_t ino = Vfs::lookup_path(path);
-    if (ino == 0) {
-        return;
+    p.state = new_state;
+
+    char kw[32];
+    size_t kw_len = ttsb_cap_keyword(p.cap, reinterpret_cast<uint8_t*>(kw), sizeof(kw) - 1);
+    if (kw_len >= sizeof(kw)) kw_len = sizeof(kw) - 1;
+    kw[kw_len] = '\0';
+    if (kw_len == 0) {
+        detail::copy_ascii_cstr(kw, sizeof(kw), "unknown");
     }
-    files_cur_inode_ = ino;
-    append_str(files_cur_path_, 0, sizeof(files_cur_path_), path);
-    if (sidebar_idx >= 0 && sidebar_idx < 9) {
-        files_section_ = sidebar_idx;
-    }
-    files_selected_idx_ = -1;
-    files_preview_[0] = '\0';
-    files_preview_verified_ = false;
-    refresh_files_listing();
+
+    Serial::info("TTOS_PROMPT pid=%u cap=%s result=%s",
+                 static_cast<unsigned int>(p.pid), kw, result_str ? result_str : "deny");
+
+    Compositor::invalidate_all();
 }
 
-void Compositor::refresh_files_listing() {
-    if (!Vfs::is_unlocked()) {
-        files_entry_count_ = 0;
+void check_prompt_timeouts(uint64_t now_ms) {
+    for (size_t i = 0; i < detail::PROMPT_SLOTS; ++i) {
+        detail::PromptEntry& p = g_prompts[i];
+        if (!p.in_use || p.state != 0) continue;
+        if (now_ms >= p.created_ms && (now_ms - p.created_ms) >= TTOS_PROMPT_TIMEOUT_MS) {
+            resolve_prompt(p, 2, "timeout");
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Focus synchronization
+// ---------------------------------------------------------------------------
+
+void sync_focus() {
+    int top_idx = detail::top_visible_slot();
+    uint32_t new_id = (top_idx >= 0) ? g_slots[top_idx].id : 0;
+    if (new_id == g_focused_id) {
         return;
     }
-    files_entry_count_ = Vfs::list_dir(files_cur_inode_, files_entries_, 16);
-    if (files_entry_count_ > 0 && files_selected_idx_ < 0) {
-        for (size_t i = 0; i < files_entry_count_; ++i) {
-            if (files_entries_[i].file_type != ttos::fs::VFS_TYPE_DIR) {
-                files_selected_idx_ = static_cast<int>(i);
-                int64_t n = Vfs::read_file(files_entries_[i].inode_id, files_preview_, sizeof(files_preview_) - 1);
-                if (n >= 0) {
-                    files_preview_[n] = '\0';
-                    files_preview_verified_ = true;
-                }
-                break;
+
+    uint32_t old_id = g_focused_id;
+    g_focused_id = new_id;
+
+    if (old_id != 0) {
+        detail::WinSlot* old_s = detail::find_slot_by_id(old_id);
+        if (old_s) {
+            detail::invalidate_slot(*old_s);
+            if (old_s->owner_pid == 0 && old_s->app) {
+                old_s->app->on_focus(false);
+            } else if (old_s->owner_pid > 0) {
+                ttos_event_t ev{};
+                ev.type = TTOS_EV_FOCUS_OUT;
+                detail::push_user_event(*old_s, ev);
             }
         }
     }
+
+    if (new_id != 0) {
+        detail::WinSlot* new_s = detail::find_slot_by_id(new_id);
+        if (new_s && !new_s->pending_close) {
+            detail::invalidate_slot(*new_s);
+            if (new_s->owner_pid == 0 && new_s->app) {
+                new_s->app->on_focus(true);
+            } else if (new_s->owner_pid > 0) {
+                ttos_event_t ev{};
+                ev.type = TTOS_EV_FOCUS_IN;
+                detail::push_user_event(*new_s, ev);
+            }
+        }
+    }
+
+    detail::invalidate_topbar();
 }
 
-void Compositor::submit_unlock(const char* pw) {
-    if (Vfs::unlock(pw)) {
-        unlock_modal_open_ = false;
-        unlock_error_ = false;
-        unlock_pw_len_ = 0;
-        unlock_pw_buf_[0] = '\0';
-        Keyboard::clear_typed_text();
-        navigate_files_path("/home/projects", 1);
-        int fl = static_cast<int>(AppId::FILES);
-        windows_[fl].open = true;
-        windows_[fl].minimized = false;
-        bring_to_front(fl);
-        invalidate_all();
+// ---------------------------------------------------------------------------
+// Spotlight & Unlock helpers
+// ---------------------------------------------------------------------------
+
+void refresh_spotlight_query() {
+    if (!g_spotlight_edit) {
+        g_spotlight_count = 0;
+        g_spotlight_sel = 0;
+        return;
+    }
+    g_spotlight_count = ttos::apps::launcher_query(g_spotlight_edit->text(), g_spotlight_results, 8);
+    if (g_spotlight_count > 8) {
+        g_spotlight_count = 8;
+    }
+    g_spotlight_sel = 0;
+    Rect mr = spotlight_max_rect();
+    Compositor::invalidate_rect(mr.x - Compositor::SHADOW_MARGIN, mr.y - Compositor::SHADOW_MARGIN,
+                                mr.w + Compositor::SHADOW_MARGIN * 2, mr.h + Compositor::SHADOW_MARGIN * 2 + 8);
+}
+
+void close_spotlight() {
+    if (!g_spotlight_open) return;
+    g_spotlight_open = false;
+    Rect mr = spotlight_max_rect();
+    Compositor::invalidate_rect(mr.x - Compositor::SHADOW_MARGIN, mr.y - Compositor::SHADOW_MARGIN,
+                                mr.w + Compositor::SHADOW_MARGIN * 2, mr.h + Compositor::SHADOW_MARGIN * 2 + 8);
+    detail::invalidate_topbar();
+}
+
+void close_sysmenu() {
+    if (!g_sysmenu_open) return;
+    g_sysmenu_open = false;
+    Rect mr = sysmenu_rect();
+    Compositor::invalidate_rect(mr.x - Compositor::SHADOW_MARGIN, mr.y - Compositor::SHADOW_MARGIN,
+                                mr.w + Compositor::SHADOW_MARGIN * 2, mr.h + Compositor::SHADOW_MARGIN * 2);
+    detail::invalidate_topbar();
+}
+
+void close_unlock_modal() {
+    if (g_unlock_edit) {
+        g_unlock_edit->clear(); // Zeroes password buffer
+    }
+    g_unlock_error = false;
+    if (!g_unlock_open) return;
+    g_unlock_open = false;
+    Rect ur = unlock_modal_rect();
+    Compositor::invalidate_rect(ur.x - Compositor::SHADOW_MARGIN, ur.y - Compositor::SHADOW_MARGIN,
+                                ur.w + Compositor::SHADOW_MARGIN * 2, ur.h + Compositor::SHADOW_MARGIN * 2 + 8);
+}
+
+void submit_unlock() {
+    if (!g_unlock_edit) {
+        return;
+    }
+    bool ok = Vfs::unlock(g_unlock_edit->text());
+    g_unlock_edit->clear(); // Zero password buffer immediately after use
+
+    if (ok) {
+        g_unlock_open = false;
+        g_unlock_error = false;
+        g_last_vfs_unlocked = true;
+        detail::server_notify(NotifyLevel::OK, "TTFS Volume entsperrt");
+        Compositor::invalidate_all();
     } else {
-        unlock_error_ = true;
-        unlock_pw_len_ = 0;
-        unlock_pw_buf_[0] = '\0';
+        g_unlock_error = true;
         Rect ur = unlock_modal_rect();
-        invalidate_rect(ur.x - SHADOW_MARGIN, ur.y - SHADOW_MARGIN,
-                        ur.w + SHADOW_MARGIN * 2, ur.h + SHADOW_MARGIN * 2);
+        Compositor::invalidate_rect(ur.x - Compositor::SHADOW_MARGIN, ur.y - Compositor::SHADOW_MARGIN,
+                                    ur.w + Compositor::SHADOW_MARGIN * 2, ur.h + Compositor::SHADOW_MARGIN * 2 + 8);
     }
 }
 
-bool Compositor::handle_unlock_click(int mx, int my) {
-    if (!unlock_modal_open_) {
-        return false;
+void invalidate_dock_full() {
+    DockItem items[MAX_DOCK_ITEMS];
+    Rect dr{};
+    build_dock_items(items, &dr, nullptr);
+    Compositor::invalidate_rect(0, dr.y - 38, Framebuffer::width(), dr.h + 38 + Compositor::DOCK_MARGIN + Compositor::SHADOW_MARGIN);
+}
+
+// ---------------------------------------------------------------------------
+// Input handlers (Mouse)
+// ---------------------------------------------------------------------------
+
+void handle_prompt_mouse(int mx, int my, uint8_t pressed) {
+    detail::PromptEntry* p = active_prompt();
+    if (!p || (pressed & ui::MOUSE_LEFT) == 0) {
+        return;
+    }
+    Rect pr = prompt_modal_rect();
+    Rect deny_btn{pr.x + 24, pr.y + pr.h - 52, 224, 34};
+    Rect allow_btn{pr.x + pr.w - 248, pr.y + pr.h - 52, 224, 34};
+
+    if (rect_contains(deny_btn, mx, my)) {
+        resolve_prompt(*p, 2, "deny");
+    } else if (rect_contains(allow_btn, mx, my)) {
+        resolve_prompt(*p, 1, "allow");
+    }
+}
+
+void handle_unlock_mouse(int mx, int my, uint8_t pressed) {
+    if ((pressed & ui::MOUSE_LEFT) == 0) {
+        return;
     }
     Rect ur = unlock_modal_rect();
-    int by = ur.y + ur.h - 52;
-    if (pt_in_rect(mx, my, ur.x + 24, by, 194, 32)) {
-        submit_unlock(unlock_pw_len_ == 0 ? "ttos" : unlock_pw_buf_);
-        return true;
-    }
-    if (pt_in_rect(mx, my, ur.x + 230, by, 206, 32)) {
-        submit_unlock("ttos");
-        return true;
-    }
-    return true;
-}
+    Rect input_r{ur.x + 24, ur.y + 88, ur.w - 48, 34};
+    Rect cancel_btn{ur.x + 24, ur.y + ur.h - 52, 196, 34};
+    Rect unlock_btn{ur.x + ur.w - 220, ur.y + ur.h - 52, 196, 34};
 
-void Compositor::handle_key_event(const KeyEvent& ev) {
-    if (!ev.pressed) {
-        return;
-    }
-
-    if (unlock_modal_open_) {
-        Rect ur = unlock_modal_rect();
-        if (ev.special == KeySpecial::ENTER) {
-            submit_unlock(unlock_pw_len_ == 0 ? "ttos" : unlock_pw_buf_);
-            return;
+    if (rect_contains(input_r, mx, my) && g_unlock_edit) {
+        if (ui::line_edit_click(*g_unlock_edit, input_r, mx)) {
+            Compositor::invalidate_rect(ur.x, ur.y, ur.w, ur.h);
         }
-        if (ev.special == KeySpecial::BACKSPACE) {
-            if (unlock_pw_len_ > 0) {
-                --unlock_pw_len_;
-                unlock_pw_buf_[unlock_pw_len_] = '\0';
-                invalidate_rect(ur.x - SHADOW_MARGIN, ur.y - SHADOW_MARGIN,
-                                ur.w + SHADOW_MARGIN * 2, ur.h + SHADOW_MARGIN * 2);
-            }
-            return;
-        }
-        if (ev.special == KeySpecial::ESCAPE) {
-            unlock_pw_len_ = 0;
-            unlock_pw_buf_[0] = '\0';
-            unlock_error_ = false;
-            invalidate_rect(ur.x - SHADOW_MARGIN, ur.y - SHADOW_MARGIN,
-                            ur.w + SHADOW_MARGIN * 2, ur.h + SHADOW_MARGIN * 2);
-            return;
-        }
-        if (ev.ch >= 0x20 && ev.ch <= 0x7E && unlock_pw_len_ < sizeof(unlock_pw_buf_) - 1) {
-            unlock_pw_buf_[unlock_pw_len_++] = ev.ch;
-            unlock_pw_buf_[unlock_pw_len_] = '\0';
-            unlock_error_ = false;
-            invalidate_rect(ur.x - SHADOW_MARGIN, ur.y - SHADOW_MARGIN,
-                            ur.w + SHADOW_MARGIN * 2, ur.h + SHADOW_MARGIN * 2);
-        }
-        return;
-    }
-
-    if (ev.special == KeySpecial::F2) {
-        toggle_theme();
-        return;
-    }
-    if (ev.special == KeySpecial::F1) {
-        invalidate_rect(0, 0, Framebuffer::width(), Framebuffer::height());
-        return;
-    }
-    if (ev.alt && ev.ch == ' ') {
-        spotlight_open_ = !spotlight_open_;
-        sysmenu_open_ = false;
-        Rect sr = spotlight_rect();
-        invalidate_rect(sr.x - SHADOW_MARGIN, sr.y - SHADOW_MARGIN,
-                        sr.w + SHADOW_MARGIN * 2, sr.h + SHADOW_MARGIN * 2);
-        return;
-    }
-    if (ev.special == KeySpecial::ESCAPE) {
-        if (spotlight_open_) {
-            spotlight_open_ = false;
-            Rect sr = spotlight_rect();
-            invalidate_rect(sr.x - SHADOW_MARGIN, sr.y - SHADOW_MARGIN,
-                            sr.w + SHADOW_MARGIN * 2, sr.h + SHADOW_MARGIN * 2);
-        }
-        if (sysmenu_open_) {
-            sysmenu_open_ = false;
-            Rect mr = sysmenu_rect();
-            invalidate_rect(mr.x - SHADOW_MARGIN, mr.y - SHADOW_MARGIN,
-                            mr.w + SHADOW_MARGIN * 2, mr.h + SHADOW_MARGIN * 2);
-        }
+    } else if (rect_contains(cancel_btn, mx, my)) {
+        close_unlock_modal();
+    } else if (rect_contains(unlock_btn, mx, my)) {
+        submit_unlock();
     }
 }
 
-bool Compositor::handle_spotlight_click(int mx, int my) {
-    if (!spotlight_open_) {
-        return false;
+void handle_spotlight_mouse(int mx, int my, uint8_t pressed) {
+    if ((pressed & ui::MOUSE_LEFT) == 0) {
+        return;
     }
     Rect sr = spotlight_rect();
-    if (!pt_in_rect(mx, my, sr.x, sr.y, sr.w, sr.h)) {
-        spotlight_open_ = false;
-        invalidate_rect(sr.x - SHADOW_MARGIN, sr.y - SHADOW_MARGIN,
-                        sr.w + SHADOW_MARGIN * 2, sr.h + SHADOW_MARGIN * 2);
-        return true;
+    if (!rect_contains(sr, mx, my)) {
+        close_spotlight();
+        return;
     }
-    // Quick action pills inside Spotlight
-    int py = sr.y + 72;
-    if (pt_in_rect(mx, my, sr.x + 16, py, 148, 28)) {
-        spotlight_open_ = false;
-        int sec = static_cast<int>(AppId::SEC);
-        windows_[sec].open = true;
-        windows_[sec].minimized = false;
-        bring_to_front(sec);
-        invalidate_all();
-    } else if (pt_in_rect(mx, my, sr.x + 174, py, 148, 28)) {
-        spotlight_open_ = false;
-        toggle_theme();
-    } else if (pt_in_rect(mx, my, sr.x + 332, py, 148, 28)) {
-        spotlight_open_ = false;
-        int ai = static_cast<int>(AppId::AI);
-        windows_[ai].open = true;
-        windows_[ai].minimized = false;
-        bring_to_front(ai);
-        invalidate_all();
-    }
-    return true;
-}
-
-bool Compositor::handle_sysmenu_click(int mx, int my) {
-    if (!sysmenu_open_) {
-        return false;
-    }
-    Rect mr = sysmenu_rect();
-    if (!pt_in_rect(mx, my, mr.x, mr.y, mr.w, mr.h)) {
-        sysmenu_open_ = false;
-        invalidate_rect(mr.x - SHADOW_MARGIN, mr.y - SHADOW_MARGIN,
-                        mr.w + SHADOW_MARGIN * 2, mr.h + SHADOW_MARGIN * 2);
-        return false; // Allow click-through to desktop/topbar/dock
-    }
-
-    int item = (my - (mr.y + 8)) / 28;
-    sysmenu_open_ = false;
-    if (item == 0) {
-        int st = static_cast<int>(AppId::SETTINGS);
-        windows_[st].open = true;
-        windows_[st].minimized = false;
-        bring_to_front(st);
-        invalidate_all();
-    } else if (item == 1) {
-        toggle_theme();
-    } else if (item == 2) {
-        Keyboard::toggle_layout();
-        invalidate_all();
-    } else if (item == 3) {
-        spotlight_open_ = true;
-        invalidate_all();
-    } else if (item == 4) {
-        for (int i = 0; i < APP_COUNT; ++i) {
-            windows_[i].open = true;
-            windows_[i].minimized = false;
+    Rect input_r{sr.x + 16, sr.y + 14, sr.w - 32, 34};
+    if (rect_contains(input_r, mx, my) && g_spotlight_edit) {
+        if (ui::line_edit_click(*g_spotlight_edit, input_r, mx)) {
+            Compositor::invalidate_rect(sr.x, sr.y, sr.w, sr.h);
         }
-        invalidate_all();
-    } else {
-        invalidate_rect(mr.x - SHADOW_MARGIN, mr.y - SHADOW_MARGIN,
-                        mr.w + SHADOW_MARGIN * 2, mr.h + SHADOW_MARGIN * 2);
+        return;
     }
-    return true;
+    int list_y = sr.y + 62;
+    for (size_t i = 0; i < g_spotlight_count; ++i) {
+        Rect row{sr.x + 10, list_y + static_cast<int>(i) * 40, sr.w - 20, 38};
+        if (rect_contains(row, mx, my)) {
+            LaunchResult chosen = g_spotlight_results[i];
+            close_spotlight();
+            ttos::apps::launcher_activate(chosen);
+            return;
+        }
+    }
 }
 
-bool Compositor::handle_topbar_click(int mx, int my) {
-    if (my >= TOPBAR_HEIGHT) {
+bool handle_sysmenu_click(int mx, int my) {
+    if (!g_sysmenu_open) return false;
+    Rect mr = sysmenu_rect();
+    if (!rect_contains(mr, mx, my)) {
+        close_sysmenu();
         return false;
     }
-    int sw = Framebuffer::width();
+    int item = (my - (mr.y + 8)) / 28;
+    close_sysmenu();
 
-    if (pt_in_rect(mx, my, 8, 2, 34, 24)) {
-        sysmenu_open_ = !sysmenu_open_;
-        Rect mr = sysmenu_rect();
-        invalidate_rect(mr.x - SHADOW_MARGIN, mr.y - SHADOW_MARGIN,
-                        mr.w + SHADOW_MARGIN * 2, mr.h + SHADOW_MARGIN * 2);
-        return true;
-    }
-
-    // Right status widgets (right-to-left geometry matching draw_topbar)
-    int rx = sw - 88;
-    rx -= 8;
-
-    // Theme badge [Light]/[Dark] (64px)
-    rx -= 64;
-    if (pt_in_rect(mx, my, rx, 2, 64, 24)) {
-        toggle_theme();
-        return true;
-    }
-    rx -= 8;
-
-    // [AI] button (36px)
-    rx -= 36;
-    if (pt_in_rect(mx, my, rx, 2, 36, 24)) {
-        spotlight_open_ = !spotlight_open_;
-        Rect sr = spotlight_rect();
-        invalidate_rect(sr.x - SHADOW_MARGIN, sr.y - SHADOW_MARGIN,
-                        sr.w + SHADOW_MARGIN * 2, sr.h + SHADOW_MARGIN * 2);
-        return true;
-    }
-    rx -= 8;
-
-    // [FW: OK] / [FW: OFF] kill-switch (86px)
-    rx -= 86;
-    if (pt_in_rect(mx, my, rx, 2, 86, 24)) {
-        firewall_active_ = !firewall_active_;
-        invalidate_all();
-        return true;
-    }
-
-    return true;
-}
-
-bool Compositor::handle_dock_click(int mx, int my) {
-    Rect dr = dock_rect();
-    if (!pt_in_rect(mx, my, dr.x, dr.y - 6, dr.w, dr.h + 6)) {
-        return false;
-    }
-
-    constexpr int icon_size = 38;
-    constexpr int icon_gap  = 12;
-    constexpr int pad_x     = 16;
-
-    for (int i = 0; i < APP_COUNT; ++i) {
-        int ix = dr.x + pad_x + i * (icon_size + icon_gap);
-        if (mx >= ix - 4 && mx < ix + icon_size + 4) {
-            WindowState& win = windows_[i];
-            if (!win.open) {
-                win.open = true;
-                win.minimized = false;
-                bring_to_front(i);
-            } else if (win.minimized) {
-                win.minimized = false;
-                bring_to_front(i);
-            } else if (top_visible_app() == i) {
-                win.minimized = true;
+    switch (item) {
+        case 0: // Ueber TTOS
+            Wm::launch("settings", nullptr);
+            detail::server_notify(NotifyLevel::INFO, "TTOS 1.0 - Klassisch Clean");
+            break;
+        case 1: // TT-Settings
+            Wm::launch("settings", nullptr);
+            break;
+        case 2: // Theme wechseln
+            Compositor::toggle_theme();
+            break;
+        case 3: // TTFS sperren
+            if (g_stealth) {
+                detail::server_notify(NotifyLevel::WARN, "Stealth-Modus: RAM-Only aktiv");
             } else {
-                bring_to_front(i);
+                Vfs::lock();
+                g_last_vfs_unlocked = false;
+                detail::server_notify(NotifyLevel::INFO, "TTFS Volume gesperrt");
+                detail::invalidate_topbar();
             }
-            invalidate_all();
+            break;
+        default:
+            break;
+    }
+    return true;
+}
+
+bool handle_topbar_click(int mx, int my) {
+    if (my >= Compositor::TOPBAR_HEIGHT) {
+        return false;
+    }
+    TopbarLayout l = compute_topbar_layout();
+
+    if (rect_contains(l.tt_btn, mx, my)) {
+        if (g_sysmenu_open) {
+            close_sysmenu();
+        } else {
+            g_sysmenu_open = true;
+            Rect mr = sysmenu_rect();
+            Compositor::invalidate_rect(mr.x - Compositor::SHADOW_MARGIN, mr.y - Compositor::SHADOW_MARGIN,
+                                        mr.w + Compositor::SHADOW_MARGIN * 2, mr.h + Compositor::SHADOW_MARGIN * 2);
+            detail::invalidate_topbar();
+        }
+        return true;
+    }
+
+    if (rect_contains(l.ai_btn, mx, my)) {
+        close_sysmenu();
+        if (g_spotlight_open) {
+            close_spotlight();
+        } else {
+            detail::server_open_spotlight(nullptr);
+        }
+        return true;
+    }
+
+    if (rect_contains(l.ttfs_badge, mx, my) && !g_stealth && !Vfs::is_unlocked()) {
+        close_sysmenu();
+        detail::server_show_unlock_dialog();
+        return true;
+    }
+
+    close_sysmenu();
+    return true;
+}
+
+bool handle_dock_click(int mx, int my) {
+    DockItem items[MAX_DOCK_ITEMS];
+    Rect dr{};
+    size_t count = build_dock_items(items, &dr, nullptr);
+    if (!rect_contains(dr, mx, my)) {
+        return false;
+    }
+
+    for (size_t i = 0; i < count; ++i) {
+        Rect hit{items[i].icon_rect.x - 4, dr.y, items[i].icon_rect.w + 8, dr.h};
+        if (rect_contains(hit, mx, my)) {
+            if (!items[i].is_user) {
+                const AppInfo* info = ttos::apps::app_at(items[i].registry_idx);
+                if (info) {
+                    Wm::launch(info->id, nullptr);
+                }
+            } else {
+                detail::WinSlot* s = detail::find_slot_by_id(items[i].win_id);
+                if (s) {
+                    bool was_min = s->minimized;
+                    s->minimized = false;
+                    int idx = detail::slot_index_of(s);
+                    if (idx >= 0) {
+                        detail::focus_slot(idx);
+                    }
+                    if (was_min) {
+                        ttos_event_t ev{};
+                        ev.type = TTOS_EV_REDRAW;
+                        detail::push_user_event(*s, ev);
+                    }
+                    invalidate_dock_full();
+                }
+            }
             return true;
         }
     }
     return true;
 }
 
-void Compositor::handle_window_body_click(int app_idx, const Rect& wr, int mx, int my) {
-    int bx = wr.x + 16;
-    int by = wr.y + TITLEBAR_H + 14;
-    int bw = wr.w - 32;
-
-    if (app_idx == static_cast<int>(AppId::CODE)) {
-        // [ > Run ] button at top right of TT-Code
-        if (pt_in_rect(mx, my, bx + bw - 96, by, 96, 26)) {
-            code_ran_ = !code_ran_;
-            invalidate_window_bounds(wr);
+void update_dock_hover(int mx, int my) {
+    DockItem items[MAX_DOCK_ITEMS];
+    Rect dr{};
+    size_t count = build_dock_items(items, &dr, nullptr);
+    int new_hover = -1;
+    if (rect_contains(dr, mx, my)) {
+        for (size_t i = 0; i < count; ++i) {
+            Rect hit{items[i].icon_rect.x - 4, dr.y, items[i].icon_rect.w + 8, dr.h};
+            if (rect_contains(hit, mx, my)) {
+                new_hover = static_cast<int>(i);
+                break;
+            }
         }
-    } else if (app_idx == static_cast<int>(AppId::FILES)) {
-        // Sidebar navigation items (9 compact rows)
-        if (mx >= bx && mx < bx + 118 && my >= by + 8 && my < by + 260) {
-            int sec = (my - (by + 8)) / 28;
-            if (sec >= 0 && sec < 9) {
-                navigate_files_path(FILES_SIDEBAR_PATHS[sec], sec);
-                invalidate_window_bounds(wr);
+    }
+    if (new_hover != g_hovered_dock) {
+        g_hovered_dock = new_hover;
+        invalidate_dock_full();
+    }
+}
+
+void dispatch_window_mouse(detail::WinSlot& s, MouseKind kind, uint8_t btns, uint8_t changed_btn,
+                           uint8_t clicks, int mx, int my, int wheel) {
+    Rect cr = detail::content_screen_rect(s);
+    int rx = mx - cr.x;
+    int ry = my - cr.y;
+
+    if (s.owner_pid == 0 && s.app) {
+        MouseEvent ev{};
+        ev.kind    = kind;
+        ev.buttons = btns;
+        ev.button  = changed_btn;
+        ev.clicks  = clicks;
+        ev.x       = rx;
+        ev.y       = ry;
+        ev.wheel   = wheel;
+        ev.shift   = g_mod_shift;
+        ev.ctrl    = g_mod_ctrl;
+        ev.alt     = g_mod_alt;
+        s.app->on_mouse(ev);
+        detail::flush_pending_closes();
+    } else if (s.owner_pid > 0) {
+        ttos_event_t ev{};
+        if (kind == MouseKind::MOVE) {
+            ev.type = TTOS_EV_MOUSE_MOVE;
+        } else if (kind == MouseKind::DOWN) {
+            ev.type = TTOS_EV_MOUSE_DOWN;
+        } else if (kind == MouseKind::UP) {
+            ev.type = TTOS_EV_MOUSE_UP;
+        } else {
+            return;
+        }
+        ev.buttons = static_cast<uint16_t>(btns & 0x07U);
+        ev.mods    = current_mods_mask();
+        ev.x       = rx;
+        ev.y       = ry;
+        detail::push_user_event(s, ev);
+    }
+}
+
+int hit_window_at(int mx, int my) {
+    for (size_t i = g_z_count; i > 0; --i) {
+        int idx = g_z_order[i - 1];
+        const detail::WinSlot& s = g_slots[idx];
+        if (!s.active || s.minimized) continue;
+        Rect wr = detail::effective_outer_rect(s);
+        if (rect_contains(wr, mx, my)) {
+            return idx;
+        }
+    }
+    return -1;
+}
+
+void handle_mouse_input() {
+    int mx = Cursor::x();
+    int my = Cursor::y();
+    uint8_t btns = Cursor::buttons();
+    int wheel = Cursor::consume_wheel();
+
+    bool moved = (mx != g_prev_mx || my != g_prev_my);
+    uint8_t pressed = static_cast<uint8_t>(btns & ~g_prev_btns);
+    uint8_t released = static_cast<uint8_t>(~btns & g_prev_btns);
+    g_prev_mx = mx;
+    g_prev_my = my;
+    g_prev_btns = btns;
+
+    if (!moved && pressed == 0 && released == 0 && wheel == 0) {
+        return;
+    }
+
+    // Priority 1: Permission popup modal
+    if (active_prompt() != nullptr) {
+        if (pressed != 0) {
+            handle_prompt_mouse(mx, my, pressed);
+        }
+        return;
+    }
+
+    // Priority 2: Unlock dialog modal
+    if (g_unlock_open) {
+        if (pressed != 0) {
+            handle_unlock_mouse(mx, my, pressed);
+        }
+        return;
+    }
+
+    // Priority 3: Spotlight overlay
+    if (g_spotlight_open) {
+        if (pressed != 0) {
+            handle_spotlight_mouse(mx, my, pressed);
+        }
+        return;
+    }
+
+    // Active drag handling (move, resize, or captured content drag)
+    if (g_drag_mode != DRAG_NONE) {
+        detail::WinSlot* ds = detail::find_slot_by_id(g_drag_win_id);
+        if (!ds || ds->minimized) {
+            g_drag_mode = DRAG_NONE;
+            g_drag_win_id = 0;
+        } else if (g_drag_mode == DRAG_MOVE) {
+            if ((btns & ui::MOUSE_LEFT) != 0) {
+                Rect old_r = detail::effective_outer_rect(*ds);
+                int nx = clamp_i(mx - g_drag_off_x, -ds->w + 100, Framebuffer::width() - 80);
+                int ny = clamp_i(my - g_drag_off_y, Compositor::TOPBAR_HEIGHT + 2, Framebuffer::height() - 60);
+                if (nx != ds->x || ny != ds->y) {
+                    detail::invalidate_slot(*ds);
+                    ds->x = nx;
+                    ds->y = ny;
+                    ds->saved_x = nx;
+                    ds->saved_y = ny;
+                    detail::invalidate_slot(*ds);
+                    (void)old_r;
+                }
+                return;
+            } else {
+                g_drag_mode = DRAG_NONE;
+                g_drag_win_id = 0;
+            }
+        } else if (g_drag_mode == DRAG_RESIZE) {
+            if ((btns & ui::MOUSE_LEFT) != 0) {
+                int max_w = Framebuffer::width() - ds->x - 4;
+                int max_h = Framebuffer::height() - Compositor::DOCK_HEIGHT - Compositor::DOCK_MARGIN - ds->y;
+                int min_w = detail::MIN_BUILTIN_CW + 2;
+                int min_h = detail::MIN_BUILTIN_CH + Compositor::TITLEBAR_H + 2;
+                if (max_w < min_w) max_w = min_w;
+                if (max_h < min_h) max_h = min_h;
+
+                int nw = clamp_i(g_resize_w0 + (mx - g_resize_mx0), min_w, max_w);
+                int nh = clamp_i(g_resize_h0 + (my - g_resize_my0), min_h, max_h);
+                if (nw != ds->w || nh != ds->h) {
+                    detail::invalidate_slot(*ds);
+                    ds->w = nw;
+                    ds->h = nh;
+                    ds->saved_w = nw;
+                    ds->saved_h = nh;
+                    detail::invalidate_slot(*ds);
+                    if (ds->owner_pid == 0 && ds->app) {
+                        Rect cr = detail::content_screen_rect(*ds);
+                        ds->app->on_resize(cr.w, cr.h);
+                        detail::flush_pending_closes();
+                    }
+                }
+                return;
+            } else {
+                g_drag_mode = DRAG_NONE;
+                g_drag_win_id = 0;
+            }
+        } else if (g_drag_mode == DRAG_CONTENT) {
+            if (moved) {
+                dispatch_window_mouse(*ds, MouseKind::MOVE, btns, 0, 0, mx, my, 0);
+            }
+            if (pressed != 0) {
+                uint64_t now_ms = Timer::uptime_ms();
+                for (uint8_t b = 1; b <= 4; b = static_cast<uint8_t>(b << 1)) {
+                    if (pressed & b) {
+                        uint8_t clicks = Cursor::record_button_down(b, mx, my, now_ms);
+                        dispatch_window_mouse(*ds, MouseKind::DOWN, btns, b, clicks, mx, my, 0);
+                    }
+                }
+            }
+            if (released != 0) {
+                for (uint8_t b = 1; b <= 4; b = static_cast<uint8_t>(b << 1)) {
+                    if (released & b) {
+                        dispatch_window_mouse(*ds, MouseKind::UP, btns, b, 0, mx, my, 0);
+                    }
+                }
+            }
+            if (btns == 0) {
+                g_drag_mode = DRAG_NONE;
+                g_drag_win_id = 0;
+            }
+            return;
+        }
+    }
+
+    update_dock_hover(mx, my);
+
+    // Mouse button press
+    if (pressed != 0) {
+        if ((pressed & ui::MOUSE_LEFT) != 0) {
+            if (handle_sysmenu_click(mx, my)) return;
+            if (handle_topbar_click(mx, my)) return;
+            if (handle_dock_click(mx, my)) return;
+        } else {
+            close_sysmenu();
+        }
+
+        int hit_idx = hit_window_at(mx, my);
+        if (hit_idx < 0) {
+            return;
+        }
+
+        detail::focus_slot(hit_idx);
+        detail::WinSlot& s = g_slots[hit_idx];
+        if (!s.active) return;
+
+        Rect wr = detail::effective_outer_rect(s);
+
+        // Titlebar interaction (left button)
+        if ((pressed & ui::MOUSE_LEFT) != 0 && my < wr.y + Compositor::TITLEBAR_H) {
+            if (pt_in_circle(mx, my, wr.x + 20, wr.y + 18, 8)) {
+                detail::request_close_slot(hit_idx);
+                return;
+            }
+            if (pt_in_circle(mx, my, wr.x + 40, wr.y + 18, 8)) {
+                detail::invalidate_slot(s);
+                s.minimized = true;
+                invalidate_dock_full();
+                sync_focus();
+                return;
+            }
+            if (pt_in_circle(mx, my, wr.x + 60, wr.y + 18, 8)) {
+                // Only built-in windows can maximize (sec 6.2)
+                if (s.owner_pid == 0) {
+                    detail::invalidate_slot(s);
+                    s.maximized = !s.maximized;
+                    detail::invalidate_slot(s);
+                    if (s.app) {
+                        Rect cr = detail::content_screen_rect(s);
+                        s.app->on_resize(cr.w, cr.h);
+                        detail::flush_pending_closes();
+                    }
+                }
+                return;
+            }
+            if (!s.maximized) {
+                g_drag_mode = DRAG_MOVE;
+                g_drag_win_id = s.id;
+                g_drag_off_x = mx - s.x;
+                g_drag_off_y = my - s.y;
+            }
+            return;
+        }
+
+        // Bottom-right 12x12 resize grip for non-maximized built-in windows (sec 6.2)
+        if ((pressed & ui::MOUSE_LEFT) != 0 && s.owner_pid == 0 && !s.maximized) {
+            Rect grip{wr.x + wr.w - detail::RESIZE_GRIP_SIZE,
+                      wr.y + wr.h - detail::RESIZE_GRIP_SIZE,
+                      detail::RESIZE_GRIP_SIZE,
+                      detail::RESIZE_GRIP_SIZE};
+            if (rect_contains(grip, mx, my)) {
+                g_drag_mode = DRAG_RESIZE;
+                g_drag_win_id = s.id;
+                g_resize_mx0 = mx;
+                g_resize_my0 = my;
+                g_resize_w0 = s.w;
+                g_resize_h0 = s.h;
                 return;
             }
         }
 
-        int fx = bx + 130;
-        int fw = bw - 130;
-
-        // Top buttons: [ / ] root and [ + New ]
-        if (pt_in_rect(mx, my, fx + fw - 132, by + 2, 42, 24)) {
-            navigate_files_path("/", -1);
-            invalidate_window_bounds(wr);
-            return;
-        }
-        if (pt_in_rect(mx, my, fx + fw - 84, by + 2, 80, 24) && Vfs::is_unlocked()) {
-            char fname[24];
-            size_t p = append_str(fname, 0, sizeof(fname), "note_");
-            p = append_uint(fname, p, sizeof(fname), files_new_counter_++);
-            append_str(fname, p, sizeof(fname), ".txt");
-            const char* body = "Encrypted TTFS note created at runtime.\nVerified via ChaCha20-Poly1305 AEAD.\n";
-            size_t blen = 0;
-            while (body[blen]) ++blen;
-            Vfs::write_file(files_cur_inode_, fname, ttos::fs::VFS_TYPE_FILE,
-                            ttos::fs::VFS_PERM_USER_READ | ttos::fs::VFS_PERM_USER_WRITE,
-                            body, blen);
-            refresh_files_listing();
-            invalidate_window_bounds(wr);
-            return;
-        }
-
-        // File/directory rows (5 visible rows starting at by + 40, height 26 each)
-        if (mx >= fx && mx < fx + fw && my >= by + 40 && my < by + 170) {
-            size_t row_idx = static_cast<size_t>((my - (by + 40)) / 26);
-            if (row_idx < files_entry_count_) {
-                const VfsDirEntry& ent = files_entries_[row_idx];
-                if (ent.file_type == ttos::fs::VFS_TYPE_DIR) {
-                    size_t cur_len = 0;
-                    while (files_cur_path_[cur_len]) ++cur_len;
-                    char next_path[64];
-                    size_t p = append_str(next_path, 0, sizeof(next_path), files_cur_path_);
-                    if (cur_len > 1) {
-                        p = append_str(next_path, p, sizeof(next_path), "/");
-                    }
-                    append_str(next_path, p, sizeof(next_path), ent.name);
-                    files_cur_inode_ = ent.inode_id;
-                    append_str(files_cur_path_, 0, sizeof(files_cur_path_), next_path);
-                    files_selected_idx_ = -1;
-                    files_preview_[0] = '\0';
-                    files_preview_verified_ = false;
-                    refresh_files_listing();
-                } else {
-                    files_selected_idx_ = static_cast<int>(row_idx);
-                    int64_t n = Vfs::read_file(ent.inode_id, files_preview_, sizeof(files_preview_) - 1);
-                    if (n >= 0) {
-                        files_preview_[n] = '\0';
-                        files_preview_verified_ = true;
-                    } else {
-                        append_str(files_preview_, 0, sizeof(files_preview_), "Poly1305 authentication failed!");
-                        files_preview_verified_ = false;
-                    }
+        // Content area click -> capture drag until release
+        Rect cr = detail::content_screen_rect(s);
+        if (rect_contains(cr, mx, my)) {
+            g_drag_mode = DRAG_CONTENT;
+            g_drag_win_id = s.id;
+            uint64_t now_ms = Timer::uptime_ms();
+            for (uint8_t b = 1; b <= 4; b = static_cast<uint8_t>(b << 1)) {
+                if (pressed & b) {
+                    uint8_t clicks = Cursor::record_button_down(b, mx, my, now_ms);
+                    dispatch_window_mouse(s, MouseKind::DOWN, btns, b, clicks, mx, my, 0);
                 }
-                invalidate_window_bounds(wr);
             }
         }
-    } else if (app_idx == static_cast<int>(AppId::SEC)) {
-        // Firewall kill-switch toggle button
-        if (pt_in_rect(mx, my, bx + bw - 140, by + 6, 132, 26)) {
-            firewall_active_ = !firewall_active_;
-            invalidate_all();
-        }
-    } else if (app_idx == static_cast<int>(AppId::SETTINGS)) {
-        // Theme toggle button
-        if (pt_in_rect(mx, my, bx + 16, by + 44, 210, 30)) {
-            toggle_theme();
-        }
-        // Lock TTFS Volume button (Normal Mode only)
-        else if (!stealth_mode_ && pt_in_rect(mx, my, bx + 240, by + 44, 210, 30)) {
-            Vfs::lock();
-            unlock_modal_open_ = true;
-            unlock_error_ = false;
-            unlock_pw_len_ = 0;
-            unlock_pw_buf_[0] = '\0';
-            invalidate_all();
-        }
-        // Keyboard layout button
-        else if (pt_in_rect(mx, my, bx + 16, by + 88, 210, 30)) {
-            Keyboard::toggle_layout();
-            invalidate_all();
-        }
-        // Firewall button
-        else if (pt_in_rect(mx, my, bx + 16, by + 132, 210, 30)) {
-            firewall_active_ = !firewall_active_;
-            invalidate_all();
-        }
-    }
-}
-
-void Compositor::handle_window_click(int app_idx, int mx, int my) {
-    WindowState& win = windows_[app_idx];
-    Rect wr = effective_window_rect(win);
-
-    // Check macOS traffic lights first (Red, Yellow, Green)
-    if (pt_in_circle(mx, my, wr.x + 20, wr.y + 18, 8)) {
-        win.open = false;
-        win.minimized = false;
-        win.maximized = false;
-        invalidate_all();
-        return;
-    }
-    if (pt_in_circle(mx, my, wr.x + 40, wr.y + 18, 8)) {
-        win.minimized = true;
-        invalidate_all();
-        return;
-    }
-    if (pt_in_circle(mx, my, wr.x + 60, wr.y + 18, 8)) {
-        if (!win.maximized) {
-            win.saved_x = win.x;
-            win.saved_y = win.y;
-            win.saved_w = win.w;
-            win.saved_h = win.h;
-            win.maximized = true;
-        } else {
-            win.maximized = false;
-            win.x = win.saved_x;
-            win.y = win.saved_y;
-            win.w = win.saved_w;
-            win.h = win.saved_h;
-        }
-        bring_to_front(app_idx);
-        invalidate_all();
         return;
     }
 
-    bool was_top = (top_visible_app() == app_idx);
-    bring_to_front(app_idx);
-    if (!was_top) {
-        invalidate_window_bounds(wr);
-        invalidate_rect(0, 0, Framebuffer::width(), TOPBAR_HEIGHT);
-    }
-
-    if (my < wr.y + TITLEBAR_H) {
-        if (!win.maximized) {
-            dragging_app_ = app_idx;
-            drag_off_x_ = mx - win.x;
-            drag_off_y_ = my - win.y;
+    // Hover move / wheel over window content
+    int hover_idx = hit_window_at(mx, my);
+    if (hover_idx >= 0) {
+        detail::WinSlot& s = g_slots[hover_idx];
+        Rect cr = detail::content_screen_rect(s);
+        if (rect_contains(cr, mx, my)) {
+            if (moved) {
+                dispatch_window_mouse(s, MouseKind::MOVE, btns, 0, 0, mx, my, 0);
+            }
+            if (wheel != 0 && s.active && s.owner_pid == 0) {
+                dispatch_window_mouse(s, MouseKind::WHEEL, btns, 0, 0, mx, my, wheel);
+            }
         }
-    } else {
-        handle_window_body_click(app_idx, wr, mx, my);
     }
 }
 
-void Compositor::update_dock_hover(int mx, int my) {
-    Rect dr = dock_rect();
-    int new_hover = -1;
+// ---------------------------------------------------------------------------
+// Rendering helpers
+// ---------------------------------------------------------------------------
 
-    if (pt_in_rect(mx, my, dr.x, dr.y - 6, dr.w, dr.h + 6)) {
-        constexpr int icon_size = 38;
-        constexpr int icon_gap  = 12;
-        constexpr int pad_x     = 16;
-        for (int i = 0; i < APP_COUNT; ++i) {
-            int ix = dr.x + pad_x + i * (icon_size + icon_gap);
-            if (mx >= ix - 4 && mx < ix + icon_size + 4) {
-                new_hover = i;
-                break;
-            }
-        }
-    }
-
-    if (new_hover != hovered_dock_idx_) {
-        hovered_dock_idx_ = new_hover;
-        invalidate_dock();
-    }
+void draw_desktop_background(const ThemePalette& theme) {
+    int sw = Framebuffer::width();
+    int sh = Framebuffer::height();
+    Framebuffer::draw_gradient_v(0, 0, sw, sh, theme.bg_grad_top, theme.bg_grad_bottom);
 }
 
-void Compositor::handle_mouse(int mx, int my, uint8_t btns) {
-    bool left_down = (btns & 0x01U) != 0;
-    bool prev_left = (prev_buttons_ & 0x01U) != 0;
-    bool left_pressed = left_down && !prev_left;
+void draw_window(const detail::WinSlot& s, const ThemePalette& theme, bool is_focused, const Rect& damage) {
+    Rect wr = detail::effective_outer_rect(s);
+    int radius = s.maximized ? 0 : 10;
 
-    update_dock_hover(mx, my);
-
-    if (dragging_app_ >= 0) {
-        if (left_down) {
-            WindowState& win = windows_[dragging_app_];
-            Rect old_r = effective_window_rect(win);
-            int nx = mx - drag_off_x_;
-            int ny = my - drag_off_y_;
-            int sw = Framebuffer::width();
-            int sh = Framebuffer::height();
-            nx = clamp_i(nx, 60 - win.w, sw - 60);
-            ny = clamp_i(ny, TOPBAR_HEIGHT + 1, sh - 44);
-            if (nx != win.x || ny != win.y) {
-                win.x = nx;
-                win.y = ny;
-                invalidate_window_bounds(old_r);
-                invalidate_window_bounds(effective_window_rect(win));
-            }
-        } else {
-            dragging_app_ = -1;
-        }
-    }
-
-    if (left_pressed) {
-        if (unlock_modal_open_) {
-            handle_unlock_click(mx, my);
-            prev_buttons_ = btns;
-            return;
-        }
-        if (handle_spotlight_click(mx, my)) {
-            prev_buttons_ = btns;
-            return;
-        }
-        if (sysmenu_open_ && handle_sysmenu_click(mx, my)) {
-            prev_buttons_ = btns;
-            return;
-        }
-        if (handle_topbar_click(mx, my)) {
-            prev_buttons_ = btns;
-            return;
-        }
-        if (handle_dock_click(mx, my)) {
-            prev_buttons_ = btns;
-            return;
-        }
-
-        // Hit-test windows top-to-bottom in Z-order
-        for (int i = APP_COUNT - 1; i >= 0; --i) {
-            int idx = z_order_[i];
-            const WindowState& win = windows_[idx];
-            if (!win.open || win.minimized) {
-                continue;
-            }
-            Rect wr = effective_window_rect(win);
-            if (pt_in_rect(mx, my, wr.x, wr.y, wr.w, wr.h)) {
-                handle_window_click(idx, mx, my);
-                break;
-            }
-        }
-    }
-
-    prev_buttons_ = btns;
-}
-
-void Compositor::draw_desktop_background(const ThemePalette& theme) {
-    Framebuffer::draw_gradient_v(0, 0, Framebuffer::width(), Framebuffer::height(),
-                                 theme.bg_grad_top, theme.bg_grad_bottom);
-}
-
-void Compositor::draw_window_content(const WindowState& win, const Rect& wr, const ThemePalette& theme) {
-    int bx = wr.x + 16;
-    int by = wr.y + TITLEBAR_H + 14;
-    int bw = wr.w - 32;
-    int bh = wr.h - TITLEBAR_H - 28;
-
-    switch (win.id) {
-        case AppId::TERM: {
-            uint32_t term_bg = (theme_mode_ == ThemeMode::DARK) ? 0xFF13161E : 0xFF1A1E29;
-            Framebuffer::draw_rounded_rect(bx, by, bw, bh, 8, term_bg);
-            Framebuffer::draw_rounded_rect_outline(bx, by, bw, bh, 8, 1, theme.surface_border);
-
-            Font::draw_string(bx + 14, by + 14, "TTOS Shell v0.3 (Phase 3 Compositor)", 0xFF34D058, 1, true);
-            Font::draw_string(bx + 14, by + 38, "ttos@ring0:~$ uname -a", 0xFF8B949E, 1, false);
-            Font::draw_string(bx + 14, by + 58, "TTOS 1.0 x86_64 Long Mode | Heap OK | 60 FPS", 0xFFF5F5F7, 1, false);
-            Font::draw_string(bx + 14, by + 84, "ttos@ring0:~$ layout --current", 0xFF8B949E, 1, false);
-
-            char lbuf[48];
-            size_t p = append_str(lbuf, 0, sizeof(lbuf), "Active keyboard: ");
-            append_str(lbuf, p, sizeof(lbuf), Keyboard::layout_name());
-            Font::draw_string(bx + 14, by + 104, lbuf, 0xFF79C0FF, 1, false);
-
-            // Live interactive input line
-            Font::draw_string(bx + 14, by + 136, "ttos@ring0:~$ ", 0xFF34D058, 1, true);
-            const char* typed = Keyboard::typed_text();
-            size_t tlen = Keyboard::typed_length();
-            constexpr size_t MAX_TERM_CHARS = 36;
-            const char* vis = (tlen > MAX_TERM_CHARS) ? (typed + tlen - MAX_TERM_CHARS) : typed;
-            char in_buf[MAX_TERM_CHARS + 2];
-            size_t ilen = append_str(in_buf, 0, sizeof(in_buf), vis);
-            if (blink_on_ && top_visible_app() == static_cast<int>(AppId::TERM)) {
-                in_buf[ilen] = '_';
-                in_buf[ilen + 1] = '\0';
-            }
-            Font::draw_string(bx + 126, by + 136, in_buf, 0xFFFFFFFFU, 1, false);
-            Font::draw_string(bx + 14, by + bh - 28, "Tip: [F1] Layout | [F2] Theme | [Alt+Space] AI", 0xFF8B949E, 1, false);
-            break;
-        }
-        case AppId::CODE: {
-            draw_pill(bx, by, 138, 26, 6, theme.surface_subtle, theme.surface_border, theme.text_primary, "scanner.py", true);
-            draw_pill(bx + bw - 96, by, 96, 26, 6, theme.accent, 0, 0xFFFFFFFFU, code_ran_ ? "[>] Re-Run" : "[>] Run", true);
-
-            int ed_y = by + 36;
-            int ed_h = bh - 110;
-            Framebuffer::draw_rounded_rect(bx, ed_y, bw, ed_h, 8, theme.surface_subtle);
-            Framebuffer::draw_rounded_rect_outline(bx, ed_y, bw, ed_h, 8, 1, theme.surface_border);
-
-            const char* lines[6] = {
-                "1 | import tt_ui, tt_net",
-                "2 |",
-                "3 | win = tt_ui.Window(\"Port Check\", 400, 280)",
-                "4 | for port in [22, 80, 443]:",
-                "5 |     status = tt_net.probe(\"10.0.2.2\", port)",
-                "6 | win.run()",
-            };
-            for (int i = 0; i < 6; ++i) {
-                uint32_t col = (i == 0 || i == 3) ? theme.accent : theme.text_primary;
-                Font::draw_string(bx + 12, ed_y + 14 + i * 24, lines[i], col, 1, i == 0);
-            }
-
-            int out_y = ed_y + ed_h + 10;
-            Framebuffer::draw_rounded_rect(bx, out_y, bw, 64, 6, (theme_mode_ == ThemeMode::DARK) ? 0xFF13161E : 0xFF1D222B);
-            Font::draw_string(bx + 12, out_y + 10,
-                              code_ran_ ? "[RUN] python3 scanner.py -> 10.0.2.2:80 OPEN" : "[IDLE] Click [>] Run to execute scanner.py",
-                              code_ran_ ? COLOR_STATUS_OK : 0xFF8B949E, 1, code_ran_);
-            Font::draw_string(bx + 12, out_y + 34,
-                              code_ran_ ? "      Port 22 CLOSED | Port 443 CLOSED (2 ms)" : "      Runtime: MicroPython Sandbox Ready",
-                              0xFFD0D7DE, 1, false);
-            break;
-        }
-        case AppId::FILES: {
-            // Left Sidebar (9 VFS directories)
-            Framebuffer::draw_rounded_rect(bx, by, 118, bh, 8, theme.surface_subtle);
-            Framebuffer::draw_rounded_rect_outline(bx, by, 118, bh, 8, 1, theme.surface_border);
-            for (int i = 0; i < 9; ++i) {
-                bool sel = (i == files_section_);
-                if (sel) {
-                    Framebuffer::draw_rounded_rect(bx + 6, by + 8 + i * 28, 106, 24, 5, theme.accent);
-                }
-                Font::draw_string(bx + 14, by + 12 + i * 28, FILES_SIDEBAR_LABELS[i],
-                                  sel ? 0xFFFFFFFFU : theme.text_primary, 1, sel);
-            }
-
-            int fx = bx + 130;
-            int fw = bw - 130;
-
-            // Top action bar: current path + [ / ] + [ + New ]
-            char path_lbl[34];
-            size_t pp = append_str(path_lbl, 0, sizeof(path_lbl), "Path: ");
-            append_str(path_lbl, pp, sizeof(path_lbl), files_cur_path_);
-            Font::draw_string(fx, by + 6, path_lbl, theme.accent, 1, true);
-            draw_pill(fx + fw - 132, by + 2, 42, 24, 5, theme.surface_subtle, theme.surface_border, theme.text_primary, "/", true);
-            draw_pill(fx + fw - 84,  by + 2, 80, 24, 5, theme.accent, 0, 0xFFFFFFFFU, "+ New", true);
-
-            // Directory entries box (5 visible rows)
-            Framebuffer::draw_rounded_rect(fx, by + 34, fw, 142, 8, theme.surface_subtle);
-            Framebuffer::draw_rounded_rect_outline(fx, by + 34, fw, 142, 8, 1, theme.surface_border);
-
-            if (!Vfs::is_unlocked()) {
-                Font::draw_string(fx + 14, by + 56, "TTFS Volume is locked. Unlock to browse.", COLOR_STATUS_WARN, 1, true);
-            } else if (files_entry_count_ == 0) {
-                Font::draw_string(fx + 14, by + 56, "(Empty directory)", theme.text_secondary, 1, false);
-            } else {
-                size_t show_count = (files_entry_count_ > 5) ? 5 : files_entry_count_;
-                for (size_t i = 0; i < show_count; ++i) {
-                    const VfsDirEntry& ent = files_entries_[i];
-                    int ry = by + 40 + static_cast<int>(i) * 26;
-                    bool sel = (static_cast<int>(i) == files_selected_idx_);
-                    if (sel) {
-                        Framebuffer::draw_rounded_rect(fx + 6, ry, fw - 12, 24, 5, with_alpha(theme.accent, 34));
-                    }
-
-                    const char* tag = "[FILE]";
-                    uint32_t tag_col = theme.accent;
-                    if (ent.file_type == ttos::fs::VFS_TYPE_DIR) {
-                        tag = "[DIR ]";
-                        tag_col = COLOR_INDIGO_ACCENT;
-                    } else if (ent.file_type == ttos::fs::VFS_TYPE_APP) {
-                        tag = "[APP ]";
-                        tag_col = COLOR_STATUS_OK;
-                    } else if (ent.permissions & ttos::fs::VFS_PERM_VAULT_ENC) {
-                        tag = "[VAUL]";
-                        tag_col = COLOR_STATUS_STEALTH;
-                    }
-
-                    Font::draw_string(fx + 12, ry + 4, tag, tag_col, 1, true);
-                    Font::draw_string(fx + 68, ry + 4, ent.name, theme.text_primary, 1, sel);
-
-                    if (ent.file_type != ttos::fs::VFS_TYPE_DIR) {
-                        char sz_buf[16];
-                        size_t sp = append_uint(sz_buf, 0, sizeof(sz_buf), ent.size_bytes);
-                        append_str(sz_buf, sp, sizeof(sz_buf), " B");
-                        int sw_px = Font::measure_string(sz_buf, 1, false);
-                        Font::draw_string(fx + fw - 14 - sw_px, ry + 4, sz_buf, theme.text_secondary, 1, false);
-                    }
-                }
-            }
-
-            // Bottom Decrypted File Preview & TTFS Stats Pane
-            int py = by + 184;
-            int ph = bh - 184;
-            Framebuffer::draw_rounded_rect(fx, py, fw, ph, 8, theme.surface_subtle);
-            Framebuffer::draw_rounded_rect_outline(fx, py, fw, ph, 8, 1, theme.surface_border);
-
-            Font::draw_string(fx + 12, py + 10, "Decrypted Preview", theme.text_primary, 1, true);
-            if (files_preview_verified_) {
-                draw_pill(fx + fw - 142, py + 6, 132, 22, 5, with_alpha(COLOR_STATUS_OK, 34),
-                          with_alpha(COLOR_STATUS_OK, 110), 0xFF147A2E, "Poly1305: OK", true);
-            }
-
-            // Render up to 3 lines of decrypted content
-            int line_y = py + 34;
-            size_t pos = 0;
-            for (int line = 0; line < 3 && files_preview_[pos] != '\0'; ++line) {
-                char lbuf[46];
-                size_t c = 0;
-                while (files_preview_[pos] != '\0' && files_preview_[pos] != '\n' && c < 44) {
-                    lbuf[c++] = files_preview_[pos++];
-                }
-                lbuf[c] = '\0';
-                if (files_preview_[pos] == '\n') {
-                    ++pos;
-                }
-                Font::draw_string(fx + 12, line_y + line * 20, lbuf, theme.text_secondary, 1, false);
-            }
-
-            TtfsStats st = Vfs::stats();
-            char sbuf[56];
-            size_t sp = append_str(sbuf, 0, sizeof(sbuf),
-                                   stealth_mode_ ? "RAM-Disk Blks: " : "TTFS Blks: ");
-            sp = append_uint(sbuf, sp, sizeof(sbuf), st.used_blocks);
-            sp = append_str(sbuf, sp, sizeof(sbuf), "/");
-            sp = append_uint(sbuf, sp, sizeof(sbuf), st.total_blocks);
-            sp = append_str(sbuf, sp, sizeof(sbuf), " | AEAD Reads: ");
-            append_uint(sbuf, sp, sizeof(sbuf), st.verified_reads);
-            Font::draw_string(fx + 12, py + ph - 20, sbuf,
-                              stealth_mode_ ? COLOR_STATUS_STEALTH : theme.accent, 1, false);
-            break;
-        }
-        case AppId::SEC: {
-            Font::draw_string(bx, by + 10, "TT-Sec Security & Firewall Center", theme.text_primary, 1, true);
-            draw_pill(bx + bw - 140, by + 6, 132, 26, 6,
-                      firewall_active_ ? COLOR_STATUS_OK : 0xFFFF3B30, 0, 0xFFFFFFFFU,
-                      firewall_active_ ? "Kill-Switch: OK" : "NET BLOCKED", true);
-
-            Framebuffer::draw_rounded_rect(bx, by + 44, bw, bh - 44, 8, theme.surface_subtle);
-            Framebuffer::draw_rounded_rect_outline(bx, by + 44, bw, bh - 44, 8, 1, theme.surface_border);
-            Font::draw_string(bx + 14, by + 58, "ACTIVE SANDBOX & FIREWALL RULES", theme.accent, 1, true);
-            Font::draw_string(bx + 14, by + 88,  "1. 10.0.2.2:80      TCP   Allowed (HTTP)", theme.text_primary, 1, false);
-            Font::draw_string(bx + 14, by + 114, "2. 127.0.0.1:11434  Bridge Ollama Host-AI", theme.text_primary, 1, false);
-            Font::draw_string(bx + 14, by + 140, "3. COM1 (0x3F8)     UART  Debug Active", theme.text_primary, 1, false);
-            Font::draw_string(bx + 14, by + 174, "Crypto Engine: ChaCha20-Poly1305 | NX-Bit ON", theme.text_secondary, 1, false);
-            break;
-        }
-        case AppId::AI: {
-            Font::draw_string(bx, by + 6, "TT-AI Hybrid Assistant", theme.text_primary, 1, true);
-            draw_pill(bx + bw - 148, by + 2, 148, 24, 6, with_alpha(COLOR_INDIGO_ACCENT, 30), with_alpha(COLOR_INDIGO_ACCENT, 110), COLOR_INDIGO_ACCENT, "Mode: RAM / Bridge", true);
-
-            Framebuffer::draw_rounded_rect(bx, by + 38, bw, bh - 38, 8, theme.surface_subtle);
-            Framebuffer::draw_rounded_rect_outline(bx, by + 38, bw, bh - 38, 8, 1, theme.surface_border);
-            Font::draw_string(bx + 14, by + 54, "TT-AI:", theme.accent, 1, true);
-            Font::draw_string(bx + 14, by + 76, "Welcome to TTOS 1.0 Phase 3 Compositor!", theme.text_primary, 1, false);
-            Font::draw_string(bx + 14, by + 100, "Press [Alt + Space] anytime for Spotlight.", theme.text_primary, 1, false);
-            Font::draw_string(bx + 14, by + 132, "Capabilities ready:", theme.text_secondary, 1, false);
-            Font::draw_string(bx + 14, by + 154, "- Offline RAM Mini-LLM (Stealth safe)", theme.text_primary, 1, false);
-            Font::draw_string(bx + 14, by + 176, "- Host Bridge (Ollama / API)", theme.text_primary, 1, false);
-            break;
-        }
-        case AppId::MONITOR: {
-            uint64_t pmm_used_mib = Pmm::used_bytes() / (1024ULL * 1024ULL);
-            uint64_t pmm_tot_mib  = Pmm::total_bytes() / (1024ULL * 1024ULL);
-            uint64_t heap_used_kb = Heap::used_bytes() / 1024ULL;
-            uint64_t heap_tot_kb  = Heap::total_bytes() / 1024ULL;
-
-            Framebuffer::draw_rounded_rect(bx, by, bw, bh, 8, theme.surface_subtle);
-            Framebuffer::draw_rounded_rect_outline(bx, by, bw, bh, 8, 1, theme.surface_border);
-            Font::draw_string(bx + 14, by + 14, "SYSTEM RESOURCE TELEMETRY", theme.accent, 1, true);
-
-            char buf[48];
-            size_t p = append_str(buf, 0, sizeof(buf), "Physical RAM (PMM): ");
-            p = append_uint(buf, p, sizeof(buf), pmm_used_mib);
-            p = append_str(buf, p, sizeof(buf), " / ");
-            p = append_uint(buf, p, sizeof(buf), pmm_tot_mib);
-            append_str(buf, p, sizeof(buf), " MiB");
-            Font::draw_string(bx + 14, by + 44, buf, theme.text_primary, 1, false);
-            draw_progress_bar(bx + 14, by + 66, bw - 28, 12, Pmm::used_bytes(), Pmm::total_bytes(), theme.accent, theme);
-
-            p = append_str(buf, 0, sizeof(buf), "Kernel Heap: ");
-            p = append_uint(buf, p, sizeof(buf), heap_used_kb);
-            p = append_str(buf, p, sizeof(buf), " / ");
-            p = append_uint(buf, p, sizeof(buf), heap_tot_kb);
-            append_str(buf, p, sizeof(buf), " KiB");
-            Font::draw_string(bx + 14, by + 94, buf, theme.text_primary, 1, false);
-            draw_progress_bar(bx + 14, by + 116, bw - 28, 12, Heap::used_bytes(), Heap::total_bytes(), COLOR_STATUS_OK, theme);
-
-            p = append_str(buf, 0, sizeof(buf), "Secure Zeroed Pages: ");
-            append_uint(buf, p, sizeof(buf), Pmm::zeroed_pages_count());
-            Font::draw_string(bx + 14, by + 146, buf, theme.text_primary, 1, false);
-
-            format_mm_ss(buf, sizeof(buf), Timer::uptime_seconds(), "System Uptime: ");
-            Font::draw_string(bx + 14, by + 172, buf, theme.text_primary, 1, false);
-
-            Font::draw_string(bx + 14, by + 198,
-                              Vmm::nx_enabled() ? "Paging: 4-Level PML4 + NX Enabled" : "Paging: 4-Level PML4",
-                              theme.text_secondary, 1, false);
-            break;
-        }
-        case AppId::SETTINGS: {
-            Font::draw_string(bx, by + 10, "TTOS 1.0 System Preferences", theme.text_primary, 1, true);
-            draw_pill(bx + 16, by + 44, 210, 30, 6, theme.accent, 0, 0xFFFFFFFFU,
-                      theme_mode_ == ThemeMode::DARK ? "Theme: Clean Dark (Click)" : "Theme: Clean Light (Click)", true);
-
-            if (!stealth_mode_) {
-                draw_pill(bx + 240, by + 44, 210, 30, 6, 0xFFFF3B30, 0, 0xFFFFFFFFU, "Lock TTFS Volume", true);
-            } else {
-                draw_pill(bx + 240, by + 44, 210, 30, 6, with_alpha(COLOR_STATUS_STEALTH, 36),
-                          with_alpha(COLOR_STATUS_STEALTH, 120), COLOR_STATUS_STEALTH, "ATA Write-Block: ON", true);
-            }
-
-            char kbuf[32];
-            size_t p = append_str(kbuf, 0, sizeof(kbuf), "Keyboard: ");
-            append_str(kbuf, p, sizeof(kbuf), Keyboard::layout_name());
-            draw_pill(bx + 16, by + 88, 210, 30, 6, theme.surface_subtle, theme.surface_border, theme.text_primary, kbuf, true);
-
-            draw_pill(bx + 16, by + 132, 210, 30, 6,
-                      firewall_active_ ? COLOR_STATUS_OK : 0xFFFF3B30, 0, 0xFFFFFFFFU,
-                      firewall_active_ ? "Firewall: Active" : "Firewall: Blocked", true);
-
-            TtfsStats st = Vfs::stats();
-            char fsbuf[56];
-            p = append_str(fsbuf, 0, sizeof(fsbuf), "TTFS AEAD: ");
-            p = append_uint(fsbuf, p, sizeof(fsbuf), st.verified_reads);
-            p = append_str(fsbuf, p, sizeof(fsbuf), " reads / ");
-            p = append_uint(fsbuf, p, sizeof(fsbuf), st.encrypted_writes);
-            append_str(fsbuf, p, sizeof(fsbuf), " writes");
-            Font::draw_string(bx + 16, by + 184,
-                              stealth_mode_ ? "Boot Mode: Stealth RAM-Only (Ephemeral Key)" : "Boot Mode: Persistent TTFS (ChaCha20-Poly1305)",
-                              stealth_mode_ ? COLOR_STATUS_STEALTH : theme.text_secondary, 1, true);
-            Font::draw_string(bx + 16, by + 208, fsbuf, theme.text_primary, 1, false);
-            break;
-        }
-        default:
-            break;
-    }
-}
-
-void Compositor::draw_window(const WindowState& win, const ThemePalette& theme, bool is_focused) {
-    Rect wr = effective_window_rect(win);
-    int radius = win.maximized ? 0 : 10;
-
-    if (!win.maximized) {
+    if (!s.maximized) {
         Framebuffer::draw_shadow(wr.x, wr.y, wr.w, wr.h, radius, 20, is_focused ? 72 : 42);
     }
 
@@ -1237,308 +1039,1365 @@ void Compositor::draw_window(const WindowState& win, const ThemePalette& theme, 
     Framebuffer::draw_rounded_rect_outline(wr.x, wr.y, wr.w, wr.h, radius, 1,
                                            is_focused ? theme.win_border : with_alpha(theme.win_border, 170));
 
-    // Titlebar
+    // Titlebar (36 px)
     uint32_t tb_col = is_focused ? theme.surface_subtle : theme.win_bg;
-    Framebuffer::draw_rounded_rect(wr.x + 1, wr.y + 1, wr.w - 2, TITLEBAR_H - 1, radius > 1 ? radius - 1 : 0, tb_col);
-    Framebuffer::draw_rect(wr.x + 1, wr.y + TITLEBAR_H - 6, wr.w - 2, 6, tb_col);
-    Framebuffer::draw_rect(wr.x + 1, wr.y + TITLEBAR_H, wr.w - 2, 1, theme.surface_border);
+    Framebuffer::draw_rounded_rect(wr.x + 1, wr.y + 1, wr.w - 2, Compositor::TITLEBAR_H - 1,
+                                   radius > 1 ? radius - 1 : 0, tb_col);
+    Framebuffer::draw_rect(wr.x + 1, wr.y + Compositor::TITLEBAR_H - 6, wr.w - 2, 6, tb_col);
+    Framebuffer::draw_rect(wr.x + 1, wr.y + Compositor::TITLEBAR_H, wr.w - 2, 1, theme.surface_border);
 
-    // 3 macOS traffic-light buttons
+    // Traffic lights: close, minimize, maximize (dimmed for user windows)
     Framebuffer::draw_circle(wr.x + 20, wr.y + 18, 6, COLOR_TRAFFIC_CLOSE);
     Framebuffer::draw_circle(wr.x + 40, wr.y + 18, 6, COLOR_TRAFFIC_MIN);
-    Framebuffer::draw_circle(wr.x + 60, wr.y + 18, 6, COLOR_TRAFFIC_MAX);
+    Framebuffer::draw_circle(wr.x + 60, wr.y + 18, 6,
+                             (s.owner_pid == 0) ? COLOR_TRAFFIC_MAX : theme.surface_border);
 
-    int tw = Font::measure_string(win.title, 1, is_focused);
-    int tx = wr.x + (wr.w - tw) / 2;
-    if (tx < wr.x + 80) tx = wr.x + 80;
-    Font::draw_string(tx, wr.y + 11, win.title, is_focused ? theme.text_primary : theme.text_secondary, 1, is_focused);
+    // Centered window title clipped cleanly inside titlebar
+    int title_max_w = wr.w - 92;
+    if (title_max_w > 16) {
+        int tw = Font::measure_string(s.title, 1, is_focused);
+        int tx = wr.x + (wr.w - tw) / 2;
+        if (tx < wr.x + 76) tx = wr.x + 76;
+        Framebuffer::set_clip_rect(wr.x + 76, wr.y + 2, title_max_w, Compositor::TITLEBAR_H - 4);
+        Font::draw_string(tx, wr.y + 11, s.title,
+                          is_focused ? theme.text_primary : theme.text_secondary, 1, is_focused);
+        Framebuffer::set_clip_rect(damage.x, damage.y, damage.w, damage.h);
+    }
 
-    draw_window_content(win, wr, theme);
+    // Content rendering
+    Rect cr = detail::content_screen_rect(s);
+    if (rects_intersect(damage.x, damage.y, damage.w, damage.h, cr.x, cr.y, cr.w, cr.h)) {
+        if (s.owner_pid == 0 && s.app) {
+            detail::ServerCanvas canvas(cr.x, cr.y, cr.w, cr.h, damage, theme, g_theme == ThemeMode::DARK);
+            canvas.fill_rect(0, 0, cr.w, cr.h, theme.win_bg);
+            s.app->paint(canvas);
+        } else if (s.owner_pid > 0 && s.surface_phys != 0) {
+            int cx0 = (cr.x > damage.x) ? cr.x : damage.x;
+            int cy0 = (cr.y > damage.y) ? cr.y : damage.y;
+            int cx1 = (cr.x + cr.w < damage.x + damage.w) ? (cr.x + cr.w) : (damage.x + damage.w);
+            int cy1 = (cr.y + cr.h < damage.y + damage.h) ? (cr.y + cr.h) : (damage.y + damage.h);
+            if (cx1 > cx0 && cy1 > cy0) {
+                Framebuffer::set_clip_rect(cx0, cy0, cx1 - cx0, cy1 - cy0);
+                const auto* pixels = static_cast<const uint32_t*>(Pmm::phys_to_virt(s.surface_phys));
+                Framebuffer::blit_opaque(cr.x, cr.y, pixels, s.u_content_w, s.u_content_h, s.u_content_w);
+            }
+        }
+        Framebuffer::set_clip_rect(damage.x, damage.y, damage.w, damage.h);
+    }
+
+    // Resize grip indicator (12x12 bottom-right) for non-maximized built-in windows
+    if (s.owner_pid == 0 && !s.maximized) {
+        int gx = wr.x + wr.w - 4;
+        int gy = wr.y + wr.h - 4;
+        uint32_t gc = with_alpha(theme.text_secondary, 140);
+        for (int k = 0; k < 3; ++k) {
+            int off = k * 3;
+            Framebuffer::draw_rect(gx - 2 - off, gy - 2, 2, 2, gc);
+            Framebuffer::draw_rect(gx - 2, gy - 2 - off, 2, 2, gc);
+        }
+    }
 }
 
-void Compositor::draw_dock(const ThemePalette& theme) {
-    Rect dr = dock_rect();
-    constexpr int icon_size = 38;
-    constexpr int icon_gap  = 12;
-    constexpr int pad_x     = 16;
+void draw_dock(const ThemePalette& theme) {
+    DockItem items[MAX_DOCK_ITEMS];
+    Rect dr{};
+    int sep_x = -1;
+    size_t count = build_dock_items(items, &dr, &sep_x);
 
     Framebuffer::draw_shadow(dr.x, dr.y, dr.w, dr.h, 14, 16, 52);
     Framebuffer::draw_rounded_rect(dr.x, dr.y, dr.w, dr.h, 14, theme.bar_bg);
     Framebuffer::draw_rounded_rect_outline(dr.x, dr.y, dr.w, dr.h, 14, 1, with_alpha(theme.win_border, 220));
 
-    for (int i = 0; i < APP_COUNT; ++i) {
-        const WindowState& win = windows_[i];
-        bool hovered = (i == hovered_dock_idx_);
-        int ix = dr.x + pad_x + i * (icon_size + icon_gap);
-        int iy = dr.y + 7 - (hovered ? 4 : 0);
+    if (sep_x >= 0) {
+        Framebuffer::draw_rect(sep_x, dr.y + 10, 1, dr.h - 20, theme.surface_border);
+    }
 
-        Framebuffer::draw_rounded_rect(ix, iy, icon_size, icon_size, 9, win.dock_color);
-        Framebuffer::draw_rounded_rect_outline(ix, iy, icon_size, icon_size, 9, 1,
-                                               with_alpha(0xFFFFFFFFU, hovered ? 160 : 55));
+    for (size_t i = 0; i < count; ++i) {
+        const DockItem& it = items[i];
+        bool hovered = (static_cast<int>(i) == g_hovered_dock);
+        int ix = it.icon_rect.x;
+        int iy = it.icon_rect.y - (hovered ? 4 : 0);
+        int isz = it.icon_rect.w;
 
-        int gw = Font::measure_string(win.dock_glyph, 1, true);
-        int gx = ix + (icon_size - gw) / 2;
-        int gy = iy + (icon_size - Font::line_height(1)) / 2 + 1;
-        Font::draw_string(gx, gy, win.dock_glyph, 0xFFFFFFFFU, 1, true);
+        Framebuffer::draw_rounded_rect(ix, iy, isz, isz, 9, it.color);
+        Framebuffer::draw_rounded_rect_outline(ix, iy, isz, isz, 9, 1,
+                                               with_alpha(0xFFFFFFFFU, hovered ? 170 : 55));
 
-        if (win.open) {
-            Framebuffer::draw_circle(ix + icon_size / 2, dr.y + dr.h - 5, 2,
-                                   win.minimized ? theme.text_secondary : theme.text_primary);
+        int gw = Font::measure_string(it.glyph, 1, true);
+        int gx = ix + (isz - gw) / 2;
+        int gy = iy + (isz - Font::line_height(1)) / 2 + 1;
+        Font::draw_string(gx, gy, it.glyph, 0xFFFFFFFFU, 1, true);
+
+        if (it.running) {
+            Framebuffer::draw_circle(ix + isz / 2, dr.y + dr.h - 5, 2,
+                                     it.minimized ? theme.text_secondary : theme.text_primary);
         }
 
-        if (hovered) {
-            int tip_w = Font::measure_string(win.title, 1, true) + 18;
-            int tip_x = ix + icon_size / 2 - tip_w / 2;
+        if (hovered && it.title && *it.title) {
+            int tip_w = Font::measure_string(it.title, 1, true) + 18;
+            int tip_x = ix + isz / 2 - tip_w / 2;
+            if (tip_x < 4) tip_x = 4;
+            if (tip_x + tip_w > Framebuffer::width() - 4) tip_x = Framebuffer::width() - 4 - tip_w;
             int tip_y = dr.y - 30;
-            draw_pill(tip_x, tip_y, tip_w, 22, 6, theme.win_bg, theme.win_border, theme.text_primary, win.title, true);
+            draw_pill(tip_x, tip_y, tip_w, 22, 6, theme.win_bg, theme.win_border, theme.text_primary, it.title, true);
         }
     }
 }
 
-void Compositor::draw_topbar(const ThemePalette& theme) {
+void draw_topbar(const ThemePalette& theme) {
     int sw = Framebuffer::width();
-    Framebuffer::draw_rect(0, 0, sw, TOPBAR_HEIGHT, theme.bar_bg);
-    Framebuffer::draw_rect(0, TOPBAR_HEIGHT, sw, 1, with_alpha(theme.win_border, 200));
+    Framebuffer::draw_rect(0, 0, sw, Compositor::TOPBAR_HEIGHT, theme.bar_bg);
+    Framebuffer::draw_rect(0, Compositor::TOPBAR_HEIGHT, sw, 1, with_alpha(theme.win_border, 200));
 
-    // Left: [TT] System menu button + Focused App Name + Menus
-    draw_pill(10, 4, 28, 20, 5, sysmenu_open_ ? COLOR_INDIGO_ACCENT : theme.accent, 0, 0xFFFFFFFFU, "TT", true);
+    TopbarLayout l = compute_topbar_layout();
 
-    int top_app = top_visible_app();
-    const char* app_name = (top_app >= 0) ? windows_[top_app].title : "TTOS Desktop";
-    Font::draw_string(46, 7, app_name, theme.text_primary, 1, true);
+    // [TT] system menu button
+    draw_pill(l.tt_btn.x, l.tt_btn.y, l.tt_btn.w, l.tt_btn.h, 5,
+              g_sysmenu_open ? COLOR_INDIGO_ACCENT : theme.accent, 0, 0xFFFFFFFFU, "TT", true);
 
-    int name_end = 46 + Font::measure_string(app_name, 1, true) + 20;
-    if (sw >= 780 && name_end < sw - 460) {
-        Font::draw_string(name_end, 7, "Datei   Bearbeiten   Ansicht   Fenster", theme.text_secondary, 1, false);
+    // Title of focused window
+    int top_idx = detail::top_visible_slot();
+    const char* title = (top_idx >= 0 && g_slots[top_idx].title[0]) ? g_slots[top_idx].title : "TTOS Desktop";
+    int title_max_x = l.ttfs_badge.x - 12;
+    if (title_max_x > 64) {
+        int c0, cy0, c1, cy1;
+        Framebuffer::clip_rect(&c0, &cy0, &c1, &cy1);
+        int nx0 = (46 > c0) ? 46 : c0;
+        int nx1 = (title_max_x < c1) ? title_max_x : c1;
+        if (nx1 > nx0) {
+            Framebuffer::set_clip_rect(nx0, cy0, nx1 - nx0, cy1 - cy0);
+            Font::draw_string(46, 7, title, theme.text_primary, 1, true);
+        }
+        Framebuffer::set_clip_rect(c0, cy0, c1 - c0, cy1 - cy0);
     }
 
-    // Right status widgets (right-to-left)
-    int rx = sw - 88;
-    char up_buf[16];
-    format_mm_ss(up_buf, sizeof(up_buf), last_uptime_sec_, "UP ");
-    Font::draw_string(sw - 80, 7, up_buf, theme.text_primary, 1, true);
-    rx -= 8;
-
-    rx -= 64;
-    draw_pill(rx, 4, 64, 20, 5, with_alpha(theme.accent, 28), with_alpha(theme.accent, 110),
-              theme.accent, (theme_mode_ == ThemeMode::DARK) ? "Dark" : "Light", true);
-    rx -= 8;
-
-    rx -= 36;
-    draw_pill(rx, 4, 36, 20, 5, with_alpha(COLOR_INDIGO_ACCENT, spotlight_open_ ? 190 : 36),
-              with_alpha(COLOR_INDIGO_ACCENT, 120),
-              spotlight_open_ ? 0xFFFFFFFFU : COLOR_INDIGO_ACCENT, "AI", true);
-    rx -= 8;
-
-    rx -= 86;
-    draw_pill(rx, 4, 86, 20, 5,
-              with_alpha(firewall_active_ ? COLOR_STATUS_OK : 0xFFFF3B30, 34),
-              with_alpha(firewall_active_ ? COLOR_STATUS_OK : 0xFFFF3B30, 120),
-              firewall_active_ ? 0xFF147A2E : 0xFFFF3B30,
-              firewall_active_ ? "FW: OK" : "FW: BLOCK", true);
-    rx -= 8;
-
-    if (stealth_mode_) {
-        rx -= 168;
-        draw_pill(rx, 4, 168, 20, 5, with_alpha(COLOR_STATUS_STEALTH, 36), with_alpha(COLOR_STATUS_STEALTH, 120), COLOR_STATUS_STEALTH, "STEALTH: RAM-ONLY", true);
+    // TTFS / Stealth badge
+    if (g_stealth) {
+        draw_pill(l.ttfs_badge.x, l.ttfs_badge.y, l.ttfs_badge.w, l.ttfs_badge.h, 5,
+                  with_alpha(COLOR_STATUS_STEALTH, 36), with_alpha(COLOR_STATUS_STEALTH, 120),
+                  COLOR_STATUS_STEALTH, "STEALTH: RAM-ONLY", true);
+    } else if (Vfs::is_unlocked()) {
+        draw_pill(l.ttfs_badge.x, l.ttfs_badge.y, l.ttfs_badge.w, l.ttfs_badge.h, 5,
+                  with_alpha(COLOR_STATUS_OK, 34), with_alpha(COLOR_STATUS_OK, 120),
+                  COLOR_STATUS_OK, "TTFS: offen", true);
     } else {
-        rx -= 160;
-        draw_pill(rx, 4, 160, 20, 5, with_alpha(theme.accent, 28), with_alpha(theme.accent, 110), theme.accent, "TTFS: PERSISTENT", true);
+        draw_pill(l.ttfs_badge.x, l.ttfs_badge.y, l.ttfs_badge.w, l.ttfs_badge.h, 5,
+                  with_alpha(COLOR_STATUS_WARN, 38), with_alpha(COLOR_STATUS_WARN, 130),
+                  COLOR_STATUS_WARN, "TTFS: gesperrt", true);
     }
+
+    // FW: -- placeholder badge (grey)
+    draw_pill(l.fw_badge.x, l.fw_badge.y, l.fw_badge.w, l.fw_badge.h, 5,
+              theme.surface_subtle, theme.surface_border, theme.text_secondary, "FW: --", true);
+
+    // [AI] Spotlight button
+    draw_pill(l.ai_btn.x, l.ai_btn.y, l.ai_btn.w, l.ai_btn.h, 5,
+              with_alpha(COLOR_INDIGO_ACCENT, g_spotlight_open ? 200 : 36),
+              with_alpha(COLOR_INDIGO_ACCENT, 130),
+              g_spotlight_open ? 0xFFFFFFFFU : COLOR_INDIGO_ACCENT, "AI", true);
+
+    // Clock HH:MM via Rtc (fallback: uptime)
+    char clock_buf[16];
+    DateTime dt{};
+    if (Rtc::now(&dt)) {
+        clock_buf[0] = static_cast<char>('0' + (dt.hour / 10));
+        clock_buf[1] = static_cast<char>('0' + (dt.hour % 10));
+        clock_buf[2] = ':';
+        clock_buf[3] = static_cast<char>('0' + (dt.minute / 10));
+        clock_buf[4] = static_cast<char>('0' + (dt.minute % 10));
+        clock_buf[5] = '\0';
+    } else {
+        uint64_t sec = Timer::uptime_seconds();
+        uint64_t hh = (sec / 3600ULL) % 24ULL;
+        uint64_t mm = (sec / 60ULL) % 60ULL;
+        if (hh == 0 && mm == 0) {
+            uint64_t ss = sec % 60ULL;
+            clock_buf[0] = '0';
+            clock_buf[1] = '0';
+            clock_buf[2] = ':';
+            clock_buf[3] = static_cast<char>('0' + (ss / 10ULL));
+            clock_buf[4] = static_cast<char>('0' + (ss % 10ULL));
+            clock_buf[5] = '\0';
+        } else {
+            clock_buf[0] = static_cast<char>('0' + (hh / 10ULL));
+            clock_buf[1] = static_cast<char>('0' + (hh % 10ULL));
+            clock_buf[2] = ':';
+            clock_buf[3] = static_cast<char>('0' + (mm / 10ULL));
+            clock_buf[4] = static_cast<char>('0' + (mm % 10ULL));
+            clock_buf[5] = '\0';
+        }
+    }
+    int cw = Font::measure_string(clock_buf, 1, true);
+    int cx = l.clock_rect.x + (l.clock_rect.w - cw) / 2;
+    Font::draw_string(cx, 7, clock_buf, theme.text_primary, 1, true);
 }
 
-void Compositor::draw_sysmenu(const ThemePalette& theme) {
-    if (!sysmenu_open_) {
-        return;
-    }
+void draw_sysmenu(const ThemePalette& theme) {
+    if (!g_sysmenu_open) return;
     Rect mr = sysmenu_rect();
     Framebuffer::draw_shadow(mr.x, mr.y, mr.w, mr.h, 8, 14, 60);
     Framebuffer::draw_rounded_rect(mr.x, mr.y, mr.w, mr.h, 8, theme.win_bg);
     Framebuffer::draw_rounded_rect_outline(mr.x, mr.y, mr.w, mr.h, 8, 1, theme.win_border);
 
-    const char* items[5] = {
-        "System Settings...",
-        theme_mode_ == ThemeMode::DARK ? "Switch to Light Mode" : "Switch to Dark Mode",
-        "Toggle Keyboard Layout",
-        "TT-AI Spotlight (Alt+Space)",
-        "Show All Core Windows",
+    const char* items[4] = {
+        "Ueber TTOS",
+        "TT-Settings",
+        "Theme wechseln",
+        "TTFS sperren",
     };
-    for (int i = 0; i < 5; ++i) {
-        Font::draw_string(mr.x + 14, mr.y + 12 + i * 28, items[i], theme.text_primary, 1, i == 0);
-        if (i < 4) {
-            Framebuffer::draw_rect(mr.x + 10, mr.y + 34 + i * 28, mr.w - 20, 1, theme.surface_border);
+    for (int i = 0; i < 4; ++i) {
+        Font::draw_string(mr.x + 14, mr.y + 14 + i * 28, items[i], theme.text_primary, 1, i == 0);
+        if (i < 3) {
+            Framebuffer::draw_rect(mr.x + 10, mr.y + 36 + i * 28, mr.w - 20, 1, theme.surface_border);
         }
     }
 }
 
-void Compositor::draw_spotlight(const ThemePalette& theme) {
-    if (!spotlight_open_) {
-        return;
-    }
+void draw_spotlight(const ThemePalette& theme, const Rect& damage) {
+    if (!g_spotlight_open || !g_spotlight_edit) return;
     Rect sr = spotlight_rect();
-    Framebuffer::draw_shadow(sr.x, sr.y, sr.w, sr.h, 12, 22, 84);
+    Framebuffer::draw_shadow(sr.x, sr.y, sr.w, sr.h, 12, 22, 86);
     Framebuffer::draw_rounded_rect(sr.x, sr.y, sr.w, sr.h, 12, theme.win_bg);
     Framebuffer::draw_rounded_rect_outline(sr.x, sr.y, sr.w, sr.h, 12, 2, theme.accent);
 
-    draw_pill(sr.x + 16, sr.y + 16, 40, 26, 6, COLOR_INDIGO_ACCENT, 0, 0xFFFFFFFFU, "AI", true);
-    Font::draw_string(sr.x + 68, sr.y + 22, "TT-AI Spotlight: Ask or run command...", theme.text_secondary, 1, false);
-    Framebuffer::draw_rect(sr.x + 14, sr.y + 54, sr.w - 28, 1, theme.surface_border);
+    detail::ServerCanvas canvas(sr.x, sr.y, sr.w, sr.h, damage, theme, g_theme == ThemeMode::DARK);
+    Rect input_r{16, 14, sr.w - 32, 34};
+    ui::draw_line_edit(canvas, input_r, *g_spotlight_edit, true,
+                       "Suche Apps, Dateien, > Befehl oder AI...", false);
+    canvas.hline(14, 56, sr.w - 28, theme.surface_border);
 
-    int py = sr.y + 72;
-    draw_pill(sr.x + 16,  py, 148, 28, 6, theme.surface_subtle, theme.surface_border, theme.text_primary, "Open TT-Sec", true);
-    draw_pill(sr.x + 174, py, 148, 28, 6, theme.surface_subtle, theme.surface_border, theme.text_primary, "Toggle Theme", true);
-    draw_pill(sr.x + 332, py, 148, 28, 6, theme.accent, 0, 0xFFFFFFFFU, "Open TT-AI", true);
+    if (g_spotlight_count == 0) {
+        ui::draw_label(canvas, 20, 72, "Keine Treffer", true, false);
+    } else {
+        for (size_t i = 0; i < g_spotlight_count; ++i) {
+            const LaunchResult& res = g_spotlight_results[i];
+            Rect row{10, 62 + static_cast<int>(i) * 40, sr.w - 20, 38};
+            bool sel = (static_cast<int>(i) == g_spotlight_sel);
+            if (sel) {
+                canvas.fill_round_rect(row.x, row.y, row.w, row.h, 6,
+                                       with_alpha(theme.accent, g_theme == ThemeMode::DARK ? 70 : 38));
+                canvas.stroke_round_rect(row.x, row.y, row.w, row.h, 6, 1, with_alpha(theme.accent, 140));
+            }
+
+            const char* kind_lbl = "App";
+            uint32_t kind_col = theme.accent;
+            switch (res.kind) {
+                case LaunchKind::APP:       kind_lbl = "App";   kind_col = theme.accent;        break;
+                case LaunchKind::FILE:      kind_lbl = "Datei"; kind_col = 0xFF34AADC;          break;
+                case LaunchKind::PROGRAM:   kind_lbl = "Prog";  kind_col = COLOR_STATUS_OK;     break;
+                case LaunchKind::COMMAND:   kind_lbl = "Cmd";   kind_col = COLOR_STATUS_WARN;   break;
+                case LaunchKind::ASSISTANT: kind_lbl = "AI";    kind_col = COLOR_INDIGO_ACCENT; break;
+            }
+            ui::draw_badge(canvas, row.x + 8, row.y + 9, kind_lbl, kind_col);
+            canvas.push_clip(row.x + 76, row.y, row.w - 84, row.h);
+            canvas.text(row.x + 78, row.y + 3, res.title, theme.text_primary, sel);
+            canvas.text(row.x + 78, row.y + 20, res.subtitle, theme.text_secondary, false);
+            canvas.pop_clip();
+        }
+    }
+
+    Framebuffer::set_clip_rect(damage.x, damage.y, damage.w, damage.h);
 }
 
-void Compositor::draw_unlock_modal(const ThemePalette& theme) {
-    if (!unlock_modal_open_) {
-        return;
-    }
+void draw_unlock_modal(const ThemePalette& theme, const Rect& damage) {
+    if (!g_unlock_open || !g_unlock_edit) return;
     Rect ur = unlock_modal_rect();
     Framebuffer::draw_shadow(ur.x, ur.y, ur.w, ur.h, 12, 26, 96);
     Framebuffer::draw_rounded_rect(ur.x, ur.y, ur.w, ur.h, 12, theme.win_bg);
-    Framebuffer::draw_rounded_rect_outline(ur.x, ur.y, ur.w, ur.h, 12, 2, theme.accent);
+    Framebuffer::draw_rounded_rect_outline(ur.x, ur.y, ur.w, ur.h, 12, 2,
+                                           g_unlock_error ? 0xFFFF3B30U : theme.accent);
 
-    draw_pill(ur.x + 24, ur.y + 22, 56, 26, 6, theme.accent, 0, 0xFFFFFFFFU, "TTFS", true);
-    Font::draw_string(ur.x + 92, ur.y + 27, "Unlock Encrypted TTFS Volume", theme.text_primary, 1, true);
-    Font::draw_string(ur.x + 24, ur.y + 62, "Cipher: ChaCha20-Poly1305 AEAD (4-KiB Blocks)", theme.text_secondary, 1, false);
+    detail::ServerCanvas canvas(ur.x, ur.y, ur.w, ur.h, damage, theme, g_theme == ThemeMode::DARK);
+    ui::draw_badge(canvas, 24, 22, "TTFS", theme.accent);
+    ui::draw_label(canvas, 84, 24, "TTFS Volume entsperren", false, true);
+    ui::draw_label(canvas, 24, 56, "Passwort eingeben (Standard: ttos):", true, false);
 
-    // Masked passphrase input box
-    int bx = ur.x + 24;
-    int by = ur.y + 94;
-    int bw = ur.w - 48;
-    Framebuffer::draw_rounded_rect(bx, by, bw, 36, 8, theme.surface_subtle);
-    Framebuffer::draw_rounded_rect_outline(bx, by, bw, 36, 8, 1, unlock_error_ ? 0xFFFF3B30 : theme.accent);
+    Rect input_r{24, 88, ur.w - 48, 34};
+    ui::draw_line_edit(canvas, input_r, *g_unlock_edit, true, "Passwort...", true);
 
-    char masked[36];
-    for (size_t i = 0; i < unlock_pw_len_ && i < 32; ++i) {
-        masked[i] = '*';
-    }
-    size_t pos = unlock_pw_len_ < 32 ? unlock_pw_len_ : 32;
-    if (blink_on_) {
-        masked[pos++] = '_';
-    }
-    masked[pos] = '\0';
-
-    if (unlock_pw_len_ == 0 && !blink_on_) {
-        Font::draw_string(bx + 12, by + 10, "Passphrase (default: 'ttos', press Enter)", theme.text_secondary, 1, false);
+    if (g_unlock_error) {
+        canvas.text(24, 132, "Falsches Passwort! Bitte erneut versuchen.", 0xFFFF3B30U, true);
     } else {
-        Font::draw_string(bx + 12, by + 10, masked, theme.text_primary, 1, true);
+        ui::draw_label(canvas, 24, 132, "ChaCha20-Poly1305 AEAD verschluesselt", true, false);
     }
 
-    if (unlock_error_) {
-        Font::draw_string(bx, ur.y + 142, "Poly1305 Auth-Tag mismatch! Invalid passphrase.", 0xFFFF3B30, 1, true);
-    } else {
-        Font::draw_string(bx, ur.y + 142, "Default passphrase: 'ttos' (or click Quick Unlock)", theme.text_secondary, 1, false);
-    }
+    Rect cancel_btn{24, ur.h - 52, 196, 34};
+    Rect unlock_btn{ur.w - 220, ur.h - 52, 196, 34};
+    ui::draw_button(canvas, cancel_btn, "Abbrechen", ButtonKind::SECONDARY, true);
+    ui::draw_button(canvas, unlock_btn, "Entsperren", ButtonKind::PRIMARY, true);
 
-    int btn_y = ur.y + ur.h - 52;
-    draw_pill(ur.x + 24,  btn_y, 194, 32, 8, theme.accent, 0, 0xFFFFFFFFU, "Unlock Volume", true);
-    draw_pill(ur.x + 230, btn_y, 206, 32, 8, theme.surface_subtle, theme.surface_border, theme.text_primary, "Quick Unlock ('ttos')", true);
+    Framebuffer::set_clip_rect(damage.x, damage.y, damage.w, damage.h);
 }
 
-void Compositor::render() {
-    if (!dirty_ || !Framebuffer::is_ready()) {
+void draw_toasts(const ThemePalette& theme) {
+    int sw = Framebuffer::width();
+    int idx = 0;
+    for (size_t i = 0; i < detail::MAX_TOASTS; ++i) {
+        const detail::ToastEntry& t = g_toasts[i];
+        if (!t.active) continue;
+
+        int w = 304;
+        int h = 38;
+        int x = sw - w - 12;
+        int y = Compositor::TOPBAR_HEIGHT + 12 + idx * 46;
+        ++idx;
+
+        uint32_t accent = COLOR_STATUS_INFO;
+        switch (t.level) {
+            case NotifyLevel::INFO:  accent = COLOR_STATUS_INFO; break;
+            case NotifyLevel::OK:    accent = COLOR_STATUS_OK;   break;
+            case NotifyLevel::WARN:  accent = COLOR_STATUS_WARN; break;
+            case NotifyLevel::ERROR: accent = 0xFFFF3B30U;       break;
+        }
+
+        Framebuffer::draw_shadow(x, y, w, h, 8, 12, 56);
+        Framebuffer::draw_rounded_rect(x, y, w, h, 8, theme.win_bg);
+        Framebuffer::draw_rounded_rect_outline(x, y, w, h, 8, 1, theme.win_border);
+        Framebuffer::draw_rounded_rect(x + 6, y + 7, 4, h - 14, 2, accent);
+
+        int c0, cy0, c1, cy1;
+        Framebuffer::clip_rect(&c0, &cy0, &c1, &cy1);
+        int tx0 = (x + 18 > c0) ? (x + 18) : c0;
+        int tx1 = (x + w - 10 < c1) ? (x + w - 10) : c1;
+        if (tx1 > tx0) {
+            Framebuffer::set_clip_rect(tx0, cy0, tx1 - tx0, cy1 - cy0);
+            Font::draw_string(x + 18, y + 11, t.text, theme.text_primary, 1, false);
+        }
+        Framebuffer::set_clip_rect(c0, cy0, c1 - c0, cy1 - cy0);
+    }
+}
+
+void draw_permission_prompt(const ThemePalette& theme, const Rect& damage) {
+    detail::PromptEntry* p = active_prompt();
+    if (!p) return;
+
+    // Dim backdrop so kernel modal is unmistakably on top
+    Framebuffer::draw_rect(0, 0, Framebuffer::width(), Framebuffer::height(), 0x58000000U);
+
+    Rect pr = prompt_modal_rect();
+    Framebuffer::draw_shadow(pr.x, pr.y, pr.w, pr.h, 12, 28, 110);
+    Framebuffer::draw_rounded_rect(pr.x, pr.y, pr.w, pr.h, 12, theme.win_bg);
+    Framebuffer::draw_rounded_rect_outline(pr.x, pr.y, pr.w, pr.h, 12, 2, COLOR_STATUS_WARN);
+
+    detail::ServerCanvas canvas(pr.x, pr.y, pr.w, pr.h, damage, theme, g_theme == ThemeMode::DARK);
+
+    ui::draw_badge(canvas, 24, 18, "SANDBOX", COLOR_STATUS_WARN);
+    ui::draw_label(canvas, 108, 20, "Berechtigungsanfrage", false, true);
+    canvas.hline(20, 46, pr.w - 40, theme.surface_border);
+
+    // Line 1: "<name> (PID <n>) moechte:"
+    char line1[96];
+    size_t pos = append_str(line1, 0, sizeof(line1), p->app_name[0] ? p->app_name : "Unbekannt");
+    pos = append_str(line1, pos, sizeof(line1), " (PID ");
+    pos = append_uint(line1, pos, sizeof(line1), p->pid);
+    append_str(line1, pos, sizeof(line1), ") moechte:");
+    ui::draw_label(canvas, 24, 58, line1, false, true);
+
+    // Line 2: "<ttsb_cap_describe(cap)>"
+    char desc[96];
+    size_t desc_len = ttsb_cap_describe(p->cap, reinterpret_cast<uint8_t*>(desc), sizeof(desc) - 1);
+    if (desc_len >= sizeof(desc)) desc_len = sizeof(desc) - 1;
+    desc[desc_len] = '\0';
+    if (desc_len == 0) {
+        detail::copy_ascii_cstr(desc, sizeof(desc), "Privilegierten Zugriff ausfuehren");
+    }
+    ui::draw_label(canvas, 24, 84, desc, false, false);
+
+    // Line 3: "Berechtigung: <kw>" and "Automatisch abgelehnt in <s> s"
+    char kw[32];
+    size_t kw_len = ttsb_cap_keyword(p->cap, reinterpret_cast<uint8_t*>(kw), sizeof(kw) - 1);
+    if (kw_len >= sizeof(kw)) kw_len = sizeof(kw) - 1;
+    kw[kw_len] = '\0';
+    if (kw_len == 0) {
+        detail::copy_ascii_cstr(kw, sizeof(kw), "unknown");
+    }
+
+    char left_info[64];
+    pos = append_str(left_info, 0, sizeof(left_info), "Berechtigung: ");
+    append_str(left_info, pos, sizeof(left_info), kw);
+    ui::draw_label(canvas, 24, 118, left_info, true, false);
+
+    uint64_t now_ms = Timer::uptime_ms();
+    uint64_t elapsed = (now_ms >= p->created_ms) ? (now_ms - p->created_ms) : 0ULL;
+    uint64_t rem_ms = (elapsed < TTOS_PROMPT_TIMEOUT_MS) ? (TTOS_PROMPT_TIMEOUT_MS - elapsed) : 0ULL;
+    uint64_t rem_s = (rem_ms + 999ULL) / 1000ULL;
+
+    char right_info[48];
+    pos = append_str(right_info, 0, sizeof(right_info), "Automatisch abgelehnt in ");
+    pos = append_uint(right_info, pos, sizeof(right_info), rem_s);
+    append_str(right_info, pos, sizeof(right_info), " s");
+    int rw = canvas.text_width(right_info, false);
+    canvas.text(pr.w - 24 - rw, 118, right_info, COLOR_STATUS_WARN, false);
+
+    Rect deny_btn{24, pr.h - 52, 224, 34};
+    Rect allow_btn{pr.w - 248, pr.h - 52, 224, 34};
+    ui::draw_button(canvas, deny_btn, "Ablehnen", ButtonKind::DANGER, true);
+    ui::draw_button(canvas, allow_btn, "Erlauben", ButtonKind::PRIMARY, true);
+
+    Framebuffer::set_clip_rect(damage.x, damage.y, damage.w, damage.h);
+}
+
+void render_frame() {
+    if (!g_dirty || !Framebuffer::is_ready()) {
         return;
     }
 
-    int rx = dirty_x0_;
-    int ry = dirty_y0_;
-    int rw = dirty_x1_ - dirty_x0_;
-    int rh = dirty_y1_ - dirty_y0_;
+    Rect damage{g_dirty_x0, g_dirty_y0, g_dirty_x1 - g_dirty_x0, g_dirty_y1 - g_dirty_y0};
+    if (damage.w <= 0 || damage.h <= 0) {
+        g_dirty = false;
+        return;
+    }
 
-    const ThemePalette& theme = palette_for(theme_mode_);
-    int top_app = top_visible_app();
+    const ThemePalette& theme = palette_for(g_theme);
+    int top_idx = detail::top_visible_slot();
 
     Framebuffer::reset_clip_rect();
     Cursor::hide();
 
-    Framebuffer::set_clip_rect(rx, ry, rw, rh);
+    Framebuffer::set_clip_rect(damage.x, damage.y, damage.w, damage.h);
     draw_desktop_background(theme);
 
-    for (int i = 0; i < APP_COUNT; ++i) {
-        int idx = z_order_[i];
-        const WindowState& win = windows_[idx];
-        if (!win.open || win.minimized) {
+    // Windows bottom-to-top
+    for (size_t i = 0; i < g_z_count; ++i) {
+        int idx = g_z_order[i];
+        const detail::WinSlot& s = g_slots[idx];
+        if (!s.active || s.minimized) continue;
+        Rect wr = detail::effective_outer_rect(s);
+        if (!rects_intersect(damage.x, damage.y, damage.w, damage.h,
+                             wr.x - Compositor::SHADOW_MARGIN, wr.y - Compositor::SHADOW_MARGIN,
+                             wr.w + Compositor::SHADOW_MARGIN * 2, wr.h + Compositor::SHADOW_MARGIN * 2 + 8)) {
             continue;
         }
-        Rect wr = effective_window_rect(win);
-        if (!rects_intersect(rx, ry, rw, rh,
-                             wr.x - SHADOW_MARGIN, wr.y - SHADOW_MARGIN,
-                             wr.w + SHADOW_MARGIN * 2, wr.h + SHADOW_MARGIN * 2 + 8)) {
-            continue;
-        }
-        draw_window(win, theme, idx == top_app);
+        draw_window(s, theme, idx == top_idx, damage);
     }
 
-    Rect dr = dock_rect();
-    if (rects_intersect(rx, ry, rw, rh, dr.x - SHADOW_MARGIN, dr.y - 36,
-                        dr.w + SHADOW_MARGIN * 2, dr.h + 36 + SHADOW_MARGIN)) {
+    // Dock
+    DockItem items[MAX_DOCK_ITEMS];
+    Rect dr{};
+    build_dock_items(items, &dr, nullptr);
+    if (rects_intersect(damage.x, damage.y, damage.w, damage.h,
+                        dr.x - Compositor::SHADOW_MARGIN, dr.y - 36,
+                        dr.w + Compositor::SHADOW_MARGIN * 2, dr.h + 36 + Compositor::SHADOW_MARGIN)) {
         draw_dock(theme);
     }
-    if (ry <= TOPBAR_HEIGHT) {
+
+    // Top-Bar
+    if (damage.y <= Compositor::TOPBAR_HEIGHT) {
         draw_topbar(theme);
     }
-    if (sysmenu_open_) {
+
+    // System Menu
+    if (g_sysmenu_open) {
         draw_sysmenu(theme);
     }
-    if (spotlight_open_) {
-        draw_spotlight(theme);
+
+    // Spotlight
+    if (g_spotlight_open) {
+        draw_spotlight(theme, damage);
     }
-    if (unlock_modal_open_) {
-        draw_unlock_modal(theme);
+
+    // Unlock modal
+    if (g_unlock_open) {
+        draw_unlock_modal(theme, damage);
+    }
+
+    // Toasts
+    Rect tr = toast_region_rect();
+    if (rects_intersect(damage.x, damage.y, damage.w, damage.h, tr.x, tr.y, tr.w, tr.h)) {
+        draw_toasts(theme);
+    }
+
+    // Permission prompt is ALWAYS on the very top layer (sec 6.6)
+    if (active_prompt() != nullptr) {
+        draw_permission_prompt(theme, damage);
     }
 
     Framebuffer::reset_clip_rect();
     Cursor::show();
 
-    Framebuffer::present_rect(rx, ry, rw, rh);
+    Framebuffer::present_rect(damage.x, damage.y, damage.w, damage.h);
     Framebuffer::present_rect(Cursor::x(), Cursor::y(), Cursor::WIDTH, Cursor::HEIGHT);
 
-    dirty_ = false;
+    g_dirty = false;
+}
+
+} // namespace
+
+// ===========================================================================
+// detail:: helpers (shared with ui.cpp & wm.cpp)
+// ===========================================================================
+namespace detail {
+
+void secure_zero(void* ptr, size_t len) {
+    if (!ptr) return;
+    volatile uint8_t* p = static_cast<volatile uint8_t*>(ptr);
+    for (size_t i = 0; i < len; ++i) {
+        p[i] = 0;
+    }
+}
+
+size_t str_len(const char* s) {
+    if (!s) return 0;
+    size_t n = 0;
+    while (s[n] != '\0') {
+        ++n;
+    }
+    return n;
+}
+
+bool str_eq(const char* a, const char* b) {
+    if (!a || !b) return a == b;
+    while (*a && *b) {
+        if (*a != *b) return false;
+        ++a;
+        ++b;
+    }
+    return *a == *b;
+}
+
+void copy_ascii(char* dst, size_t dst_cap, const char* src, size_t max_src_len) {
+    if (!dst || dst_cap == 0) return;
+    size_t n = 0;
+    if (src) {
+        while (n + 1 < dst_cap && n < max_src_len && src[n] != '\0') {
+            uint8_t u = static_cast<uint8_t>(src[n]);
+            dst[n] = (u >= 0x20U && u <= 0x7EU) ? static_cast<char>(u) : ' ';
+            ++n;
+        }
+    }
+    dst[n] = '\0';
+}
+
+void copy_ascii_cstr(char* dst, size_t dst_cap, const char* src) {
+    copy_ascii(dst, dst_cap, src, dst_cap > 0 ? (dst_cap - 1) : 0);
+}
+
+WinSlot* find_slot_by_id(uint32_t id) {
+    if (id == 0) return nullptr;
+    for (size_t i = 0; i < Wm::MAX_WINDOWS; ++i) {
+        if (g_slots[i].active && g_slots[i].id == id) {
+            return &g_slots[i];
+        }
+    }
+    return nullptr;
+}
+
+WinSlot* find_builtin_by_app_id(const char* app_id) {
+    if (!app_id || !*app_id) return nullptr;
+    for (size_t i = 0; i < Wm::MAX_WINDOWS; ++i) {
+        if (g_slots[i].active && g_slots[i].owner_pid == 0 && str_eq(g_slots[i].app_id, app_id)) {
+            return &g_slots[i];
+        }
+    }
+    return nullptr;
+}
+
+WinSlot* find_uwin(uint32_t pid, int64_t handle) {
+    if (pid == 0 || handle < 1) return nullptr;
+    for (size_t i = 0; i < Wm::MAX_WINDOWS; ++i) {
+        if (g_slots[i].active && g_slots[i].owner_pid == pid &&
+            static_cast<int64_t>(g_slots[i].id) == handle) {
+            return &g_slots[i];
+        }
+    }
+    return nullptr;
+}
+
+int slot_index_of(const WinSlot* s) {
+    if (!s) return -1;
+    if (s < &g_slots[0] || s >= &g_slots[Wm::MAX_WINDOWS]) return -1;
+    return static_cast<int>(s - &g_slots[0]);
+}
+
+size_t count_uwin_for_pid(uint32_t pid) {
+    if (pid == 0) return 0;
+    size_t count = 0;
+    for (size_t i = 0; i < Wm::MAX_WINDOWS; ++i) {
+        if (g_slots[i].active && g_slots[i].owner_pid == pid) {
+            ++count;
+        }
+    }
+    return count;
+}
+
+int alloc_slot_index() {
+    for (size_t i = 0; i < Wm::MAX_WINDOWS; ++i) {
+        if (!g_slots[i].active) {
+            g_slots[i] = WinSlot{};
+            return static_cast<int>(i);
+        }
+    }
+    return -1;
+}
+
+WinSlot* slot_at(int idx) {
+    if (idx < 0 || static_cast<size_t>(idx) >= Wm::MAX_WINDOWS) return nullptr;
+    return &g_slots[idx];
+}
+
+uint32_t alloc_win_id() {
+    uint32_t id = g_next_win_id++;
+    if (g_next_win_id == 0) {
+        g_next_win_id = 1;
+    }
+    return id;
+}
+
+void next_cascade_pos(int w, int h, int* out_x, int* out_y) {
+    int sw = Framebuffer::width();
+    int sh = Framebuffer::height();
+    int max_x = sw - w - 16;
+    int max_y = sh - Compositor::DOCK_HEIGHT - Compositor::DOCK_MARGIN - h - 12;
+    if (max_x < 16) max_x = 16;
+    if (max_y < Compositor::TOPBAR_HEIGHT + 8) max_y = Compositor::TOPBAR_HEIGHT + 8;
+
+    int x = CASCADE_START_X + g_cascade_idx * CASCADE_STEP;
+    int y = CASCADE_START_Y + g_cascade_idx * CASCADE_STEP;
+    if (x > max_x || y > max_y) {
+        g_cascade_idx = 0;
+        x = CASCADE_START_X;
+        y = CASCADE_START_Y;
+    } else {
+        ++g_cascade_idx;
+    }
+
+    x = clamp_i(x, 12, max_x);
+    y = clamp_i(y, Compositor::TOPBAR_HEIGHT + 8, max_y);
+    if (out_x) *out_x = x;
+    if (out_y) *out_y = y;
+}
+
+Rect effective_outer_rect(const WinSlot& s) {
+    if (s.maximized && s.owner_pid == 0) {
+        int sw = Framebuffer::width();
+        int sh = Framebuffer::height();
+        int work_h = sh - Compositor::TOPBAR_HEIGHT - Compositor::DOCK_HEIGHT - Compositor::DOCK_MARGIN * 2;
+        if (work_h < 220) work_h = sh - Compositor::TOPBAR_HEIGHT - 8;
+        return Rect{0, Compositor::TOPBAR_HEIGHT + 1, sw, work_h};
+    }
+    return Rect{s.x, s.y, s.w, s.h};
+}
+
+Rect content_screen_rect(const WinSlot& s) {
+    Rect wr = effective_outer_rect(s);
+    int cw = wr.w - 2;
+    int ch = wr.h - Compositor::TITLEBAR_H - 2;
+    if (cw < 0) cw = 0;
+    if (ch < 0) ch = 0;
+    return Rect{wr.x + 1, wr.y + Compositor::TITLEBAR_H + 1, cw, ch};
+}
+
+int top_visible_slot() {
+    for (size_t i = g_z_count; i > 0; --i) {
+        int idx = g_z_order[i - 1];
+        if (g_slots[idx].active && !g_slots[idx].minimized) {
+            return idx;
+        }
+    }
+    return -1;
+}
+
+uint32_t focused_win_id() {
+    return g_focused_id;
+}
+
+void z_push_front(int slot_idx) {
+    if (slot_idx < 0 || static_cast<size_t>(slot_idx) >= Wm::MAX_WINDOWS) return;
+
+    size_t found = g_z_count;
+    for (size_t i = 0; i < g_z_count; ++i) {
+        if (g_z_order[i] == slot_idx) {
+            found = i;
+            break;
+        }
+    }
+    if (found < g_z_count) {
+        for (size_t i = found; i + 1 < g_z_count; ++i) {
+            g_z_order[i] = g_z_order[i + 1];
+        }
+        g_z_order[g_z_count - 1] = slot_idx;
+    } else if (g_z_count < Wm::MAX_WINDOWS) {
+        g_z_order[g_z_count++] = slot_idx;
+    }
+}
+
+static void z_remove_slot(int slot_idx) {
+    for (size_t i = 0; i < g_z_count; ++i) {
+        if (g_z_order[i] == slot_idx) {
+            for (size_t j = i; j + 1 < g_z_count; ++j) {
+                g_z_order[j] = g_z_order[j + 1];
+            }
+            --g_z_count;
+            break;
+        }
+    }
+}
+
+void focus_slot(int slot_idx) {
+    if (slot_idx < 0 || static_cast<size_t>(slot_idx) >= Wm::MAX_WINDOWS) return;
+    if (!g_slots[slot_idx].active) return;
+
+    z_push_front(slot_idx);
+    invalidate_slot(g_slots[slot_idx]);
+    sync_focus();
+}
+
+void invalidate_slot(const WinSlot& s) {
+    Rect wr = effective_outer_rect(s);
+    Compositor::invalidate_rect(wr.x - Compositor::SHADOW_MARGIN,
+                                wr.y - Compositor::SHADOW_MARGIN,
+                                wr.w + Compositor::SHADOW_MARGIN * 2,
+                                wr.h + Compositor::SHADOW_MARGIN * 2 + 8);
+}
+
+void invalidate_slot_content_rect(const WinSlot& s, int x, int y, int w, int h) {
+    if (w <= 0 || h <= 0) return;
+    Rect cr = content_screen_rect(s);
+    int x0 = clamp_i(cr.x + x, cr.x, cr.x + cr.w);
+    int y0 = clamp_i(cr.y + y, cr.y, cr.y + cr.h);
+    int x1 = clamp_i(cr.x + x + w, cr.x, cr.x + cr.w);
+    int y1 = clamp_i(cr.y + y + h, cr.y, cr.y + cr.h);
+    if (x1 > x0 && y1 > y0) {
+        Compositor::invalidate_rect(x0, y0, x1 - x0, y1 - y0);
+    }
+}
+
+void invalidate_topbar() {
+    Compositor::invalidate_rect(0, 0, Framebuffer::width(), Compositor::TOPBAR_HEIGHT + 2);
+}
+
+void invalidate_dock() {
+    invalidate_dock_full();
+}
+
+void set_slot_title(WinSlot& s, const char* title, size_t max_chars) {
+    size_t cap = (max_chars + 1 < sizeof(s.title)) ? (max_chars + 1) : sizeof(s.title);
+    copy_ascii(s.title, cap, title ? title : "", max_chars);
+    Rect wr = effective_outer_rect(s);
+    Compositor::invalidate_rect(wr.x, wr.y, wr.w, Compositor::TITLEBAR_H + 2);
+    if (s.id == g_focused_id) {
+        invalidate_topbar();
+    }
+    if (s.owner_pid > 0) {
+        invalidate_dock_full();
+    }
+}
+
+void push_user_event(WinSlot& s, const ttos_event_t& ev_in) {
+    if (!s.active || s.owner_pid == 0) return;
+    ttos_event_t ev = ev_in;
+    ev.time_ms = Timer::uptime_ms();
+
+    // Coalesce consecutive MOUSE_MOVE events (sec 6.5)
+    if (ev.type == TTOS_EV_MOUSE_MOVE && s.ev_count > 0) {
+        size_t last = (s.ev_head + s.ev_count - 1) % TTOS_WIN_EVENT_QUEUE;
+        if (s.ev_queue[last].type == TTOS_EV_MOUSE_MOVE) {
+            s.ev_queue[last] = ev;
+            return;
+        }
+    }
+
+    // Ring full: drop oldest event (sec 6.5)
+    if (s.ev_count >= TTOS_WIN_EVENT_QUEUE) {
+        s.ev_head = (s.ev_head + 1) % TTOS_WIN_EVENT_QUEUE;
+        --s.ev_count;
+    }
+
+    size_t tail = (s.ev_head + s.ev_count) % TTOS_WIN_EVENT_QUEUE;
+    s.ev_queue[tail] = ev;
+    ++s.ev_count;
+}
+
+void destroy_slot_now(int slot_idx) {
+    if (slot_idx < 0 || static_cast<size_t>(slot_idx) >= Wm::MAX_WINDOWS) return;
+    WinSlot& s = g_slots[slot_idx];
+    if (!s.active) return;
+
+    uint32_t old_id = s.id;
+    bool was_focused = (old_id == g_focused_id);
+    if (g_drag_win_id == old_id) {
+        g_drag_mode = DRAG_NONE;
+        g_drag_win_id = 0;
+    }
+
+    invalidate_slot(s);
+    z_remove_slot(slot_idx);
+
+    ttos::ui::App* app_to_delete = s.app;
+    ServerWindow*  handle_to_delete = s.win_handle;
+    uint64_t       phys_to_free = s.surface_phys;
+    size_t         pages_to_free = s.surface_pages;
+
+    s = WinSlot{};
+    if (was_focused) {
+        g_focused_id = 0;
+    }
+
+    if (app_to_delete) {
+        delete app_to_delete;
+    }
+    if (handle_to_delete) {
+        delete handle_to_delete;
+    }
+    if (phys_to_free != 0 && pages_to_free > 0) {
+        Pmm::free_pages(phys_to_free, pages_to_free);
+    }
+
+    invalidate_dock_full();
+    invalidate_topbar();
+    sync_focus();
+}
+
+void mark_slot_pending_close(uint32_t win_id) {
+    WinSlot* s = find_slot_by_id(win_id);
+    if (s) {
+        s->pending_close = true;
+    }
+}
+
+void flush_pending_closes() {
+    bool again = true;
+    while (again) {
+        again = false;
+        for (size_t i = 0; i < Wm::MAX_WINDOWS; ++i) {
+            if (g_slots[i].active && g_slots[i].pending_close) {
+                destroy_slot_now(static_cast<int>(i));
+                again = true;
+                break;
+            }
+        }
+    }
+}
+
+void request_close_slot(int slot_idx) {
+    if (slot_idx < 0 || static_cast<size_t>(slot_idx) >= Wm::MAX_WINDOWS) return;
+    WinSlot& s = g_slots[slot_idx];
+    if (!s.active) return;
+
+    if (s.owner_pid == 0 && s.app) {
+        uint32_t id = s.id;
+        bool allow_close = s.app->on_close_request();
+        if (allow_close) {
+            mark_slot_pending_close(id);
+        }
+        flush_pending_closes();
+    } else if (s.owner_pid > 0) {
+        ttos_event_t ev{};
+        ev.type = TTOS_EV_CLOSE;
+        push_user_event(s, ev);
+        if (!s.close_requested) {
+            s.close_requested = true;
+            s.close_req_ms = Timer::uptime_ms();
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Wm facade backing implementations
+// ---------------------------------------------------------------------------
+
+bool server_is_dark() {
+    return g_theme == ThemeMode::DARK;
+}
+
+void server_set_dark(bool dark) {
+    ThemeMode next = dark ? ThemeMode::DARK : ThemeMode::LIGHT;
+    if (next == g_theme) {
+        return;
+    }
+    g_theme = next;
+    // Notify all user windows to redraw after theme change (sec 6.5)
+    for (size_t i = 0; i < Wm::MAX_WINDOWS; ++i) {
+        if (g_slots[i].active && g_slots[i].owner_pid > 0) {
+            ttos_event_t ev{};
+            ev.type = TTOS_EV_REDRAW;
+            push_user_event(g_slots[i], ev);
+        }
+    }
+    Compositor::invalidate_all();
+}
+
+void server_notify(NotifyLevel level, const char* text) {
+    // Shift left if full (max 4 stacked)
+    size_t slot = MAX_TOASTS;
+    for (size_t i = 0; i < MAX_TOASTS; ++i) {
+        if (!g_toasts[i].active) {
+            slot = i;
+            break;
+        }
+    }
+    if (slot == MAX_TOASTS) {
+        for (size_t i = 0; i + 1 < MAX_TOASTS; ++i) {
+            g_toasts[i] = g_toasts[i + 1];
+        }
+        slot = MAX_TOASTS - 1;
+    }
+
+    ToastEntry& t = g_toasts[slot];
+    t.active = true;
+    t.level = level;
+    copy_ascii_cstr(t.text, sizeof(t.text), text ? text : "");
+    t.expires_ms = Timer::uptime_ms() + TOAST_DURATION_MS;
+
+    Rect tr = toast_region_rect();
+    Compositor::invalidate_rect(tr.x - Compositor::SHADOW_MARGIN, tr.y - Compositor::SHADOW_MARGIN,
+                                tr.w + Compositor::SHADOW_MARGIN * 2, tr.h + Compositor::SHADOW_MARGIN * 2);
+}
+
+void server_show_unlock_dialog() {
+    if (g_stealth || Vfs::is_unlocked()) {
+        return;
+    }
+    if (!g_unlock_edit) {
+        g_unlock_edit = new LineEdit();
+        if (!g_unlock_edit) return;
+    }
+    close_sysmenu();
+    close_spotlight();
+    g_unlock_edit->clear();
+    g_unlock_error = false;
+    g_unlock_open = true;
+    Rect ur = unlock_modal_rect();
+    Compositor::invalidate_rect(ur.x - Compositor::SHADOW_MARGIN, ur.y - Compositor::SHADOW_MARGIN,
+                                ur.w + Compositor::SHADOW_MARGIN * 2, ur.h + Compositor::SHADOW_MARGIN * 2 + 8);
+}
+
+void server_open_spotlight(const char* initial_query) {
+    if (!g_spotlight_edit) {
+        g_spotlight_edit = new LineEdit();
+        if (!g_spotlight_edit) return;
+    }
+    close_sysmenu();
+    g_spotlight_open = true;
+    g_spotlight_edit->set_text(initial_query ? initial_query : "");
+    refresh_spotlight_query();
+    invalidate_topbar();
+}
+
+size_t server_list_windows(WinListEntry* out, size_t max) {
+    if (!out || max == 0) {
+        return 0;
+    }
+    size_t written = 0;
+    for (size_t i = g_z_count; i > 0 && written < max; --i) {
+        int idx = g_z_order[i - 1];
+        const WinSlot& s = g_slots[idx];
+        if (!s.active) continue;
+
+        WinListEntry& e = out[written++];
+        e = WinListEntry{};
+        e.id = s.id;
+        e.owner_pid = s.owner_pid;
+        copy_ascii_cstr(e.title, sizeof(e.title), s.title);
+        copy_ascii_cstr(e.app_id, sizeof(e.app_id), (s.owner_pid == 0) ? s.app_id : "user");
+        e.focused = (s.id == g_focused_id);
+        e.minimized = s.minimized;
+    }
+    return written;
+}
+
+int32_t server_prompt_open(uint32_t pid, const char* app_name, uint64_t cap) {
+    size_t pending = 0;
+    size_t free_idx = PROMPT_SLOTS;
+    for (size_t i = 0; i < PROMPT_SLOTS; ++i) {
+        if (g_prompts[i].in_use) {
+            if (g_prompts[i].state == 0) {
+                ++pending;
+            }
+        } else if (free_idx == PROMPT_SLOTS) {
+            free_idx = i;
+        }
+    }
+    if (pending >= MAX_PENDING_PROMPTS || free_idx == PROMPT_SLOTS) {
+        return TTOS_ERR_LIMIT;
+    }
+
+    int32_t id = g_next_prompt_id++;
+    if (g_next_prompt_id <= 0) {
+        g_next_prompt_id = 1;
+    }
+
+    PromptEntry& p = g_prompts[free_idx];
+    p.in_use = true;
+    p.id = id;
+    p.pid = pid;
+    copy_ascii_cstr(p.app_name, sizeof(p.app_name), app_name ? app_name : "Unbekannt");
+    p.cap = cap;
+    p.created_ms = Timer::uptime_ms();
+    p.state = 0;
+
+    Compositor::invalidate_all();
+    return id;
+}
+
+int32_t server_prompt_state(int32_t prompt_id) {
+    if (prompt_id <= 0) {
+        return 2;
+    }
+    check_prompt_timeouts(Timer::uptime_ms());
+
+    for (size_t i = 0; i < PROMPT_SLOTS; ++i) {
+        PromptEntry& p = g_prompts[i];
+        if (!p.in_use || p.id != prompt_id) continue;
+        if (p.state == 0) {
+            return 0;
+        }
+        int32_t result = p.state;
+        p = PromptEntry{}; // Free after reading final state once (sec 6.6)
+        return result;
+    }
+    return 2;
+}
+
+void server_proc_exited(uint32_t pid) {
+    if (pid == 0) return;
+
+    // Destroy all windows owned by pid
+    for (size_t i = 0; i < Wm::MAX_WINDOWS; ++i) {
+        if (g_slots[i].active && g_slots[i].owner_pid == pid) {
+            destroy_slot_now(static_cast<int>(i));
+        }
+    }
+
+    // Deny all pending prompts for pid
+    for (size_t i = 0; i < PROMPT_SLOTS; ++i) {
+        if (g_prompts[i].in_use && g_prompts[i].pid == pid && g_prompts[i].state == 0) {
+            resolve_prompt(g_prompts[i], 2, "deny");
+        }
+    }
+}
+
+} // namespace detail
+
+// ===========================================================================
+// Public Compositor API (stable for main.cpp, sec 6.1)
+// ===========================================================================
+
+void Compositor::init(bool stealth_mode, bool heap_ok) {
+    (void)heap_ok;
+    g_stealth = stealth_mode;
+    g_theme = ThemeMode::LIGHT;
+
+    for (size_t i = 0; i < Wm::MAX_WINDOWS; ++i) {
+        g_slots[i] = detail::WinSlot{};
+        g_z_order[i] = 0;
+    }
+    g_z_count = 0;
+    g_next_win_id = 1;
+    g_cascade_idx = 0;
+    g_focused_id = 0;
+
+    for (size_t i = 0; i < detail::MAX_TOASTS; ++i) {
+        g_toasts[i] = detail::ToastEntry{};
+    }
+    for (size_t i = 0; i < detail::PROMPT_SLOTS; ++i) {
+        g_prompts[i] = detail::PromptEntry{};
+    }
+    g_next_prompt_id = 1;
+
+    if (!g_spotlight_edit) {
+        g_spotlight_edit = new LineEdit();
+    } else {
+        g_spotlight_edit->clear();
+    }
+    if (!g_unlock_edit) {
+        g_unlock_edit = new LineEdit();
+    } else {
+        g_unlock_edit->clear();
+    }
+
+    g_sysmenu_open = false;
+    g_spotlight_open = false;
+    g_spotlight_count = 0;
+    g_spotlight_sel = 0;
+    g_unlock_error = false;
+    g_unlock_open = (!stealth_mode && !Vfs::is_unlocked());
+    g_hovered_dock = -1;
+
+    g_drag_mode = DRAG_NONE;
+    g_drag_win_id = 0;
+    g_prev_btns = 0;
+    g_prev_mx = -1;
+    g_prev_my = -1;
+    g_mod_shift = false;
+    g_mod_ctrl = false;
+    g_mod_alt = false;
+
+    g_last_app_tick_ms = Timer::uptime_ms();
+    g_last_sec = Timer::uptime_seconds();
+    g_last_vfs_unlocked = Vfs::is_unlocked();
+
+    g_dirty = false;
+    invalidate_all();
+    render_frame();
+
+    Serial::ok("TTOS_WM_OK windows=%u apps=%u",
+               static_cast<unsigned int>(Wm::MAX_WINDOWS),
+               static_cast<unsigned int>(ttos::apps::app_count()));
+}
+
+void Compositor::toggle_theme() {
+    detail::server_set_dark(g_theme != ThemeMode::DARK);
+}
+
+void Compositor::invalidate_rect(int x, int y, int w, int h) {
+    if (w <= 0 || h <= 0) return;
+    int sw = Framebuffer::width();
+    int sh = Framebuffer::height();
+    int x0 = clamp_i(x, 0, sw);
+    int y0 = clamp_i(y, 0, sh);
+    int x1 = clamp_i(x + w, 0, sw);
+    int y1 = clamp_i(y + h, 0, sh);
+    if (x0 >= x1 || y0 >= y1) return;
+
+    if (!g_dirty) {
+        g_dirty = true;
+        g_dirty_x0 = x0;
+        g_dirty_y0 = y0;
+        g_dirty_x1 = x1;
+        g_dirty_y1 = y1;
+    } else {
+        if (x0 < g_dirty_x0) g_dirty_x0 = x0;
+        if (y0 < g_dirty_y0) g_dirty_y0 = y0;
+        if (x1 > g_dirty_x1) g_dirty_x1 = x1;
+        if (y1 > g_dirty_y1) g_dirty_y1 = y1;
+    }
+}
+
+void Compositor::invalidate_all() {
+    invalidate_rect(0, 0, Framebuffer::width(), Framebuffer::height());
+}
+
+void Compositor::handle_key_event(const KeyEvent& ev) {
+    // Track modifier state for MouseEvent
+    g_mod_shift = ev.shift;
+    g_mod_ctrl  = ev.ctrl;
+    g_mod_alt   = ev.alt;
+
+    if (!ev.pressed) {
+        return;
+    }
+
+    // Priority 1: Permission popup (accepts ONLY Esc to deny; Enter ignored; sec 6.4, sec 6.6)
+    detail::PromptEntry* p = active_prompt();
+    if (p != nullptr) {
+        if (ev.special == KeySpecial::ESCAPE) {
+            resolve_prompt(*p, 2, "deny");
+        }
+        return;
+    }
+
+    // Priority 2: Unlock dialog (sec 6.4, sec 6.7)
+    if (g_unlock_open) {
+        if (ev.special == KeySpecial::ESCAPE) {
+            close_unlock_modal();
+            return;
+        }
+        if (ev.special == KeySpecial::ENTER) {
+            submit_unlock();
+            return;
+        }
+        if (g_unlock_edit && g_unlock_edit->handle_key(ev)) {
+            g_unlock_error = false;
+            Rect ur = unlock_modal_rect();
+            invalidate_rect(ur.x, ur.y, ur.w, ur.h);
+        }
+        return;
+    }
+
+    // Priority 3: Spotlight (sec 6.4, sec 6.7)
+    if (g_spotlight_open) {
+        if (ev.special == KeySpecial::ESCAPE || (ev.alt && !ev.ctrl && ev.ch == ' ')) {
+            close_spotlight();
+            return;
+        }
+        if (ev.special == KeySpecial::UP) {
+            if (g_spotlight_count > 0) {
+                g_spotlight_sel = (g_spotlight_sel > 0)
+                                      ? (g_spotlight_sel - 1)
+                                      : static_cast<int>(g_spotlight_count - 1);
+                Rect sr = spotlight_rect();
+                invalidate_rect(sr.x, sr.y, sr.w, sr.h);
+            }
+            return;
+        }
+        if (ev.special == KeySpecial::DOWN) {
+            if (g_spotlight_count > 0) {
+                g_spotlight_sel = (g_spotlight_sel + 1) % static_cast<int>(g_spotlight_count);
+                Rect sr = spotlight_rect();
+                invalidate_rect(sr.x, sr.y, sr.w, sr.h);
+            }
+            return;
+        }
+        if (ev.special == KeySpecial::ENTER) {
+            if (g_spotlight_count > 0 && g_spotlight_sel >= 0 &&
+                static_cast<size_t>(g_spotlight_sel) < g_spotlight_count) {
+                LaunchResult chosen = g_spotlight_results[g_spotlight_sel];
+                close_spotlight();
+                ttos::apps::launcher_activate(chosen);
+            } else {
+                close_spotlight();
+            }
+            return;
+        }
+        if (g_spotlight_edit && g_spotlight_edit->handle_key(ev)) {
+            refresh_spotlight_query();
+        }
+        return;
+    }
+
+    // Priority 4: Global shortcuts (sec 6.4; F1 is NOT globally bound)
+    if (ev.alt && !ev.ctrl && ev.ch == ' ') {
+        detail::server_open_spotlight(nullptr);
+        return;
+    }
+    if (ev.alt && !ev.ctrl && ev.special == KeySpecial::TAB) {
+        // Focus next non-minimized window
+        int visible[Wm::MAX_WINDOWS];
+        size_t vcount = 0;
+        for (size_t i = 0; i < g_z_count; ++i) {
+            int idx = g_z_order[i];
+            if (g_slots[idx].active && !g_slots[idx].minimized) {
+                visible[vcount++] = idx;
+            }
+        }
+        if (vcount >= 2) {
+            // Bring the window just below the current top (or bottom-most cycle) to front
+            int next_idx = visible[0];
+            detail::focus_slot(next_idx);
+        }
+        return;
+    }
+    if (ev.alt && !ev.ctrl && ev.special == KeySpecial::F4) {
+        int top_idx = detail::top_visible_slot();
+        if (top_idx >= 0) {
+            detail::request_close_slot(top_idx);
+        }
+        return;
+    }
+    if (ev.ctrl && ev.alt && (ev.ch == 't' || ev.ch == 'T')) {
+        Wm::launch("term", nullptr);
+        return;
+    }
+    if (!ev.ctrl && !ev.alt && ev.special == KeySpecial::F2) {
+        toggle_theme();
+        return;
+    }
+    if (ev.special == KeySpecial::ESCAPE && g_sysmenu_open) {
+        close_sysmenu();
+        return;
+    }
+
+    // Priority 5: Focused window (sec 6.4)
+    int top_idx = detail::top_visible_slot();
+    if (top_idx < 0) {
+        return;
+    }
+    detail::WinSlot& s = g_slots[top_idx];
+    if (s.owner_pid == 0 && s.app) {
+        s.app->on_key(ev);
+        detail::flush_pending_closes();
+    } else if (s.owner_pid > 0) {
+        ttos_event_t uev{};
+        uev.type = TTOS_EV_KEY_DOWN;
+        uev.mods = current_mods_mask();
+        uev.key  = static_cast<uint32_t>(ev.special);
+        uev.ch   = static_cast<uint32_t>(static_cast<uint8_t>(ev.ch));
+        detail::push_user_event(s, uev);
+    }
 }
 
 void Compositor::tick_and_render() {
-    handle_mouse(Cursor::x(), Cursor::y(), Cursor::buttons());
+    handle_mouse_input();
 
     if (!Timer::consume_frame_tick()) {
         return;
     }
 
-    uint64_t up_sec = Timer::uptime_seconds();
-    uint64_t blink_phase = Timer::uptime_ms() / 500ULL;
+    uint64_t now_ms = Timer::uptime_ms();
 
-    if (up_sec != last_uptime_sec_) {
-        last_uptime_sec_ = up_sec;
-        invalidate_rect(Framebuffer::width() - 96, 0, 96, TOPBAR_HEIGHT);
-        int mon_idx = static_cast<int>(AppId::MONITOR);
-        if (windows_[mon_idx].open && !windows_[mon_idx].minimized) {
-            invalidate_window_bounds(effective_window_rect(windows_[mon_idx]));
+    // Built-in App::on_tick every 100 ms for every open window (including minimized ones, sec 6.3)
+    if (now_ms >= g_last_app_tick_ms && (now_ms - g_last_app_tick_ms) >= detail::APP_TICK_INTERVAL_MS) {
+        g_last_app_tick_ms = now_ms;
+
+        uint32_t ids[Wm::MAX_WINDOWS];
+        size_t n = 0;
+        for (size_t i = 0; i < Wm::MAX_WINDOWS; ++i) {
+            if (g_slots[i].active && g_slots[i].owner_pid == 0 && g_slots[i].app) {
+                ids[n++] = g_slots[i].id;
+            }
+        }
+        for (size_t i = 0; i < n; ++i) {
+            detail::WinSlot* s = detail::find_slot_by_id(ids[i]);
+            if (s && s->active && s->app && !s->pending_close) {
+                s->app->on_tick(now_ms);
+                detail::flush_pending_closes();
+            }
         }
     }
 
-    if (blink_phase != last_blink_phase_) {
-        last_blink_phase_ = blink_phase;
-        blink_on_ = (blink_phase & 1ULL) == 0;
-        if (unlock_modal_open_) {
-            Rect ur = unlock_modal_rect();
-            invalidate_rect(ur.x - SHADOW_MARGIN, ur.y - SHADOW_MARGIN,
-                            ur.w + SHADOW_MARGIN * 2, ur.h + SHADOW_MARGIN * 2);
+    // User window close fallback: kill owner if still alive 5 s after TTOS_EV_CLOSE (sec 6.5)
+    uint32_t kill_pids[Wm::MAX_WINDOWS];
+    size_t kill_n = 0;
+    for (size_t i = 0; i < Wm::MAX_WINDOWS; ++i) {
+        detail::WinSlot& s = g_slots[i];
+        if (s.active && s.owner_pid > 0 && s.close_requested &&
+            now_ms >= s.close_req_ms && (now_ms - s.close_req_ms) >= detail::UWIN_CLOSE_TIMEOUT_MS) {
+            s.close_requested = false;
+            kill_pids[kill_n++] = s.owner_pid;
         }
-        int term_idx = static_cast<int>(AppId::TERM);
-        if (windows_[term_idx].open && !windows_[term_idx].minimized && top_visible_app() == term_idx) {
-            invalidate_window_bounds(effective_window_rect(windows_[term_idx]));
+    }
+    for (size_t i = 0; i < kill_n; ++i) {
+        ttos::proc::kill(kill_pids[i]);
+    }
+
+    // Permission prompt 30 s timeouts (sec 6.6)
+    check_prompt_timeouts(now_ms);
+
+    // Toast expirations (3 s, sec 6.7)
+    bool toasts_changed = false;
+    for (size_t i = 0; i < detail::MAX_TOASTS; ++i) {
+        if (g_toasts[i].active && now_ms >= g_toasts[i].expires_ms) {
+            g_toasts[i].active = false;
+            toasts_changed = true;
+        }
+    }
+    if (toasts_changed) {
+        // Compact remaining toasts cleanly
+        size_t w = 0;
+        for (size_t i = 0; i < detail::MAX_TOASTS; ++i) {
+            if (g_toasts[i].active) {
+                if (w != i) {
+                    g_toasts[w] = g_toasts[i];
+                    g_toasts[i].active = false;
+                }
+                ++w;
+            }
+        }
+        Rect tr = toast_region_rect();
+        invalidate_rect(tr.x - SHADOW_MARGIN, tr.y - SHADOW_MARGIN,
+                        tr.w + SHADOW_MARGIN * 2, tr.h + SHADOW_MARGIN * 2);
+    }
+
+    // 1-second periodic UI updates (clock, active prompt countdown, VFS lock badge)
+    uint64_t cur_sec = now_ms / 1000ULL;
+    if (cur_sec != g_last_sec) {
+        g_last_sec = cur_sec;
+        detail::invalidate_topbar();
+        if (active_prompt() != nullptr) {
+            Rect pr = prompt_modal_rect();
+            invalidate_rect(pr.x, pr.y, pr.w, pr.h);
         }
     }
 
-    if (Keyboard::consume_text_dirty()) {
-        int term_idx = static_cast<int>(AppId::TERM);
-        if (windows_[term_idx].open && !windows_[term_idx].minimized) {
-            invalidate_window_bounds(effective_window_rect(windows_[term_idx]));
-        }
+    bool unlocked_now = Vfs::is_unlocked();
+    if (unlocked_now != g_last_vfs_unlocked) {
+        g_last_vfs_unlocked = unlocked_now;
+        detail::invalidate_topbar();
     }
 
-    render();
+    detail::flush_pending_closes();
+    render_frame();
 }
 
 } // namespace ttos::gui

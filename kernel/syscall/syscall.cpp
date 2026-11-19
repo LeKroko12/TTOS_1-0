@@ -1,0 +1,403 @@
+#include "syscall/syscall.hpp"
+#include "drivers/framebuffer.hpp"
+#include "drivers/serial.hpp"
+#include "drivers/timer.hpp"
+#include "fs/vfs.hpp"
+#include "gui/wm.hpp"
+#include "mm/address_space.hpp"
+#include "mm/heap.hpp"
+#include "mm/pmm.hpp"
+#include "ttos/abi/caps.h"
+#include "ttos/abi/kernel_rust.h"
+#include "ttos/abi/proc.h"
+
+/*
+ * TTOS 1.0 - Syscall dispatcher, sandbox/prompt flow, process & system syscalls
+ * (spec §4.3 E7, §4.4, §4.5, §9.4).
+ */
+
+namespace ttos::sys {
+
+namespace {
+
+using ttos::drivers::Framebuffer;
+using ttos::drivers::Serial;
+using ttos::drivers::Timer;
+using ttos::fs::Vfs;
+using ttos::gui::Wm;
+using ttos::proc::detail::ExitKind;
+using ttos::proc::detail::Task;
+using ttos::proc::detail::TaskState;
+
+constexpr uint64_t MAX_SLEEP_MS    = 3600000ULL;
+constexpr uint64_t RETRY_STEP_MS   = 10ULL;
+constexpr size_t   MAX_ARGS_LEN    = 255;
+constexpr size_t   MAX_LOG_LEN     = 256;
+
+int64_t sys_exit(Task* t, uint64_t code) {
+    proc::detail::terminate(t, static_cast<int64_t>(code), ExitKind::EXIT);
+    return SYS_NORETURN;
+}
+
+int64_t sys_yield(Task* t) {
+    t->yield_requested = true;
+    return TTOS_OK;
+}
+
+int64_t sys_sleep_ms(Task* t, uint64_t ms) {
+    if (ms > MAX_SLEEP_MS) {
+        return TTOS_ERR_INVAL;
+    }
+    if (ms == 0) {
+        t->yield_requested = true;
+        return TTOS_OK;
+    }
+    const uint64_t now = Timer::uptime_ms();
+    if (!t->restart.valid) {
+        t->restart.valid = true;
+        t->restart.start_ms = now;
+        t->restart.deadline_ms = now + ms;
+    }
+    if (now >= t->restart.deadline_ms) {
+        return TTOS_OK;
+    }
+    return detail::block_until(t, t->restart.deadline_ms);
+}
+
+int64_t sys_mmap_anon(Task* t, uint64_t len) {
+    if (len == 0) {
+        return TTOS_ERR_INVAL;
+    }
+    if (len > mm::USER_MMAP_LIMIT) {
+        return TTOS_ERR_NOMEM;
+    }
+    const uint64_t aligned = (len + mm::Pmm::PAGE_SIZE - 1ULL) & ~(mm::Pmm::PAGE_SIZE - 1ULL);
+    if (aligned == 0 || aligned > mm::USER_MMAP_LIMIT - t->mmap_used) {
+        return TTOS_ERR_NOMEM;
+    }
+    const uint64_t va = mm::USER_MMAP_BASE + t->mmap_used;
+    const size_t pages = static_cast<size_t>(aligned / mm::Pmm::PAGE_SIZE);
+    if (!mm::as_map_anon(t->as, va, pages, mm::AS_WRITE)) {
+        return TTOS_ERR_NOMEM;
+    }
+    t->mmap_used += aligned;
+    return static_cast<int64_t>(va);
+}
+
+int64_t sys_spawn(Task* t, uint64_t path_u, uint64_t plen, uint64_t args_u, uint64_t alen) {
+    char norm[TTOS_PATH_MAX];
+    int64_t prc = detail::user_path(path_u, plen, norm);
+    if (prc != TTOS_OK) {
+        return prc;
+    }
+
+    char abuf[MAX_ARGS_LEN + 1];
+    abuf[0] = '\0';
+    if (alen > 0) {
+        if (alen > MAX_ARGS_LEN) {
+            return TTOS_ERR_INVAL;
+        }
+        int64_t arc = detail::copy_from_user(abuf, args_u, static_cast<size_t>(alen));
+        if (arc != TTOS_OK) {
+            return arc;
+        }
+        for (size_t i = 0; i < static_cast<size_t>(alen); ++i) {
+            if (abuf[i] == '\0') {
+                return TTOS_ERR_INVAL;
+            }
+        }
+        abuf[alen] = '\0';
+    }
+
+    int64_t cap_rc = detail::require_cap(t, TTOS_CAP_PROC);
+    if (cap_rc != TTOS_OK) {
+        return cap_rc;
+    }
+
+    return proc::spawn(norm, (alen > 0) ? abuf : nullptr, t->console, t->pid);
+}
+
+int64_t sys_wait(Task* t, uint64_t pid_u, uint64_t status_u, uint64_t flags) {
+    if ((flags & ~static_cast<uint64_t>(TTOS_WAIT_NOHANG)) != 0) {
+        return TTOS_ERR_INVAL;
+    }
+    if (status_u != 0 && !detail::user_range_ok(status_u, sizeof(int64_t), true)) {
+        return TTOS_ERR_FAULT;
+    }
+
+    const uint32_t target_pid = static_cast<uint32_t>(pid_u);
+    Task* child = proc::detail::task_by_pid(target_pid);
+    if (!child || child->parent_pid != t->pid) {
+        return TTOS_ERR_SRCH;
+    }
+
+    if (child->state == TaskState::ZOMBIE) {
+        const int64_t code = child->exit_code;
+        const uint32_t cpid = child->pid;
+        if (status_u != 0) {
+            int64_t crc = detail::copy_to_user(status_u, &code, sizeof(code));
+            if (crc != TTOS_OK) {
+                return crc;
+            }
+        }
+        proc::detail::reap(child);
+        return static_cast<int64_t>(cpid);
+    }
+
+    if (flags & TTOS_WAIT_NOHANG) {
+        return TTOS_ERR_AGAIN;
+    }
+    return detail::block_until(t, 0);
+}
+
+int64_t sys_kill(Task* t, uint64_t pid_u) {
+    int64_t cap_rc = detail::require_cap(t, TTOS_CAP_PROC);
+    if (cap_rc != TTOS_OK) {
+        return cap_rc;
+    }
+
+    const uint32_t target_pid = static_cast<uint32_t>(pid_u);
+    if (target_pid == proc::KERNEL_PID) {
+        return TTOS_ERR_PERM;
+    }
+    Task* child = proc::detail::task_by_pid(target_pid);
+    if (!child) {
+        return TTOS_ERR_SRCH;
+    }
+    if (child->parent_pid != t->pid) {
+        return TTOS_ERR_PERM;
+    }
+    return proc::kill(target_pid);
+}
+
+int64_t sys_proc_list(Task* t, uint64_t out_u, uint64_t max_u) {
+    int64_t cap_rc = detail::require_cap(t, TTOS_CAP_SYSINFO);
+    if (cap_rc != TTOS_OK) {
+        return cap_rc;
+    }
+    if (max_u == 0) {
+        return 0;
+    }
+    size_t cap = (max_u > proc::MAX_PROCS) ? proc::MAX_PROCS : static_cast<size_t>(max_u);
+    const size_t bytes = cap * sizeof(ttos_proc_info_t);
+    if (!detail::user_range_ok(out_u, bytes, true)) {
+        return TTOS_ERR_FAULT;
+    }
+
+    auto* buf = static_cast<ttos_proc_info_t*>(kzalloc(bytes));
+    if (!buf) {
+        return TTOS_ERR_NOMEM;
+    }
+    const size_t n = proc::list(buf, cap);
+    int64_t rc = TTOS_OK;
+    if (n > 0) {
+        rc = detail::copy_to_user(out_u, buf, n * sizeof(ttos_proc_info_t));
+    }
+    kfree(buf);
+    return (rc == TTOS_OK) ? static_cast<int64_t>(n) : rc;
+}
+
+int64_t sys_sysinfo(Task* t, uint64_t out_u) {
+    int64_t cap_rc = detail::require_cap(t, TTOS_CAP_SYSINFO);
+    if (cap_rc != TTOS_OK) {
+        return cap_rc;
+    }
+    if (!detail::user_range_ok(out_u, sizeof(ttos_sysinfo_t), true)) {
+        return TTOS_ERR_FAULT;
+    }
+
+    ttos_sysinfo_t si{};
+    proc::detail::mem_zero(&si, sizeof(si));
+    si.uptime_ms = Timer::uptime_ms();
+    si.mem_total = mm::Pmm::total_bytes();
+    si.mem_used = mm::Pmm::used_bytes();
+    si.heap_total = mm::Heap::total_bytes();
+    si.heap_used = mm::Heap::used_bytes();
+    si.proc_count = static_cast<uint32_t>(proc::detail::live_count());
+    si.cpu_load_permille = proc::detail::cpu_load_permille();
+    si.screen_w = static_cast<uint32_t>(Framebuffer::width());
+    si.screen_h = static_cast<uint32_t>(Framebuffer::height());
+    const fs::TtfsStats fs_st = Vfs::stats();
+    si.stealth = fs_st.stealth_mode ? 1 : 0;
+    si.ttfs_unlocked = fs_st.unlocked ? 1 : 0;
+    si.theme_dark = Wm::is_dark() ? 1 : 0;
+    proc::detail::str_copy(si.version, sizeof(si.version), TTOS_VERSION_STRING);
+
+    return detail::copy_to_user(out_u, &si, sizeof(si));
+}
+
+int64_t sys_cap_request(Task* t, uint64_t cap) {
+    if (cap == 0 || (cap & (cap - 1ULL)) != 0 || (cap & ~TTOS_CAP_ALL_DEFINED) != 0) {
+        return TTOS_ERR_INVAL;
+    }
+    int64_t rc = detail::require_cap(t, cap);
+    if (rc == TTOS_OK) {
+        return 1;
+    }
+    return rc;
+}
+
+int64_t sys_log(Task* t, uint64_t msg_u, uint64_t len) {
+    if (len > 0 && !detail::user_range_ok(msg_u, static_cast<size_t>(len), false)) {
+        return TTOS_ERR_FAULT;
+    }
+    const size_t n = (len > MAX_LOG_LEN) ? MAX_LOG_LEN : static_cast<size_t>(len);
+    char buf[MAX_LOG_LEN + 1];
+    if (n > 0) {
+        int64_t rc = detail::copy_from_user(buf, msg_u, n);
+        if (rc != TTOS_OK) {
+            return rc;
+        }
+    }
+    Serial::printf("[TTOS][USER] [pid %u] ", t->pid);
+    for (size_t i = 0; i < n; ++i) {
+        const uint8_t c = static_cast<uint8_t>(buf[i]);
+        Serial::putc((c >= 0x20 && c <= 0x7E) ? static_cast<char>(c) : '?');
+    }
+    Serial::putc('\n');
+    return TTOS_OK;
+}
+
+} // namespace
+
+namespace detail {
+
+int64_t block_until(Task* t, uint64_t deadline_ms) {
+    (void)t;
+    const uint64_t now = Timer::uptime_ms();
+    uint64_t wait_ms = RETRY_STEP_MS;
+    if (deadline_ms > 0) {
+        if (now >= deadline_ms) {
+            wait_ms = 1;
+        } else {
+            const uint64_t rem = deadline_ms - now;
+            wait_ms = (rem < RETRY_STEP_MS) ? rem : RETRY_STEP_MS;
+        }
+    }
+    proc::detail::block_current(now + wait_ms);
+    return SYS_BLOCK;
+}
+
+int64_t require_cap(Task* t, uint64_t cap) {
+    // Resume pending permission prompt if one is open for this capability (spec §9.4.3).
+    if (t->restart.valid && t->restart.prompt_id > 0 && t->restart.prompt_cap == cap) {
+        const int32_t state = Wm::prompt_state(t->restart.prompt_id);
+        if (state == 0) {
+            return block_until(t, 0);
+        }
+        t->restart.prompt_id = 0;
+        t->restart.prompt_cap = 0;
+        if (state == 1) {
+            ttsb_resolve(t->pid, cap, true);
+        } else {
+            ttsb_resolve(t->pid, cap, false);
+            return TTOS_ERR_PERM;
+        }
+    }
+
+    const int32_t decision = ttsb_check(t->pid, cap);
+    if (decision == TTSB_ALLOW) {
+        return TTOS_OK;
+    }
+    if (decision == TTSB_DENY) {
+        return TTOS_ERR_PERM;
+    }
+
+    // TTSB_ASK: queue a kernel modal prompt and block until resolved (spec §9.4.2).
+    const int32_t pid_prompt = Wm::prompt_open(t->pid, t->name, cap);
+    if (pid_prompt < 0) {
+        return TTOS_ERR_PERM;
+    }
+    if (!t->restart.valid) {
+        t->restart.valid = true;
+        t->restart.start_ms = Timer::uptime_ms();
+        t->restart.deadline_ms = 0;
+    }
+    t->restart.prompt_id = pid_prompt;
+    t->restart.prompt_cap = cap;
+    return block_until(t, 0);
+}
+
+int64_t require_path_cap(Task* t, const char* norm_path, bool write) {
+    const size_t nlen = proc::detail::str_len(norm_path, TTOS_PATH_MAX);
+    const uint64_t cap = ttsb_cap_for_path(reinterpret_cast<const uint8_t*>(norm_path), nlen, write);
+    return require_cap(t, cap);
+}
+
+} // namespace detail
+
+void dispatch(arch::InterruptFrame* frame) {
+    Task* t = proc::detail::current();
+    if (!t || t->pid == proc::KERNEL_PID) {
+        frame->rax = static_cast<uint64_t>(static_cast<int64_t>(TTOS_ERR_NOSYS));
+        return;
+    }
+
+    const uint64_t nr = frame->rax;
+    const uint64_t call_rip = (frame->rip >= 2ULL) ? (frame->rip - 2ULL) : 0;
+
+    // Discard stale restart context if nr or rip no longer matches (spec §4.3 E7).
+    if (t->restart.valid && (t->restart.nr != nr || t->restart.rip != call_rip)) {
+        t->restart.valid = false;
+        t->restart.prompt_id = 0;
+        t->restart.prompt_cap = 0;
+        t->restart.deadline_ms = 0;
+    }
+
+    const uint64_t a1 = frame->rdi;
+    const uint64_t a2 = frame->rsi;
+    const uint64_t a3 = frame->rdx;
+    const uint64_t a4 = frame->r10;
+    const uint64_t a5 = frame->r8;
+
+    int64_t res = TTOS_ERR_NOSYS;
+    switch (nr) {
+        case TTOS_SYS_EXIT:          res = sys_exit(t, a1); break;
+        case TTOS_SYS_YIELD:         res = sys_yield(t); break;
+        case TTOS_SYS_SLEEP_MS:      res = sys_sleep_ms(t, a1); break;
+        case TTOS_SYS_GETPID:        res = static_cast<int64_t>(t->pid); break;
+        case TTOS_SYS_UPTIME_MS:     res = static_cast<int64_t>(Timer::uptime_ms()); break;
+        case TTOS_SYS_WRITE:         res = detail::sys_write(t, a1, a2, a3); break;
+        case TTOS_SYS_READ:          res = detail::sys_read(t, a1, a2, a3); break;
+        case TTOS_SYS_OPEN:          res = detail::sys_open(t, a1, a2, a3); break;
+        case TTOS_SYS_CLOSE:         res = detail::sys_close(t, a1); break;
+        case TTOS_SYS_STAT:          res = detail::sys_stat(t, a1, a2, a3); break;
+        case TTOS_SYS_READDIR:       res = detail::sys_readdir(t, a1, a2, a3, a4, a5); break;
+        case TTOS_SYS_MKDIR:         res = detail::sys_mkdir(t, a1, a2); break;
+        case TTOS_SYS_UNLINK:        res = detail::sys_unlink(t, a1, a2); break;
+        case TTOS_SYS_RENAME:        res = detail::sys_rename(t, a1, a2, a3, a4); break;
+        case TTOS_SYS_MMAP_ANON:     res = sys_mmap_anon(t, a1); break;
+        case TTOS_SYS_SPAWN:         res = sys_spawn(t, a1, a2, a3, a4); break;
+        case TTOS_SYS_WAIT:          res = sys_wait(t, a1, a2, a3); break;
+        case TTOS_SYS_KILL:          res = sys_kill(t, a1); break;
+        case TTOS_SYS_PROC_LIST:     res = sys_proc_list(t, a1, a2); break;
+        case TTOS_SYS_SYSINFO:       res = sys_sysinfo(t, a1); break;
+        case TTOS_SYS_WIN_CREATE:    res = detail::sys_win_create(t, a1, a2); break;
+        case TTOS_SYS_WIN_PRESENT:   res = detail::sys_win_present(t, a1, a2); break;
+        case TTOS_SYS_WIN_POLL:      res = detail::sys_win_poll(t, a1, a2, a3); break;
+        case TTOS_SYS_WIN_DESTROY:   res = detail::sys_win_destroy(t, a1); break;
+        case TTOS_SYS_WIN_SET_TITLE: res = detail::sys_win_set_title(t, a1, a2, a3); break;
+        case TTOS_SYS_CAP_REQUEST:   res = sys_cap_request(t, a1); break;
+        case TTOS_SYS_LOG:           res = sys_log(t, a1, a2); break;
+        default:                     res = TTOS_ERR_NOSYS; break;
+    }
+
+    if (res == SYS_NORETURN) {
+        return;
+    }
+    if (res == SYS_BLOCK) {
+        t->restart.valid = true;
+        t->restart.nr = nr;
+        t->restart.rip = call_rip;
+        frame->rip = call_rip; // rewind by 2 bytes (`int 0x80` = CD 80)
+        return;
+    }
+
+    t->restart.valid = false;
+    t->restart.prompt_id = 0;
+    t->restart.prompt_cap = 0;
+    t->restart.deadline_ms = 0;
+    frame->rax = static_cast<uint64_t>(res);
+}
+
+} // namespace ttos::sys

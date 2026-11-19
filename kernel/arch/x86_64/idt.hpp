@@ -51,6 +51,7 @@ public:
     static constexpr int ENTRY_COUNT = 256;
     static constexpr int STUB_COUNT  = 48;
     static constexpr uint8_t IRQ_BASE = 32;
+    static constexpr uint8_t SYSCALL_VECTOR = 0x80;   // == TTOS_SYSCALL_VECTOR
 
     static void init();
     static void register_irq_handler(uint8_t irq, IrqHandlerFn handler);
@@ -66,3 +67,7 @@ private:
 };
 
 } // namespace ttos::arch
+
+// C++ entry of isr_common_stub (spec 4.2). Returns the frame to resume: either
+// `frame` itself or the saved frame of another task (frame swap).
+extern "C" ttos::arch::InterruptFrame* isr_dispatch(ttos::arch::InterruptFrame* frame);

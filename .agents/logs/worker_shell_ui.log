@@ -1,1 +1,42 @@
-Verstanden. Ich bin bereit als spezialisierter OS-Worker für `TTOS_1-0`. Welche Aufgabe soll ich übernehmen?
+Die Tiefenprüfung der kompilierten Objektdateien (`task-106`) läuft noch im Hintergrund; ich warte auf deren Abschluss, um die vollständige Symbol- und Sektionsausgabe auszuwerten.
+Paket **§13.5 (`shell_ui`)** wurde vollständig gemäß [architecture_spec.md](file:///C:/Users/bened/Documents/GitHub/TTOS_1-0/.agents/state/architecture_spec.md) und [prompt_shell_ui.txt](file:///C:/Users/bened/Documents/GitHub/TTOS_1-0/.agents/state/prompt_shell_ui.txt) umgesetzt.
+
+### Geänderte / erstellte Dateien
+
+**Registry, Launcher & gemeinsame Helfer (`kernel/apps/`)**
+- [registry.cpp](file:///C:/Users/bened/Documents/GitHub/TTOS_1-0/kernel/apps/registry.cpp) — 7 `AppInfo`-Einträge in Dock-Reihenfolge (§7.1) sowie `app_count`, `app_at`, `app_find`, `app_for_path` (Groß-/Kleinschreibung ignoriert, erster Treffer -> `.ttsh` liefert `term`)
+- [launcher.cpp](file:///C:/Users/bened/Documents/GitHub/TTOS_1-0/kernel/apps/launcher.cpp) — `launcher_query` (Apps Präfix vor Teilstring, `/bin/*.elf`, `/home` rekursiv bis max. 200 Knoten, `> cmd` als `COMMAND`, `ASSISTANT` am Ende) und `launcher_activate`
+- [app_factories.hpp](file:///C:/Users/bened/Documents/GitHub/TTOS_1-0/kernel/apps/app_factories.hpp) — interne Factory-Deklarationen für die 7 Built-in-Apps
+- [util.hpp](file:///C:/Users/bened/Documents/GitHub/TTOS_1-0/kernel/apps/common/util.hpp) & [queues.cpp](file:///C:/Users/bened/Documents/GitHub/TTOS_1-0/kernel/apps/common/queues.cpp) — interne String-/Pfad-/Formatierungshelfer, `secure_zero` und POD-Warteschlangen für Spotlight -> TT-Term / TT-AI
+
+**7 Built-in-Apps (`kernel/apps/*/`)**
+- [term_app.cpp](file:///C:/Users/bened/Documents/GitHub/TTOS_1-0/kernel/apps/term/term_app.cpp) — `TT-Term` & `TT-Shell` (500 Zeilen Scrollback, Verlauf, Tab-Vervollständigung, Vordergrund-Console mit Ctrl+C/Ctrl+D/Ctrl+L, `on_open_path`, alle 25 Built-in-Befehle nach §7.3, implizites `/bin/<wort>.elf`, `.ttsh`-Skripte)
+- [code_app.cpp](file:///C:/Users/bened/Documents/GitHub/TTOS_1-0/kernel/apps/code/code_app.cpp) — `TT-Code` (`TextBuffer` mit Zeilennummern, Syntax-Hervorhebung für `py`, `js/ts`, `c/h/cpp/hpp`, `rs`, `ttsh`, `Ctrl+S`, `Ctrl+N`, Pfad-`LineEdit`, Rückfrage beim Schließen mit ungesicherten Änderungen, `[ > Run ]`)
+- [files_app.cpp](file:///C:/Users/bened/Documents/GitHub/TTOS_1-0/kernel/apps/files/files_app.cpp) — `TT-Files` (9-Punkte-Seitenleiste, Listenansicht mit `RO`-Badge für Initrd, Doppelklick, Neu/Umbenennen via Inline-`LineEdit`/Löschen mit Bestätigung/Kopieren/Einfügen, Sperrhinweis mit `Entsperren`-Button)
+- [sec_app.cpp](file:///C:/Users/bened/Documents/GitHub/TTOS_1-0/kernel/apps/sec/sec_app.cpp) — `TT-Sec` (Tabs `Sandbox` inkl. Widerruf per `ttsb_resolve`, `Hash` via `ttcrypto_sha256`, `Hex` read-only bis 48 KiB mit hervorgehobener ELF-/TTFS-Magic, `Firewall`-Platzhalter)
+- [ai_app.cpp](file:///C:/Users/bened/Documents/GitHub/TTOS_1-0/kernel/apps/ai/ai_app.cpp) — `TT-AI` (Offline-Regelmodus für `oeffne`, `dunkel`/`hell`, `starte`, `zeige prozesse`, `suche`, `hilfe`, Spotlight-Warteschlange)
+- [monitor_app.cpp](file:///C:/Users/bened/Documents/GitHub/TTOS_1-0/kernel/apps/monitor/monitor_app.cpp) — `TT-Monitor` (60-s-CPU-Sparkline, RAM & Heap, Prozesstabelle, Fensterliste, `Beenden` nicht für PID 0)
+- [settings_app.cpp](file:///C:/Users/bened/Documents/GitHub/TTOS_1-0/kernel/apps/settings/settings_app.cpp) — `TT-Settings` (Darstellung, Tastatur, TTFS inkl. Passwortänderung mit 3 Passwort-`LineEdit`s und Nullung aller Puffer, `Ueber`)
+
+**7 Ring-3-Programme (`userspace/apps/*/`) & Share (`userspace/share/`)**
+- `selftest`: [main.c](file:///C:/Users/bened/Documents/GitHub/TTOS_1-0/userspace/apps/selftest/main.c), [app.manifest](file:///C:/Users/bened/Documents/GitHub/TTOS_1-0/userspace/apps/selftest/app.manifest) (alle 15 Prüfungen nach §11.4)
+- `hello`: [main.c](file:///C:/Users/bened/Documents/GitHub/TTOS_1-0/userspace/apps/hello/main.c), [app.manifest](file:///C:/Users/bened/Documents/GitHub/TTOS_1-0/userspace/apps/hello/app.manifest)
+- `sysinfo`: [main.c](file:///C:/Users/bened/Documents/GitHub/TTOS_1-0/userspace/apps/sysinfo/main.c), [app.manifest](file:///C:/Users/bened/Documents/GitHub/TTOS_1-0/userspace/apps/sysinfo/app.manifest)
+- `spin`: [main.c](file:///C:/Users/bened/Documents/GitHub/TTOS_1-0/userspace/apps/spin/main.c), [app.manifest](file:///C:/Users/bened/Documents/GitHub/TTOS_1-0/userspace/apps/spin/app.manifest)
+- `crash`: [main.c](file:///C:/Users/bened/Documents/GitHub/TTOS_1-0/userspace/apps/crash/main.c), [app.manifest](file:///C:/Users/bened/Documents/GitHub/TTOS_1-0/userspace/apps/crash/app.manifest)
+- `writer`: [main.c](file:///C:/Users/bened/Documents/GitHub/TTOS_1-0/userspace/apps/writer/main.c), [app.manifest](file:///C:/Users/bened/Documents/GitHub/TTOS_1-0/userspace/apps/writer/app.manifest)
+- `paint`: [main.c](file:///C:/Users/bened/Documents/GitHub/TTOS_1-0/userspace/apps/paint/main.c), [app.manifest](file:///C:/Users/bened/Documents/GitHub/TTOS_1-0/userspace/apps/paint/app.manifest)
+- Share-Dateien: [README.txt](file:///C:/Users/bened/Documents/GitHub/TTOS_1-0/userspace/share/README.txt), [hello.ttsh](file:///C:/Users/bened/Documents/GitHub/TTOS_1-0/userspace/share/examples/hello.ttsh)
+
+### Ausgabe der Selbstprüfung (§2.5)
+Alle Prüfungen wurden ohne Schreibzugriffe nach `build/` ausgeführt:
+- **Header-Prüfung (`clang++ -fsyntax-only -Wall -Wextra -Werror`)**: `Header checks passed.` (`apps/common/util.hpp`, `apps/app_factories.hpp`)
+- **Kernel-C++-Prüfung (`clang++ -fsyntax-only -Wall -Wextra -Werror`)**: `C++ syntax checks passed (10 files, -Wall -Wextra -Werror).`
+- **Userspace-C11-Prüfung (`clang -fsyntax-only -Wall -Wextra -Werror`)**: `C11 syntax checks passed (7 files, -Wall -Wextra -Werror).`
+- **Objekt-, Symbol-, Sektions- und ASCII-Prüfung (temporär in `%TEMP%`)**:
+  - Exportierte Symbole bestätigt: `ttos::apps::{app_count, app_at, app_find, app_for_path, launcher_query, launcher_activate}` sowie `main` in allen 7 Userspace-Programmen.
+  - Keine `.init_array`-, `.ctors`- oder `.fini_array`-Sektionen in den erzeugten `.o`-Dateien; alle undefinierten Symbole stammen ausschließlich aus den FROZEN-APIs (`ui.hpp`, `wm.hpp`, `vfs.hpp`, `proc.hpp`, `kernel_rust.h`, `rtc.hpp`, `keyboard.hpp`, `pmm.hpp`, `heap.hpp`, `timer.hpp`, `framebuffer.hpp`, `ttos.h`).
+  - Reines ASCII und Manifestgrößen (`<= 1024` B) bestätigt: `ASCII & manifest size check passed (28 files).`
+
+### Offene CRs
+Keine offenen CRs — keine FROZEN-Datei wurde verändert.

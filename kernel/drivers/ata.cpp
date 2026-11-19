@@ -28,6 +28,7 @@ constexpr uint8_t ATA_SR_BSY  = 0x80;
 constexpr uint8_t ATA_SR_DRQ  = 0x08;
 constexpr uint8_t ATA_SR_ERR  = 0x01;
 constexpr uint8_t ATA_CMD_IDENTIFY = 0xEC;
+constexpr uint8_t ATA_CMD_READ     = 0x20;
 constexpr uint8_t ATA_CMD_WRITE    = 0x30;
 constexpr uint8_t ATA_CMD_FLUSH    = 0xE7;
 
@@ -90,6 +91,34 @@ bool Ata::probe_primary_master() {
     return true;
 }
 
+bool Ata::ata_read_sectors(uint32_t lba, uint8_t count, uint8_t* data) {
+    if (!disk_present_ || !data || count == 0) {
+        return false;
+    }
+    if (!ata_wait_not_busy()) {
+        return false;
+    }
+
+    outb(ATA_DRIVE_SEL, static_cast<uint8_t>(0xE0U | ((lba >> 24) & 0x0FU)));
+    outb(ATA_SECT_CNT, count);
+    outb(ATA_LBA_LOW, static_cast<uint8_t>(lba & 0xFFU));
+    outb(ATA_LBA_MID, static_cast<uint8_t>((lba >> 8) & 0xFFU));
+    outb(ATA_LBA_HIGH, static_cast<uint8_t>((lba >> 16) & 0xFFU));
+    outb(ATA_STATUS_CMD, ATA_CMD_READ);
+
+    uint16_t* words = reinterpret_cast<uint16_t*>(data);
+    for (uint8_t s = 0; s < count; ++s) {
+        if (!ata_wait_drq()) {
+            return false;
+        }
+        for (int w = 0; w < 256; ++w) {
+            words[static_cast<size_t>(s) * 256 + w] = inw(ATA_DATA);
+        }
+    }
+    (void)inb(ATA_ALT_STATUS);
+    return true;
+}
+
 bool Ata::ata_write_sectors(uint32_t lba, uint8_t count, const uint8_t* data) {
     if (write_blocked_ || !disk_present_) {
         return false;
@@ -132,6 +161,15 @@ bool Ata::init(bool stealth_mode) {
     }
     ram_disk_ = static_cast<uint8_t*>(Pmm::phys_to_virt(phys));
     disk_present_ = stealth_mode ? false : probe_primary_master();
+    if (!stealth_mode && disk_present_) {
+        for (size_t blk = 0; blk < BLOCK_COUNT; ++blk) {
+            if (!ata_read_sectors(static_cast<uint32_t>(blk * 8U), 8, ram_disk_ + blk * BLOCK_SIZE)) {
+                zero_ram_disk();
+                disk_present_ = false;
+                break;
+            }
+        }
+    }
     ready_ = true;
     return true;
 }

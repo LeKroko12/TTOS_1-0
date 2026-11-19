@@ -1,8 +1,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#include "include/limine.h"
-#include "arch/x86_64/io.hpp"
+#include "limine.h"
 #include "arch/x86_64/gdt.hpp"
 #include "arch/x86_64/idt.hpp"
 #include "drivers/ata.hpp"
@@ -10,69 +9,28 @@
 #include "drivers/framebuffer.hpp"
 #include "drivers/timer.hpp"
 #include "drivers/keyboard.hpp"
+#include "drivers/rtc.hpp"
+#include "fs/initrd.hpp"
 #include "fs/vfs.hpp"
 #include "mm/pmm.hpp"
 #include "mm/vmm.hpp"
 #include "mm/heap.hpp"
 #include "gui/compositor.hpp"
 #include "gui/cursor.hpp"
+#include "proc/proc.hpp"
+#include "ttos/abi/kernel_rust.h"
 
-extern "C" {
-[[noreturn]] void arch_halt();
+extern "C" [[noreturn]] void arch_halt();
 
-void* memcpy(void* dst, const void* src, size_t n) {
-    auto* d = static_cast<uint8_t*>(dst);
-    const auto* s = static_cast<const uint8_t*>(src);
-    for (size_t i = 0; i < n; ++i) {
-        d[i] = s[i];
-    }
-    return dst;
-}
+// ---------------------------------------------------------------------------
+// Limine boot protocol requests (base revision 2, protocol v8, spec §3.1)
+// ---------------------------------------------------------------------------
 
-void* memset(void* dst, int val, size_t n) {
-    auto* d = static_cast<uint8_t*>(dst);
-    uint8_t byte = static_cast<uint8_t>(val);
-    for (size_t i = 0; i < n; ++i) {
-        d[i] = byte;
-    }
-    return dst;
-}
+__attribute__((used, section(".requests_start_marker")))
+static volatile LIMINE_REQUESTS_START_MARKER
 
-void* memmove(void* dst, const void* src, size_t n) {
-    auto* d = static_cast<uint8_t*>(dst);
-    const auto* s = static_cast<const uint8_t*>(src);
-    if (d < s) {
-        for (size_t i = 0; i < n; ++i) {
-            d[i] = s[i];
-        }
-    } else if (d > s) {
-        for (size_t i = n; i > 0; --i) {
-            d[i - 1] = s[i - 1];
-        }
-    }
-    return dst;
-}
-
-int memcmp(const void* a, const void* b, size_t n) {
-    const auto* p1 = static_cast<const uint8_t*>(a);
-    const auto* p2 = static_cast<const uint8_t*>(b);
-    for (size_t i = 0; i < n; ++i) {
-        if (p1[i] != p2[i]) {
-            return static_cast<int>(p1[i]) - static_cast<int>(p2[i]);
-        }
-    }
-    return 0;
-}
-
-int bcmp(const void* a, const void* b, size_t n) {
-    return memcmp(a, b, n);
-}
-}
-
-// Limine Boot Protocol Requests
-LIMINE_REQUESTS_START_MARKER
-
-LIMINE_BASE_REVISION(2)
+__attribute__((used, section(".requests")))
+static volatile LIMINE_BASE_REVISION(2)
 
 __attribute__((used, section(".requests")))
 static volatile limine_framebuffer_request framebuffer_request = {
@@ -109,7 +67,17 @@ static volatile limine_bootloader_info_request bootloader_info_request = {
     .response = nullptr,
 };
 
-LIMINE_REQUESTS_END_MARKER
+__attribute__((used, section(".requests")))
+static volatile limine_module_request module_request = {
+    .id = LIMINE_MODULE_REQUEST,
+    .revision = 0,
+    .response = nullptr,
+    .internal_module_count = 0,
+    .internal_modules = nullptr,
+};
+
+__attribute__((used, section(".requests_end_marker")))
+static volatile LIMINE_REQUESTS_END_MARKER
 
 namespace {
 
@@ -118,20 +86,97 @@ using namespace ttos::drivers;
 using namespace ttos::mm;
 using namespace ttos::gui;
 
-bool str_contains(const char* haystack, const char* needle) {
-    if (!haystack || !needle || !*needle) {
+struct BootOptions {
+    bool stealth;
+    bool selftest;
+};
+
+// Compares the token [tok, tok+len) with a NUL-terminated literal.
+bool token_equals(const char* tok, size_t len, const char* lit) {
+    size_t i = 0;
+    for (; i < len; ++i) {
+        if (lit[i] == '\0' || lit[i] != tok[i]) {
+            return false;
+        }
+    }
+    return lit[i] == '\0';
+}
+
+// Kernel command line (spec §3.3): space separated tokens,
+// "mode=normal|stealth", "selftest=1"; unknown tokens are ignored.
+BootOptions parse_cmdline(const char* cmdline) {
+    BootOptions opts{false, false};
+    if (!cmdline) {
+        return opts;
+    }
+    size_t pos = 0;
+    for (;;) {
+        while (cmdline[pos] == ' ' || cmdline[pos] == '\t') {
+            ++pos;
+        }
+        if (cmdline[pos] == '\0') {
+            break;
+        }
+        size_t start = pos;
+        while (cmdline[pos] != '\0' && cmdline[pos] != ' ' && cmdline[pos] != '\t') {
+            ++pos;
+        }
+        const char* tok = cmdline + start;
+        size_t len = pos - start;
+        if (token_equals(tok, len, "mode=stealth")) {
+            opts.stealth = true;
+        } else if (token_equals(tok, len, "mode=normal")) {
+            opts.stealth = false;
+        } else if (token_equals(tok, len, "selftest=1")) {
+            opts.selftest = true;
+        }
+    }
+    return opts;
+}
+
+// True if the NUL-terminated `path` ends with `suffix`.
+bool ends_with(const char* path, const char* suffix) {
+    if (!path || !suffix) {
         return false;
     }
-    for (size_t i = 0; haystack[i] != '\0'; ++i) {
-        size_t j = 0;
-        while (needle[j] != '\0' && haystack[i + j] == needle[j]) {
-            ++j;
-        }
-        if (needle[j] == '\0') {
-            return true;
+    size_t plen = 0;
+    while (path[plen] != '\0') {
+        ++plen;
+    }
+    size_t slen = 0;
+    while (suffix[slen] != '\0') {
+        ++slen;
+    }
+    if (slen > plen) {
+        return false;
+    }
+    for (size_t i = 0; i < slen; ++i) {
+        if (path[plen - slen + i] != suffix[i]) {
+            return false;
         }
     }
-    return false;
+    return true;
+}
+
+// First Limine module whose path ends in "initrd.tar" (spec §3.1).
+const limine_file* find_initrd_module() {
+    const limine_module_response* resp = module_request.response;
+    if (!resp || !resp->modules) {
+        return nullptr;
+    }
+    for (uint64_t i = 0; i < resp->module_count; ++i) {
+        const limine_file* mod = resp->modules[i];
+        if (mod && mod->address && ends_with(mod->path, "initrd.tar")) {
+            return mod;
+        }
+    }
+    return nullptr;
+}
+
+bool smep_active() {
+    uint64_t cr4 = 0;
+    asm volatile("mov %%cr4, %0" : "=r"(cr4));
+    return (cr4 & (1ULL << 20)) != 0;
 }
 
 bool verify_heap() {
@@ -163,9 +208,10 @@ bool verify_heap() {
 } // namespace
 
 extern "C" void kmain() {
+    // ---- 1. Serial, Limine revision, command line --------------------------
     Serial::init();
     Serial::info("============================================================");
-    Serial::info("TTOS 1.0 Kernel Booting (Phase 3: Dock-Desktop Compositor)");
+    Serial::info("TTOS 1.0 Kernel Booting (M5a: Ring 3, Scheduler, Sandbox)");
     Serial::info("============================================================");
 
     if (!LIMINE_BASE_REVISION_SUPPORTED) {
@@ -174,36 +220,31 @@ extern "C" void kmain() {
     }
     Serial::ok("Limine base revision verified.");
 
-    const char* boot_name = "Limine";
-    const char* boot_ver = "";
     if (bootloader_info_request.response) {
-        if (bootloader_info_request.response->name) {
-            boot_name = bootloader_info_request.response->name;
-        }
-        if (bootloader_info_request.response->version) {
-            boot_ver = bootloader_info_request.response->version;
-        }
-        Serial::info("Bootloader: %s %s", boot_name, boot_ver);
+        const char* boot_name = bootloader_info_request.response->name;
+        const char* boot_ver = bootloader_info_request.response->version;
+        Serial::info("Bootloader: %s %s", boot_name ? boot_name : "Limine", boot_ver ? boot_ver : "");
     }
 
-    bool stealth_mode = false;
+    const char* cmdline = nullptr;
     if (kernel_file_request.response && kernel_file_request.response->kernel_file) {
-        const char* cmdline = kernel_file_request.response->kernel_file->cmdline;
-        Serial::info("Kernel cmdline: %s", cmdline ? cmdline : "(none)");
-        if (str_contains(cmdline, "mode=stealth")) {
-            stealth_mode = true;
-        }
+        cmdline = kernel_file_request.response->kernel_file->cmdline;
     }
-    Serial::info("Boot Mode: %s", stealth_mode ? "STEALTH (RAM-Only Privacy)" : "NORMAL (Persistent TTFS)");
+    Serial::info("Kernel cmdline: %s", cmdline ? cmdline : "(none)");
+    const BootOptions opts = parse_cmdline(cmdline);
+    const bool stealth_mode = opts.stealth;
+    Serial::info("Boot Mode: %s%s",
+                 stealth_mode ? "STEALTH (RAM-Only Privacy)" : "NORMAL (Persistent TTFS)",
+                 opts.selftest ? " + selftest" : "");
 
-    // Hardware Descriptor Tables
+    // ---- 2. Descriptor tables ----------------------------------------------
     Gdt::init();
     Serial::ok("GDT & 64-bit TSS initialized (Ring 0/3 + IST1).");
 
     Idt::init();
-    Serial::ok("IDT (48 gates) & 8259 PIC initialized.");
+    Serial::ok("IDT & 8259 PIC initialized (incl. syscall gate 0x80).");
 
-    // Memory Subsystems (PMM, VMM, Heap)
+    // ---- 3. Memory: PMM, VMM (NX/SMEP), heap --------------------------------
     uint64_t hhdm_offset = hhdm_request.response ? hhdm_request.response->offset : 0;
     if (!Pmm::init(memmap_request.response, hhdm_offset)) {
         Serial::error("PMM initialization failed!");
@@ -218,43 +259,67 @@ extern "C" void kmain() {
         Serial::error("VMM initialization failed!");
         arch_halt();
     }
-    Serial::ok("VMM initialized: PML4=0x%016lx, NX-Bit=%s",
-               Vmm::kernel_pml4(), Vmm::nx_enabled() ? "enabled" : "unsupported");
+    Serial::ok("VMM initialized: PML4=0x%016lx, NX=%s, SMEP=%s",
+               Vmm::kernel_pml4(),
+               Vmm::nx_enabled() ? "enabled" : "unsupported",
+               smep_active() ? "enabled" : "unsupported");
 
     if (!Heap::init(256)) {
         Serial::error("Kernel Heap initialization failed!");
         arch_halt();
     }
-    bool heap_ok = verify_heap();
+    const bool heap_ok = verify_heap();
     if (heap_ok) {
-        Serial::ok("Kernel Heap verified: %lu KiB ready (kzalloc/kfree + new/delete OK).",
-                   Heap::total_bytes() / 1024ULL);
+        Serial::ok("Kernel Heap verified: %lu KiB ready.", Heap::total_bytes() / 1024ULL);
     } else {
         Serial::warn("Kernel Heap verification failed!");
     }
 
-    // Phase 4 Storage & Rust TTFS / VFS Subsystems
+    // ---- 4. RTC --------------------------------------------------------------
+    if (Rtc::init()) {
+        DateTime dt{};
+        if (Rtc::now(&dt)) {
+            Serial::ok("RTC: %04u-%02u-%02u %02u:%02u:%02u",
+                       static_cast<unsigned>(dt.year), static_cast<unsigned>(dt.month),
+                       static_cast<unsigned>(dt.day), static_cast<unsigned>(dt.hour),
+                       static_cast<unsigned>(dt.minute), static_cast<unsigned>(dt.second));
+        }
+    } else {
+        Serial::warn("CMOS RTC not responding; clock falls back to uptime.");
+    }
+
+    // ---- 5. Initrd -------------------------------------------------------------
+    const limine_file* initrd = find_initrd_module();
+    if (initrd) {
+        if (!ttos::fs::Initrd::init(initrd->address, initrd->size)) {
+            Serial::warn("Initrd module present but could not be parsed; /bin and /share unavailable.");
+        }
+    } else {
+        Serial::warn("TTOS_INITRD_MISSING (continuing without /bin and /share)");
+    }
+
+    // ---- 6. Block storage + VFS/TTFS ------------------------------------------
     if (!Ata::init(stealth_mode)) {
-        Serial::error("ATA / Stealth RAM-Disk initialization failed!");
-        arch_halt();
+        Serial::warn("ATA / RAM block store initialization failed (out of memory).");
     }
-    Serial::ok("Storage ready: %lu KiB block store (ATA_disk=%s, WriteBlock=%s).",
-               (Ata::BLOCK_COUNT * Ata::BLOCK_SIZE) / 1024ULL,
-               Ata::disk_present() ? "present" : "ram-only",
-               Ata::is_write_blocked() ? "ENABLED" : "OFF");
-
-    if (!ttos::fs::Vfs::init(stealth_mode)) {
-        Serial::error("Rust TTFS / VFS initialization failed!");
-        arch_halt();
+    if (ttos::fs::Vfs::init(stealth_mode)) {
+        Serial::ok("TTOS_TTFS_OK mode=%s disk=%u unlocked=%u",
+                   stealth_mode ? "stealth" : "normal",
+                   Ata::disk_present() ? 1U : 0U,
+                   ttos::fs::Vfs::is_unlocked() ? 1U : 0U);
+    } else {
+        Serial::warn("Vfs::init failed: TTFS unavailable (initrd stays readable).");
     }
-    Serial::ok("Rust TTFS (ChaCha20-Poly1305 AEAD) initialized (Unlocked=%s).",
-               ttos::fs::Vfs::is_unlocked() ? "YES (Stealth Ephemeral Key)" : "NO (Passphrase Required)");
 
+    // ---- 7. Sandbox --------------------------------------------------------------
+    ttsb_init();
+    Serial::ok("TTOS_SANDBOX_OK");
+
+    // ---- 8. Framebuffer, timer, input -------------------------------------------
     if (!framebuffer_request.response || framebuffer_request.response->framebuffer_count == 0) {
         Serial::error("No Limine framebuffer available. Halting.");
         arch_halt();
     }
-
     limine_framebuffer* hw_fb = framebuffer_request.response->framebuffers[0];
     if (!Framebuffer::init(hw_fb)) {
         Serial::error("Failed to initialize 32-bit Linear Framebuffer.");
@@ -264,7 +329,6 @@ extern "C" void kmain() {
                Framebuffer::width(), Framebuffer::height(),
                Framebuffer::bpp(), Framebuffer::pitch());
 
-    // Timer & PS/2 Input Drivers
     Timer::init(Timer::FREQUENCY_HZ);
     Serial::ok("PIT Timer initialized at %u Hz.", Timer::FREQUENCY_HZ);
 
@@ -274,13 +338,22 @@ extern "C" void kmain() {
     Cursor::init(Framebuffer::width() / 2 + 80, Framebuffer::height() / 2 + 40);
     Serial::ok("PS/2 Mouse & Graphical Cursor initialized.");
 
-    // Phase 3 Desktop Window Compositor
+    // ---- 9. Processes / scheduler (logs TTOS_SCHED_OK) ----------------------------
+    ttos::proc::init();
+
+    // ---- 10. Window server (logs TTOS_WM_OK) ----------------------------------------
     Compositor::init(stealth_mode, heap_ok);
-    Serial::ok("Phase 3 Clean Dock-Desktop Compositor initialized.");
 
+    // ---- 11. Interrupts on --------------------------------------------------------
     Idt::enable_interrupts();
-    Serial::ok("Interrupts enabled (STI). Entering 60-FPS Compositor Loop.");
+    Serial::ok("TTOS_BOOT_OK");
 
+    // ---- 12. Optional automated ring-3 selftest -----------------------------------
+    if (opts.selftest) {
+        ttos::proc::boot_selftest();
+    }
+
+    // ---- 13. pid 0 main loop (spec §3.5) ------------------------------------------
     for (;;) {
         Cursor::poll_and_update();
 
@@ -290,6 +363,6 @@ extern "C" void kmain() {
         }
 
         Compositor::tick_and_render();
-        asm volatile("hlt");
+        ttos::proc::idle();
     }
 }

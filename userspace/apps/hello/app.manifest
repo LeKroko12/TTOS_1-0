@@ -1,0 +1,3 @@
+name=hello
+caps=console
+description=Prints greeting, PID and argv

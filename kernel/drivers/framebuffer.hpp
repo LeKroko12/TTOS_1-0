@@ -33,9 +33,11 @@ public:
     static void draw_rounded_rect_outline(int x, int y, int w, int h, int radius, int thickness, uint32_t color);
     static void draw_shadow(int x, int y, int w, int h, int radius, int spread, uint8_t max_alpha);
     static void draw_circle(int cx, int cy, int radius, uint32_t color);
+    static void blit_opaque(int x, int y, const uint32_t* pixels, int w, int h, int stride_px);
 
     static void set_clip_rect(int x, int y, int w, int h);
     static void reset_clip_rect();
+    static void clip_rect(int* x0, int* y0, int* x1, int* y1);
 
     static void present();
     static void present_rect(int x, int y, int w, int h);

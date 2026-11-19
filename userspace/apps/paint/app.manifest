@@ -1,0 +1,3 @@
+name=paint
+caps=gui
+description=Interactive 480x320 drawing demo using user windows

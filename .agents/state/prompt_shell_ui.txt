@@ -1,0 +1,37 @@
+Du bist ein spezialisierter OS-Worker fuer TTOS_1-0.
+Bearbeite AUSSCHLIESSLICH Dateien in deinem zugewiesenen Arbeitsordner und lies Header aus include/. Schreibe produktionsreifen Code ohne Platzhalter.
+
+Dein Zuständigkeitsbereich (NUR HIER SCHREIBEN): userspace (Shell/UI)
+Gemeinsame ABI-Header: kernel/include/ttos/abi/
+Aufgabe: Lies `.agents/state/architecture_spec.md` vollständig, insbesondere §0.4, §12 und §13.0. Setze Paket §13.5 vollständig um. Keine Rückfragen.
+
+Kernpunkte (§13.5):
+1. `kernel/apps/registry.cpp`: Exakt die 7 `AppInfo`-Einträge nach §7.1 in Dock-Reihenfolge (`term` `>_` 720x440 `ttsh`; `code` `{}` 820x540 `txt py js ts c h cpp hpp rs md cfg conf ttsh`; `files` `[]` 760x480; `sec` `#` 780x500; `ai` `AI` 600x460; `monitor` `%` 760x480; `settings` `*` 640x460) sowie `app_count`, `app_at`, `app_find` und `app_for_path` (Endung ohne Groß-/Kleinschreibung, erster Treffer in Registry-Reihenfolge -> `.ttsh` liefert `term`).
+2. `kernel/apps/launcher.cpp`: `launcher_query` und `launcher_activate` (§13.5.2). Rangfolge: Apps (Präfix vor Teilstring), `/bin`-Programme, Dateien unter `/home` (rekursiv, max. 200 Knoten geprüft), `> cmd` als `COMMAND`, am Ende immer ein `ASSISTANT`-Eintrag. `launcher_activate`: `APP` -> `Wm::launch(id)`, `FILE` -> `Wm::open_path`, `PROGRAM` -> `Wm::launch("term", path)`, `COMMAND`/`ASSISTANT` -> interne Warteschlange von `shell_ui` an TT-Term bzw. TT-AI, danach `Wm::launch`.
+3. Die 7 Built-in-Apps nach §7.2 jeweils in einem eigenen Unterordner (`kernel/apps/{term,code,files,sec,ai,monitor,settings}/`), ausschließlich über FROZEN-APIs (`ui.hpp`, `wm.hpp`, `vfs.hpp`, `proc.hpp`, `kernel_rust.h`, `rtc.hpp`, `keyboard.hpp`, `pmm.hpp`, `heap.hpp`, `timer.hpp`), alle angezeigten Texte in reinem ASCII (§0.4.5):
+   - **TT-Term & TT-Shell** (§7.2, §7.3): 500 Zeilen Scrollback, Verlauf (Pfeil hoch/runter), Tab-Vervollständigung, Vordergrundprozess mit Console (`console_write_in`/`console_read_out`, Ctrl+C `proc::kill`, Ctrl+D `console_close_in`, Ctrl+L leeren), `on_open_path` (Dir -> `cd`, `*.elf` -> ausführen, `*.ttsh` -> Skript), alle Built-in-Befehle (`help`, `clear`, `echo` mit `>`/`>>`, `history`, `pwd`, `cd`, `ls [-l]`, `mkdir`, `rm`, `mv`, `cp`, `touch`, `cat`, `stat`, `ps`, `kill`, `run`, `open`, `theme`, `sysinfo`, `date`, `lock`, `sha256`, `caps`, `exit`), implizites Ausführen `/bin/<wort>.elf`, `.ttsh`-Skripte mit `#`-Kommentaren, `cwd` ab `/home`, Prompt `ttos:<cwd>$ `.
+   - **TT-Code**: `TextBuffer`-Editor mit Zeilennummern, Syntax-Hervorhebung (`py`, `js/ts`, `c/h/cpp/hpp`, `rs`, `ttsh`), `Ctrl+S` (`Vfs::write_all`), `Ctrl+N`, Pfad-`LineEdit`, Rückfrage beim Schließen mit ungesicherten Änderungen, `[ > Run ]` (`.ttsh` in TT-Term, `.py/.js/.ts` per `notify(WARN)` `Python/JS-Runtime folgt in M5b`).
+   - **TT-Files**: Seitenleiste (Home, Projects, Documents, Vault, Apps, System, Programme `/bin`, Share, Tmp), Listenansicht (Name, Typ, Größe, `RO`-Badge für Initrd), Doppelklick (Verzeichnis / `*.elf` -> `Wm::launch("term", path)` / sonst `Wm::open_path`), Neuer Ordner/Datei, Umbenennen (Inline-`LineEdit`), Löschen mit Bestätigung, Kopieren/Einfügen, bei gesperrtem TTFS Hinweis mit Button `Entsperren` (`Wm::show_unlock_dialog`).
+   - **TT-Sec**: Tabs Sandbox (deklarierte/erteilte Caps als Keywords, Widerruf per `ttsb_resolve(pid,cap,false)`), Hash (`ttcrypto_sha256` für Text/Datei, Hex), Hex (nur lesend, <=48 KiB, 16 B/Zeile + ASCII, ELF-/TTFS-Magic farbig), Firewall (Platzhalter mit deaktivierten Controls und Text `Netzwerk-Stack folgt in Phase 6`).
+   - **TT-AI**: Chat-Ansicht im Offline-Regelmodus (`oeffne <app>`, `dunkel`/`hell`, `starte <prog>`, `zeige prozesse`, `suche <text>` via `launcher_query`, `hilfe`, freundliche Erklärung bei Unbekanntem), Banner `Offline-Regelmodus - LLM folgt in Phase 6`, verarbeitet `ASSISTANT`-Texte aus Spotlight.
+   - **TT-Monitor**: Prozesstabelle (`proc::list`), CPU-Last-Sparkline (60 Werte à 1 s aus `total_ticks`/`idle_ticks`), RAM (`Pmm`), Heap, Fensterliste (`Wm::list_windows`), Button `Beenden` (`proc::kill`, nicht für pid 0).
+   - **TT-Settings**: Darstellung (`Wm::set_dark`), Tastatur (`Keyboard::set_layout`), TTFS (Status, Sperren, Passwort ändern mit drei Passwort-`LineEdit`s über `Vfs::change_password` und anschließendem Nullen aller Puffer), Ueber (Version, Boot-Modus, RAM, Uptime, Bildschirm).
+4. Die 7 Ring-3-Programme in `userspace/apps/{selftest,hello,sysinfo,spin,crash,writer,paint}/` jeweils mit `main.c` (C11 + `ttos.h`) und `app.manifest` nach §7.4 und §9.2:
+   - `selftest` (Caps `console gui fs_read fs_write proc sysinfo`): alle 15 Prüfungen exakt nach §11.4, Logging per `ttos_log` als `[selftest] <n> <name> ok|skip|FAIL`, Exit-Code 0 oder Nummer der ersten fehlgeschlagenen Prüfung.
+   - `hello` (`console`): `Hallo von Ring 3! pid=N` und alle `argv`, Exit 0.
+   - `sysinfo` (`console sysinfo`): formatierte Ausgabe von `ttos_sysinfo_t` und Prozessliste.
+   - `spin` (`console`): Endlosschleife, gibt ca. alle 500 ms einen Punkt aus.
+   - `crash` (`console`): schreibt nach Adresse 0 (Exit -11).
+   - `writer` (`console fs_write`): hängt eine Zeile an `/home/documents/log.txt` an.
+   - `paint` (`gui`): 480x320-User-Fenster, Klick malt farbige Quadrate, `C` leert, Exit bei `TTOS_EV_CLOSE`.
+5. `userspace/share/README.txt` (Einführung, ASCII) und `userspace/share/examples/hello.ttsh` (Shell-Demo).
+
+Ownership (§12.2 - exklusiv beschreibbar):
+- `kernel/apps/**` (außer FROZEN `registry.hpp`)
+- `userspace/apps/**`, `userspace/share/**`
+Keine FROZEN-Dateien (§12.1) ändern; Änderungsbedarf in `.agents/state/cr_shell_ui.md` notieren. Selbstprüfung nach §2.5 (Kernel-C++ mit `clang++ -fsyntax-only` und Userspace-C11 mit `clang -fsyntax-only`, nichts nach `build/` schreiben).
+
+Symbol-Checkliste:
+- `ttos::apps::{app_count, app_at, app_find, app_for_path, launcher_query, launcher_activate}`
+- 7 `ttos::ui::App`-Unterklassen (`term`, `code`, `files`, `sec`, `ai`, `monitor`, `settings`)
+- `main` in allen 7 Ring-3-Programmen (`selftest`, `hello`, `sysinfo`, `spin`, `crash`, `writer`, `paint`)

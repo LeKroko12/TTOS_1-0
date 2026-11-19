@@ -1,0 +1,574 @@
+#include "proc/internal.hpp"
+#include "arch/x86_64/gdt.hpp"
+#include "drivers/serial.hpp"
+#include "drivers/timer.hpp"
+#include "fs/vfs.hpp"
+#include "gui/wm.hpp"
+#include "mm/address_space.hpp"
+#include "mm/heap.hpp"
+#include "mm/pmm.hpp"
+#include "syscall/syscall.hpp"
+#include "ttos/abi/caps.h"
+#include "ttos/abi/kernel_rust.h"
+
+/*
+ * TTOS 1.0 - Process table, spawn, kill, teardown (E8) and boot selftest.
+ */
+
+namespace ttos::proc {
+
+namespace {
+
+using ttos::drivers::Serial;
+using ttos::drivers::Timer;
+using ttos::fs::Vfs;
+
+constexpr uint64_t AUTO_REAP_MS = 60000ULL;
+constexpr size_t   MAX_MANIFEST = 1024;
+constexpr size_t   MAX_ARGS     = 16;   // argv[0] + up to 15 arguments
+
+detail::Task  g_kernel_task{};
+detail::Task* g_tasks[MAX_PROCS]{};
+detail::Task* g_current = nullptr;
+uint32_t      g_next_pid = 1;
+bool          g_ready = false;
+
+bool ends_with(const char* s, const char* suffix) {
+    const size_t slen = detail::str_len(s, TTOS_PATH_MAX);
+    const size_t suflen = detail::str_len(suffix, 32);
+    if (suflen > slen) {
+        return false;
+    }
+    for (size_t i = 0; i < suflen; ++i) {
+        if (s[slen - suflen + i] != suffix[i]) {
+            return false;
+        }
+    }
+    return true;
+}
+
+void derive_prog_name(const char* norm_path, char out[32]) {
+    const size_t len = detail::str_len(norm_path, TTOS_PATH_MAX);
+    size_t start = 0;
+    for (size_t i = 0; i < len; ++i) {
+        if (norm_path[i] == '/') {
+            start = i + 1;
+        }
+    }
+    size_t end = len;
+    if (end - start > 4 && ends_with(norm_path + start, ".elf")) {
+        end -= 4;
+    }
+    size_t n = end - start;
+    if (n == 0) {
+        detail::str_copy(out, 32, "app");
+        return;
+    }
+    if (n > 31) {
+        n = 31;
+    }
+    for (size_t i = 0; i < n; ++i) {
+        out[i] = norm_path[start + i];
+    }
+    out[n] = '\0';
+}
+
+void reap_stale_kernel_zombies() {
+    if (!g_ready) {
+        return;
+    }
+    const uint64_t now = Timer::uptime_ms();
+    for (size_t i = 1; i < MAX_PROCS; ++i) {
+        detail::Task* t = g_tasks[i];
+        if (!t || t == g_current) {
+            continue;
+        }
+        if (t->state == detail::TaskState::ZOMBIE &&
+            t->parent_pid == KERNEL_PID &&
+            now >= t->exit_ms &&
+            (now - t->exit_ms) >= AUTO_REAP_MS) {
+            detail::reap(t);
+        }
+    }
+}
+
+size_t count_open_windows(const detail::Task* t) {
+    size_t n = 0;
+    for (size_t i = 0; i < detail::MAX_SURFACES; ++i) {
+        if (t->surfaces[i].handle > 0) {
+            ++n;
+        }
+    }
+    return n;
+}
+
+} // namespace
+
+namespace detail {
+
+bool ready() {
+    return g_ready;
+}
+
+Task* current() {
+    return g_current;
+}
+
+void set_current(Task* t) {
+    g_current = t;
+}
+
+Task* kernel_task() {
+    return &g_kernel_task;
+}
+
+Task* task_by_pid(uint32_t pid) {
+    if (!g_ready) {
+        return nullptr;
+    }
+    for (size_t i = 0; i < MAX_PROCS; ++i) {
+        if (g_tasks[i] && g_tasks[i]->pid == pid) {
+            return g_tasks[i];
+        }
+    }
+    return nullptr;
+}
+
+Task* task_at(size_t slot) {
+    if (!g_ready || slot >= MAX_PROCS) {
+        return nullptr;
+    }
+    return g_tasks[slot];
+}
+
+size_t live_count() {
+    if (!g_ready) {
+        return 0;
+    }
+    size_t n = 0;
+    for (size_t i = 0; i < MAX_PROCS; ++i) {
+        if (g_tasks[i] && g_tasks[i]->state != TaskState::ZOMBIE) {
+            ++n;
+        }
+    }
+    return n;
+}
+
+void reap_stale() {
+    reap_stale_kernel_zombies();
+}
+
+void wake_task(Task* t) {
+    if (!t || t->state != TaskState::BLOCKED) {
+        return;
+    }
+    t->retry_at = 0;
+    t->state = TaskState::READY;
+}
+
+void wake_console_waiters(const Console* c) {
+    if (!g_ready || !c) {
+        return;
+    }
+    for (size_t i = 1; i < MAX_PROCS; ++i) {
+        Task* t = g_tasks[i];
+        if (t && t->state == TaskState::BLOCKED && t->console == c) {
+            wake_task(t);
+        }
+    }
+}
+
+// E8 teardown order (spec §4.3).
+void terminate(Task* t, int64_t code, ExitKind kind) {
+    if (!t || t->pid == KERNEL_PID || t->state == TaskState::ZOMBIE) {
+        return;
+    }
+
+    // 1. Mark ZOMBIE and remove from run queue.
+    t->state = TaskState::ZOMBIE;
+    t->exit_code = code;
+    t->exit_ms = Timer::uptime_ms();
+    t->restart.valid = false;
+    t->restart.prompt_id = 0;
+
+    // 2. If active, switch CR3 away from the dying address space.
+    if (t == g_current) {
+        mm::as_activate(nullptr);
+    }
+
+    // 3. Flush serial line & close all FDs (writeback on EXIT only).
+    sys::flush_serial_line(t);
+    sys::close_all_fds(t, kind == ExitKind::EXIT);
+
+    // 4. Drop surface mappings & destroy user address space.
+    sys::drop_surface_slots(t);
+    if (t->as) {
+        mm::as_destroy(t->as);
+        t->as = nullptr;
+    }
+
+    // 5. Release windows, surfaces, and deny pending permission prompts.
+    gui::Wm::proc_exited(t->pid);
+
+    // 6. Unregister from sandbox policy engine.
+    ttsb_proc_unregister(t->pid);
+
+    // 7. Release console reference.
+    if (t->console) {
+        console_detach_proc(t->console);
+        t->console = nullptr;
+    }
+
+    // 8. Reparent children to pid 0.
+    for (size_t i = 1; i < MAX_PROCS; ++i) {
+        Task* child = g_tasks[i];
+        if (child && child->parent_pid == t->pid) {
+            child->parent_pid = KERNEL_PID;
+        }
+    }
+
+    // 9. Log exit marker.
+    Serial::info("TTOS_PROC_EXIT pid=%u code=%ld", t->pid, code);
+
+    if (t->is_selftest) {
+        if (code == 0) {
+            Serial::ok("TTOS_USER_OK");
+        } else {
+            Serial::error("TTOS_USER_FAIL code=%ld", code);
+        }
+    }
+
+    // Wake parent if it is waiting in TTOS_SYS_WAIT.
+    if (t->parent_pid != KERNEL_PID) {
+        Task* parent = task_by_pid(t->parent_pid);
+        if (parent) {
+            wake_task(parent);
+        }
+    }
+}
+
+void reap(Task* t) {
+    if (!t || t->pid == KERNEL_PID || t == g_current) {
+        return;
+    }
+    size_t slot = MAX_PROCS;
+    for (size_t i = 1; i < MAX_PROCS; ++i) {
+        if (g_tasks[i] == t) {
+            slot = i;
+            break;
+        }
+    }
+    if (slot == MAX_PROCS) {
+        return;
+    }
+    g_tasks[slot] = nullptr;
+
+    if (t->kstack_phys != 0) {
+        // Pmm::free_pages zeroes every page before release (spec §9.5).
+        mm::Pmm::free_pages(t->kstack_phys, KSTACK_SIZE / mm::Pmm::PAGE_SIZE);
+        t->kstack_phys = 0;
+        t->kstack_top = 0;
+    }
+    kfree(t);
+}
+
+} // namespace detail
+
+void init() {
+    detail::mem_zero(&g_kernel_task, sizeof(g_kernel_task));
+    for (size_t i = 0; i < MAX_PROCS; ++i) {
+        g_tasks[i] = nullptr;
+    }
+
+    g_kernel_task.pid = KERNEL_PID;
+    g_kernel_task.parent_pid = KERNEL_PID;
+    g_kernel_task.state = detail::TaskState::READY;
+    detail::str_copy(g_kernel_task.name, sizeof(g_kernel_task.name), "kernel");
+
+    g_tasks[0] = &g_kernel_task;
+    g_current = &g_kernel_task;
+    g_next_pid = 1;
+    g_ready = true;
+
+    Serial::ok("TTOS_SCHED_OK");
+}
+
+int64_t spawn(const char* abs_path, const char* args, Console* console, uint32_t parent_pid) {
+    if (!g_ready || !abs_path || abs_path[0] == '\0') {
+        return TTOS_ERR_INVAL;
+    }
+
+    reap_stale_kernel_zombies();
+
+    char norm[TTOS_PATH_MAX];
+    int nrc = Vfs::normalize("/home", abs_path, norm, sizeof(norm));
+    if (nrc != TTOS_OK) {
+        return nrc;
+    }
+
+    size_t free_slot = MAX_PROCS;
+    for (size_t i = 1; i < MAX_PROCS; ++i) {
+        if (!g_tasks[i]) {
+            free_slot = i;
+            break;
+        }
+    }
+    if (free_slot == MAX_PROCS) {
+        return TTOS_ERR_LIMIT;
+    }
+
+    // Load ELF image (zero-copy from initrd, fallback to heap buffer from TTFS).
+    const uint8_t* elf_data = nullptr;
+    uint64_t elf_size = 0;
+    uint8_t* heap_elf = nullptr;
+
+    if (!Vfs::initrd_file(norm, &elf_data, &elf_size)) {
+        fs::VfsStat st{};
+        int src = Vfs::stat(norm, &st);
+        if (src != TTOS_OK) {
+            return src;
+        }
+        if (st.file_type == fs::VFS_TYPE_DIR) {
+            return TTOS_ERR_ISDIR;
+        }
+        if (st.size_bytes == 0 || st.size_bytes > TTOS_FILE_MAX) {
+            return TTOS_ERR_NOEXEC;
+        }
+        heap_elf = static_cast<uint8_t*>(kmalloc(static_cast<size_t>(st.size_bytes)));
+        if (!heap_elf) {
+            return TTOS_ERR_NOMEM;
+        }
+        int64_t rd = Vfs::read_all(norm, reinterpret_cast<char*>(heap_elf), static_cast<size_t>(st.size_bytes));
+        if (rd < 0) {
+            kfree(heap_elf);
+            return rd;
+        }
+        elf_data = heap_elf;
+        elf_size = static_cast<uint64_t>(rd);
+    }
+
+    char prog_name[32];
+    derive_prog_name(norm, prog_name);
+
+    // Split optional space-separated arguments (max 15 extra args, no quotes).
+    char arg_buf[256];
+    const char* argv_ptrs[MAX_ARGS]{};
+    size_t argc = 0;
+    argv_ptrs[argc++] = prog_name;
+
+    if (args && args[0] != '\0') {
+        detail::str_copy(arg_buf, sizeof(arg_buf), args);
+        size_t pos = 0;
+        while (arg_buf[pos] != '\0' && argc < MAX_ARGS) {
+            while (arg_buf[pos] == ' ' || arg_buf[pos] == '\t') {
+                ++pos;
+            }
+            if (arg_buf[pos] == '\0') {
+                break;
+            }
+            argv_ptrs[argc++] = &arg_buf[pos];
+            while (arg_buf[pos] != '\0' && arg_buf[pos] != ' ' && arg_buf[pos] != '\t') {
+                ++pos;
+            }
+            if (arg_buf[pos] != '\0') {
+                arg_buf[pos++] = '\0';
+            }
+        }
+    }
+
+    detail::LoadedImage img{};
+    int64_t lrc = detail::load_elf(elf_data, elf_size, argv_ptrs, argc, &img);
+    if (heap_elf) {
+        kfree(heap_elf);
+        heap_elf = nullptr;
+    }
+    if (lrc != TTOS_OK) {
+        return lrc;
+    }
+
+    // Allocate 16 KiB kernel stack (4 contiguous PMM pages).
+    const size_t kstack_pages = KSTACK_SIZE / mm::Pmm::PAGE_SIZE;
+    const uint64_t kstack_phys = mm::Pmm::alloc_pages(kstack_pages);
+    if (kstack_phys == 0) {
+        mm::as_destroy(img.as);
+        return TTOS_ERR_NOMEM;
+    }
+    const uint64_t kstack_top =
+        reinterpret_cast<uint64_t>(mm::Pmm::phys_to_virt(kstack_phys)) + KSTACK_SIZE;
+
+    auto* task = static_cast<detail::Task*>(kzalloc(sizeof(detail::Task)));
+    if (!task) {
+        mm::Pmm::free_pages(kstack_phys, kstack_pages);
+        mm::as_destroy(img.as);
+        return TTOS_ERR_NOMEM;
+    }
+
+    const uint32_t pid = g_next_pid++;
+    task->pid = pid;
+    task->parent_pid = parent_pid;
+    task->state = detail::TaskState::READY;
+    detail::str_copy(task->name, sizeof(task->name), prog_name);
+    task->as = img.as;
+    task->kstack_phys = kstack_phys;
+    task->kstack_top = kstack_top;
+    task->console = console;
+
+    // Initial iretq frame at top of kernel stack (spec §10.1).
+    auto* frame = reinterpret_cast<arch::InterruptFrame*>(kstack_top - sizeof(arch::InterruptFrame));
+    detail::mem_zero(frame, sizeof(arch::InterruptFrame));
+    frame->rdi = img.argc;
+    frame->rsi = img.argv;
+    frame->rip = img.entry;
+    frame->cs = static_cast<uint64_t>(arch::Gdt::SEL_USER_CODE | 3U);
+    frame->rflags = 0x202ULL; // IF=1, bit 1 reserved=1
+    frame->rsp = img.user_rsp;
+    frame->ss = static_cast<uint64_t>(arch::Gdt::SEL_USER_DATA | 3U);
+    task->frame = frame;
+
+    // Optional manifest: replace ".elf" with ".manifest" (spec §9.2).
+    const uint8_t* man_ptr = nullptr;
+    size_t man_len = 0;
+    char man_buf[MAX_MANIFEST];
+    if (ends_with(norm, ".elf")) {
+        char man_path[TTOS_PATH_MAX];
+        const size_t base_len = detail::str_len(norm, TTOS_PATH_MAX) - 4;
+        if (base_len + 9 < TTOS_PATH_MAX) {
+            detail::mem_copy(man_path, norm, base_len);
+            detail::mem_copy(man_path + base_len, ".manifest", 10);
+            uint64_t msize = 0;
+            if (Vfs::initrd_file(man_path, &man_ptr, &msize)) {
+                man_len = (msize > MAX_MANIFEST) ? MAX_MANIFEST : static_cast<size_t>(msize);
+            } else {
+                int64_t rd = Vfs::read_all(man_path, man_buf, MAX_MANIFEST);
+                if (rd > 0) {
+                    man_ptr = reinterpret_cast<const uint8_t*>(man_buf);
+                    man_len = static_cast<size_t>(rd);
+                }
+            }
+        }
+    }
+
+    (void)ttsb_proc_register(pid,
+                             reinterpret_cast<const uint8_t*>(task->name),
+                             detail::str_len(task->name, sizeof(task->name)),
+                             man_ptr, man_len);
+
+    if (console) {
+        detail::console_attach_proc(console);
+    }
+
+    g_tasks[free_slot] = task;
+    Serial::info("TTOS_PROC_SPAWN pid=%u name=%s", pid, task->name);
+    return static_cast<int64_t>(pid);
+}
+
+int64_t kill(uint32_t pid) {
+    if (!g_ready) {
+        return TTOS_ERR_SRCH;
+    }
+    if (pid == KERNEL_PID) {
+        return TTOS_ERR_PERM;
+    }
+    detail::Task* t = detail::task_by_pid(pid);
+    if (!t || t->state == detail::TaskState::ZOMBIE) {
+        return TTOS_ERR_SRCH;
+    }
+    detail::terminate(t, -9, detail::ExitKind::KILL);
+    return TTOS_OK;
+}
+
+bool poll_exit(uint32_t pid, int64_t* exit_code) {
+    if (!g_ready || pid == KERNEL_PID) {
+        return false;
+    }
+    detail::Task* t = detail::task_by_pid(pid);
+    if (!t || t->parent_pid != KERNEL_PID || t->state != detail::TaskState::ZOMBIE ||
+        t == g_current) {
+        return false;
+    }
+    if (exit_code) {
+        *exit_code = t->exit_code;
+    }
+    detail::reap(t);
+    return true;
+}
+
+bool is_alive(uint32_t pid) {
+    detail::Task* t = detail::task_by_pid(pid);
+    return t && t->state != detail::TaskState::ZOMBIE;
+}
+
+uint32_t current_pid() {
+    return (g_ready && g_current) ? g_current->pid : KERNEL_PID;
+}
+
+size_t list(ttos_proc_info_t* out, size_t max) {
+    if (!g_ready || !out || max == 0) {
+        return 0;
+    }
+    reap_stale_kernel_zombies();
+
+    size_t count = 0;
+    for (size_t i = 0; i < MAX_PROCS && count < max; ++i) {
+        detail::Task* t = g_tasks[i];
+        if (!t) {
+            continue;
+        }
+        ttos_proc_info_t info{};
+        info.pid = t->pid;
+        info.parent_pid = t->parent_pid;
+        if (t->state == detail::TaskState::READY) {
+            info.state = TTOS_PS_RUNNABLE;
+        } else if (t->state == detail::TaskState::BLOCKED) {
+            info.state = TTOS_PS_SLEEPING;
+        } else {
+            info.state = TTOS_PS_ZOMBIE;
+        }
+        info.is_kernel = (t->pid == KERNEL_PID) ? 1 : 0;
+        info.window_count = static_cast<uint32_t>(count_open_windows(t));
+        info.cpu_ticks = t->cpu_ticks;
+        info.mem_bytes = (t->as) ? mm::as_owned_bytes(t->as) : 0;
+        info.caps_granted = (t->pid == KERNEL_PID) ? TTOS_CAP_ALL_DEFINED : ttsb_granted(t->pid);
+        detail::str_copy(info.name, sizeof(info.name), t->name);
+        out[count++] = info;
+    }
+    return count;
+}
+
+bool name_of(uint32_t pid, char* out, size_t cap) {
+    if (!out || cap == 0) {
+        return false;
+    }
+    detail::Task* t = detail::task_by_pid(pid);
+    if (!t) {
+        return false;
+    }
+    detail::str_copy(out, cap, t->name);
+    return true;
+}
+
+void boot_selftest() {
+    if (!g_ready) {
+        return;
+    }
+    int64_t pid = spawn("/bin/selftest.elf", nullptr, nullptr, KERNEL_PID);
+    if (pid < 0) {
+        Serial::error("TTOS_USER_FAIL code=%ld", pid);
+        return;
+    }
+    detail::Task* t = detail::task_by_pid(static_cast<uint32_t>(pid));
+    if (t) {
+        t->is_selftest = true;
+    }
+
+    // Pre-grant declared capabilities (kernel decision, no GUI popup; spec §9.4.4).
+    const uint64_t declared = ttsb_declared(static_cast<uint32_t>(pid));
+    for (uint32_t bit = 0; bit < 64; ++bit) {
+        const uint64_t cap = 1ULL << bit;
+        if ((declared & cap) != 0) {
+            ttsb_resolve(static_cast<uint32_t>(pid), cap, true);
+        }
+    }
+}
+
+} // namespace ttos::proc

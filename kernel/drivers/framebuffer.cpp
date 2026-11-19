@@ -1,3 +1,4 @@
+#include <stddef.h>
 #include "drivers/framebuffer.hpp"
 #include "gui/theme.hpp"
 
@@ -95,6 +96,13 @@ void Framebuffer::reset_clip_rect() {
     clip_y0_ = 0;
     clip_x1_ = width_;
     clip_y1_ = height_;
+}
+
+void Framebuffer::clip_rect(int* x0, int* y0, int* x1, int* y1) {
+    if (x0) *x0 = clip_x0_;
+    if (y0) *y0 = clip_y0_;
+    if (x1) *x1 = clip_x1_;
+    if (y1) *y1 = clip_y1_;
 }
 
 bool Framebuffer::is_ready() { return ready_; }
@@ -268,10 +276,10 @@ void Framebuffer::draw_rounded_rect(int x, int y, int w, int h, int radius, uint
         int cy8 = corners[c].cy * 8;
         for (int dy_px = 0; dy_px < r; ++dy_px) {
             int py = corners[c].by + dy_px;
-            if (py < 0 || py >= height_) continue;
+            if (py < clip_y0_ || py >= clip_y1_) continue;
             for (int dx_px = 0; dx_px < r; ++dx_px) {
                 int px = corners[c].bx + dx_px;
-                if (px < 0 || px >= width_) continue;
+                if (px < clip_x0_ || px >= clip_x1_) continue;
 
                 int inside = 0;
                 for (int sy = 1; sy <= 7; sy += 2) {
@@ -355,10 +363,10 @@ void Framebuffer::draw_rounded_rect_outline(int x, int y, int w, int h, int radi
 
         for (int dy_px = 0; dy_px < cr; ++dy_px) {
             int py = cn.by + dy_px;
-            if (py < 0 || py >= height_) continue;
+            if (py < clip_y0_ || py >= clip_y1_) continue;
             for (int dx_px = 0; dx_px < cr; ++dx_px) {
                 int px = cn.bx + dx_px;
-                if (px < 0 || px >= width_) continue;
+                if (px < clip_x0_ || px >= clip_x1_) continue;
 
                 int inside = 0;
                 for (int sy = 1; sy <= 7; sy += 2) {
@@ -487,10 +495,10 @@ void Framebuffer::draw_circle(int cx, int cy, int radius, uint32_t color) {
         return;
     }
 
-    int x0 = clamp_int(cx - radius - 1, 0, width_);
-    int y0 = clamp_int(cy - radius - 1, 0, height_);
-    int x1 = clamp_int(cx + radius + 2, 0, width_);
-    int y1 = clamp_int(cy + radius + 2, 0, height_);
+    int x0 = clamp_int(cx - radius - 1, clip_x0_, clip_x1_);
+    int y0 = clamp_int(cy - radius - 1, clip_y0_, clip_y1_);
+    int x1 = clamp_int(cx + radius + 2, clip_x0_, clip_x1_);
+    int y1 = clamp_int(cy + radius + 2, clip_y0_, clip_y1_);
 
     int cx8 = cx * 8;
     int cy8 = cy * 8;
@@ -516,8 +524,8 @@ void Framebuffer::draw_circle(int cx, int cy, int radius, uint32_t color) {
     }
 }
 
-void Framebuffer::present_rect(int x, int y, int w, int h) {
-    if (!ready_ || !hw_fb_ || !hw_fb_->address || w <= 0 || h <= 0) {
+void Framebuffer::blit_opaque(int x, int y, const uint32_t* pixels, int w, int h, int stride_px) {
+    if (!pixels || w <= 0 || h <= 0 || stride_px <= 0) {
         return;
     }
 
@@ -525,6 +533,31 @@ void Framebuffer::present_rect(int x, int y, int w, int h) {
     int y0 = clamp_int(y, clip_y0_, clip_y1_);
     int x1 = clamp_int(x + w, clip_x0_, clip_x1_);
     int y1 = clamp_int(y + h, clip_y0_, clip_y1_);
+    if (x0 >= x1 || y0 >= y1) {
+        return;
+    }
+
+    int src_x0 = x0 - x;
+    int src_y0 = y0 - y;
+    int copy_w = x1 - x0;
+    for (int py = y0; py < y1; ++py) {
+        uint32_t* dst_row = &backbuffer_[py * MAX_WIDTH + x0];
+        const uint32_t* src_row = pixels + static_cast<size_t>(src_y0 + (py - y0)) * static_cast<size_t>(stride_px) + src_x0;
+        for (int i = 0; i < copy_w; ++i) {
+            dst_row[i] = src_row[i] | 0xFF000000U;
+        }
+    }
+}
+
+void Framebuffer::present_rect(int x, int y, int w, int h) {
+    if (!ready_ || !hw_fb_ || !hw_fb_->address || w <= 0 || h <= 0) {
+        return;
+    }
+
+    int x0 = clamp_int(x, 0, width_);
+    int y0 = clamp_int(y, 0, height_);
+    int x1 = clamp_int(x + w, 0, width_);
+    int y1 = clamp_int(y + h, 0, height_);
     if (x0 >= x1 || y0 >= y1) {
         return;
     }

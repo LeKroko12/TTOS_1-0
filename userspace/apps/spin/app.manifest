@@ -1,0 +1,3 @@
+name=spin
+caps=console
+description=Preemption test busy loop emitting a dot every 500 ms
