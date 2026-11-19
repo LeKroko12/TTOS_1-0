@@ -42,8 +42,28 @@ struct VfsDirEntry {
     char     name[64];
 };
 
+// Path-API metadata (architecture spec §5.4). FROZEN.
+struct VfsStat {
+    uint64_t inode_id;     // TTFS inode, 0 for initrd entries
+    uint64_t size_bytes;
+    uint32_t permissions;  // VFS_PERM_*
+    uint8_t  file_type;    // VFS_TYPE_*
+    bool     read_only;    // initrd entry or protected node
+    bool     in_initrd;
+    uint8_t  _pad;
+};
+
 /**
  * @brief Virtual File System (VFS) bridge over the Rust no_std TTFS engine.
+ *
+ * Owner of the implementation: rust_drivers (kernel/fs/vfs.cpp).
+ * The inode-based legacy API below stays unchanged. The path API (FROZEN,
+ * spec §5.4) is what apps and syscalls use:
+ *   - all `path` arguments are absolute ("/home/x.txt"); use normalize() first
+ *   - "/bin/..." and "/share/..." (top-level initrd dirs) are served read-only
+ *     from the initrd, everything else from TTFS
+ *   - int results are TTOS_OK or TTOS_ERR_* (ttos/abi/types.h)
+ *   - TTFS access while locked -> TTOS_ERR_LOCKED (initrd stays readable)
  */
 class Vfs {
 public:
@@ -58,6 +78,42 @@ public:
     static int64_t read_file(uint64_t inode_id, char* out_buf, size_t max_len);
     static uint64_t write_file(uint64_t dir_inode, const char* name, uint8_t file_type,
                                uint32_t perms, const char* data, size_t data_len);
+
+    // ---- Path API (spec §5.4) -------------------------------------------
+    static constexpr size_t PATH_MAX = 256;          // == TTOS_PATH_MAX
+    static constexpr size_t NAME_MAX = 63;           // == TTOS_NAME_MAX
+    static constexpr size_t FILE_MAX = 48 * 1024;    // == TTOS_FILE_MAX
+
+    // Joins `path` onto `cwd` (if relative), resolves ".", ".." and "//".
+    // Result is absolute without trailing '/' (except "/").
+    static int normalize(const char* cwd, const char* path, char* out, size_t out_cap);
+
+    static int stat(const char* path, VfsStat* out);
+
+    // Directories first, then case-insensitive by name. "/" additionally lists
+    // the top-level initrd directories (bin, share).
+    static int list(const char* path, VfsDirEntry* out, size_t max, size_t* out_count);
+
+    // Returns bytes read or TTOS_ERR_*. NUL-terminates if cap > length.
+    static int64_t read_all(const char* path, char* buf, size_t cap);
+
+    // Creates the file (parent must exist) or replaces its whole content.
+    static int write_all(const char* path, const char* data, size_t len);
+    static int append(const char* path, const char* data, size_t len);
+    static int mkdir(const char* path);
+    // File or empty directory. "/" and the top-level dirs (/system /apps /home
+    // /models /tmp) are protected -> TTOS_ERR_PERM.
+    static int remove(const char* path);
+    static int rename(const char* from, const char* to);
+    static int copy(const char* from, const char* to);   // files only
+
+    // Zero-copy access to an initrd file (ELF loader). false if not in initrd.
+    static bool initrd_file(const char* path, const uint8_t** data, uint64_t* size);
+
+    static int change_password(const char* old_pw, const char* new_pw);
+
+    // German message for a TTOS_ERR_* code, never nullptr.
+    static const char* strerror(int err);
 };
 
 } // namespace ttos::fs

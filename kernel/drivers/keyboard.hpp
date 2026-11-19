@@ -11,16 +11,42 @@ enum class KeyLayout : uint8_t {
     US_QWERTY = 1,
 };
 
+// FROZEN VALUES (architecture spec §5.6): numerically identical to TTOS_KEY_*
+// in kernel/include/ttos/abi/win.h. Existing values 0..6 are unchanged; the
+// driver (owner kernel_core) must emit 7..26 from E0-extended and F-key scancodes.
 enum class KeySpecial : uint8_t {
-    NONE = 0,
-    BACKSPACE,
-    ENTER,
-    TAB,
-    ESCAPE,
-    F1,
-    F2,
+    NONE      = 0,
+    BACKSPACE = 1,
+    ENTER     = 2,
+    TAB       = 3,
+    ESCAPE    = 4,
+    F1        = 5,
+    F2        = 6,
+    UP        = 7,
+    DOWN      = 8,
+    LEFT      = 9,
+    RIGHT     = 10,
+    HOME      = 11,
+    END       = 12,
+    PAGE_UP   = 13,
+    PAGE_DOWN = 14,
+    DELETE    = 15,
+    INSERT    = 16,
+    F3        = 17,
+    F4        = 18,
+    F5        = 19,
+    F6        = 20,
+    F7        = 21,
+    F8        = 22,
+    F9        = 23,
+    F10       = 24,
+    F11       = 25,
+    F12       = 26,
 };
 
+// Semantics (spec §5.6): `pressed` events repeat with typematic auto-repeat.
+// For special keys `ch == 0`. While Ctrl is held `ch` is the unshifted
+// lowercase character of the key (e.g. Ctrl+S -> ch='s', ctrl=true).
 struct KeyEvent {
     char       ch;
     uint8_t    scancode;
