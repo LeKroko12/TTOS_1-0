@@ -10,81 +10,95 @@ Gib AUSSCHLIESSLICH ein valides JSON-Objekt mit konkreten Programmier-Aufgaben f
 }
 
 
-Ziel: Mache das OS weiter. Sehe PLAN.md.
+Ziel: mache den nächsten schritt
 
 Architektur-Spezifikation:
 # TTOS 1.0 – Architektur-Spezifikation (Interface-Vertrag)
 
-**Revision 3 · Stand 2026-11-19 · Owner: System-Architekt · Gültig für Meilenstein M5a (Roadmap Phase 5, Kern)**
+**Revision 4 · Stand 2026-11-20 · Owner: System-Architekt · Gültig für Meilenstein M5b (Roadmap Phase 5, Runtimes & TT-UI)**
 
 > Verbindlich für Orchestrator und alle Worker. Rangfolge bei Widersprüchen:
 > (1) diese Spec → (2) FROZEN-Header (§12.1) → (3) `docs/*.md` → (4) `PLAN.md`.
-> Die `tasks.json` vom 18.11.2026 ist **ungültig** (SYSCALL/SYSRET, falsche Struct-Größen, `ttnet_*`). Sie widerspricht §4.4, §5.4 und §8.
-> Die Abschnittsnummern §4.3, §5.4, §5.6, §6, §6.4 und §7 werden von den FROZEN-Headern zitiert und bleiben stabil.
+> Rev 4 ersetzt Rev 3. Alle Verträge aus Rev 3 (M5a) gelten weiter, soweit Rev 4 sie nicht ausdrücklich ändert. Der M5a-Code ist der Ist-Stand und darf nicht regressieren.
+> Die Abschnittsnummern §4.3, §4.4, §5.4, §5.6, §6, §6.4, §7, §7.6 und §10 werden von den FROZEN-Headern zitiert und bleiben stabil.
+> Die `tasks.json` aus der M5a-Welle ist **veraltet**. Der Orchestrator ersetzt sie nach §0.3.
 
 ---
 
 ## 0. Lagebild & Auftrag
 
-### 0.1 Ist-Stand (am 19.11.2026 im Repository geprüft)
+### 0.1 Ist-Stand (am 20.11.2026 im Repository geprüft)
 
 | Bereich | Stand |
 |---|---|
-| Limine v8 (base revision 2), GDT+TSS (IST1), IDT (48 Gates), 8259-PIC, PIT 1 kHz, COM1-Serial | implementiert |
-| PMM (Bitmap, Secure Zeroing), VMM (4-Level, NX), Kernel-Heap (wächst über PMM, `new`/`delete`) | implementiert |
-| Framebuffer (Double Buffer), 8×16-Font (nur ASCII 0x20–0x7E), PS/2-Tastatur (DE/US), PS/2-Maus + Cursor | implementiert |
-| Compositor: Top-Bar, Dock, 7 **hart kodierte** App-Fenster, Spotlight-Attrappe, Unlock-Dialog | implementiert, monolithisch in `compositor.cpp` (1 544 Zeilen) |
-| ATA-PIO (Primary Master) + PMM-RAM-Disk, Stealth-Write-Block | implementiert |
-| Rust-TTFS (ChaCha20-Poly1305, 256 Blöcke à 4 KiB, 64 Inodes) | implementiert, **formatiert bei jedem Boot neu**. Die Nonce hängt nur von der Blocknummer ab: Bei persistentem Volume kommt es zu Nonce-Reuse (siehe §5.5). Die KDF ist selbstgebaut. |
-| Phase-5-Schnittstellen: `abi/*.h`, `proc.hpp`, `address_space.hpp`, `initrd.hpp`, `vfs.hpp` (Pfad-API), `wm.hpp`, `ui.hpp`, `registry.hpp`, `rtc.hpp`, `keyboard.hpp`, `libttos/include/ttos.h` | **nur FROZEN-Header, keine Implementierung** |
-| Ring 3, Scheduler, Syscalls, Sandbox, Initrd, Userspace-Programme | fehlen |
-| C++-Syntaxprüfung aller `kernel/**/*.cpp` und aller FROZEN-Header (als C++20 und als C11), dazu `rustc` auf das Crate | grün |
-| Build-Umgebung | Windows nativ: `python scripts/build_iso.py`. Vorhanden: `clang++`/`ld.lld` (C:\Program Files\LLVM\bin), `rustc` nightly mit Target `x86_64-unknown-none`, QEMU (C:\Program Files\qemu). **Es fehlen** `nasm` (der eingebaute NASM→GAS-Konverter springt ein, siehe §2.3), `xorriso` (der Python-ISO-Writer springt ein) und `make`. |
+| M5a komplett: Limine v8 + Initrd-Modul, GDT/TSS, IDT inklusive Gate 0x80, Frame-Swap, präemptiver Scheduler (E1–E11), Ring 3 mit getrennten Adressräumen, 27 Syscalls, ELF-Loader, Consoles, Rust-Sandbox mit Popups, TTFS v2 (persistent, PBKDF2, Nonce mit Generation), VFS-Pfad-API, Window-Server mit `ui::App`, 7 modulare Dock-Apps, TT-Shell, libttos, 7 Ring-3-Programme | implementiert |
+| `python scripts/build_iso.py --test` (normal) | **bestanden**: alle Marker, Selftest 1–15 ok, 10 = skip (TTFS gesperrt) |
+| `python scripts/build_iso.py --test --stealth` | **bestanden**: alle Marker, Selftest 1–15 ok |
+| CR-1 (`cr_rust_drivers.md`: ATA liest beim Boot nicht von der Disk) | **erledigt**: `Ata::ata_read_sectors` existiert, `Ata::init(false)` lädt alle 256 Blöcke vor |
+| Manuelle Checkliste M5a (Rev 3 §11.5, jetzt §11.6) | vom Nutzer **noch nicht bestätigt** |
+| Kernel-FPU | `arch_enable_sse` existiert in `boot.asm`, wird aber nicht aufgerufen. Ring 3 wird mit `-mno-sse` gebaut. Kein FPU-Kontext pro Task. |
+| `userspace/runtimes`, `userspace/tt_ui`, `userspace/tt_ai` | leer (nur `.gitkeep`) |
+| TT-Code `[ > Run ]` | `.ttsh` → TT-Term, `.py/.js/.ts` → Hinweis „folgt in M5b“ |
+| Toolchain | wie Rev 3: `clang`/`clang++`/`ld.lld`/`llvm-ar`/`llvm-objcopy` (C:\Program Files\LLVM\bin), `rustc` nightly, QEMU, Python 3. Es fehlen `nasm`, `xorriso` und `make` (Ersatz: eingebauter Konverter, Python-ISO-Writer, direkter Aufruf). |
 
-### 0.2 Ziel von M5a
+### 0.2 Ziel von M5b
 
-Nach M5a bootet TTOS in den Desktop. Dort laufen echte Ring-3-Programme aus `/bin`, präemptiv und mit getrennten Adressräumen. Jeder privilegierte Zugriff läuft über den Rust-Sandbox-Guard, und bei Bedarf erscheint ein Berechtigungs-Popup, das der Kernel selbst zeichnet. Die 7 Dock-Apps sind modulare `ttos::ui::App`-Klassen. TT-Term startet Programme mit Konsole. TTFS ist persistent und kryptografisch korrekt. Die Abnahme regelt §11.
+Nach M5b sind Python-Skripte unter TTOS echte Ring-3-Programme:
 
-**Nicht Teil von M5a** (siehe §13.7): FPU/SSE in Ring 3, MicroPython/QuickJS, Userspace-TT-UI-Bibliothek, Netzwerk und Firewall, LLM, ACPI-Shutdown, SMP/APIC, persistente Berechtigungen.
+- Ein Skript in TT-Code schreiben, **Run** drücken: Es läuft in TT-Term über `/bin/python.elf` (MicroPython).
+- Mit dem Modul `tt_ui` kann ein Skript eigene Desktop-Fenster mit Buttons, Eingabefeldern, Text und Canvas öffnen (Beispiel aus `docs/GUI_AND_APPS.md` §2).
+- Möglich wird das durch Gleitkomma in Ring 3 (FXSAVE-Kontext pro Task), eine erweiterte libc mit libm und die C-Bibliothek TT-UI, die auch C-Programme nutzen können.
+
+Abnahme: §11.
+
+**Nicht Teil von M5b** (siehe §13.7):
+- QuickJS, JavaScript/TypeScript-Run, Python-Module `re`/`json`/`socket`
+- Netzwerk, LLM, persistente Berechtigungen
+- AVX/XSAVE, SMP, Threads in Ring 3
 
 ### 0.3 Regeln für den Orchestrator
 
 1. Gib genau die 5 Schlüssel `kernel_core`, `sched_abi`, `rust_drivers`, `wm`, `shell_ui` aus. Jeder Schlüssel bekommt genau das Paket §13.1 bis §13.5.
-2. Jeder Aufgabentext beginnt mit: *„Lies `.agents/state/architecture_spec.md` vollständig, insbesondere §0.4, §12 und §13.0. Setze Paket §13.n vollständig um. Keine Rückfragen.“* Danach folgen die Kernpunkte des Pakets, die Ownership-Liste aus §12.2 und die Symbol-Checkliste.
+2. Jeder Aufgabentext beginnt mit: *„Lies `.agents/state/architecture_spec.md` (Revision 4) vollständig, insbesondere §0.4, §12 und §13.0. Setze Paket §13.n vollständig um. Keine Rückfragen.“* Danach folgen die Kernpunkte des Pakets, die Ownership-Liste aus §12.2 und die Symbol-Checkliste.
 3. Erfinde keine neuen Schnittstellen und verschiebe keine Dateien zwischen Workern.
 
 ### 0.4 Regeln für alle Worker (verbindlich)
 
 1. Schreibe nur Dateien aus deiner eigenen Ownership (§12.2). FROZEN-Dateien (§12.1) bleiben unverändert. Brauchst du dort eine Änderung, notiere sie in `.agents/state/cr_<worker>.md` (eine Datei pro Worker).
-2. Implementiere **jedes** Symbol, das deine FROZEN-Header deklarieren (Checkliste in §13.n). Verboten sind `__attribute__((weak))`, Stubs für Symbole anderer Worker, leere Funktionsrümpfe und „TODO“-Platzhalter.
-3. Keine vollständigen Builds während der Welle: Alle Worker teilen sich `build/`. Prüfe deinen Code nur mit der Selbstprüfung aus §2.5, Ausgaben gehen ins Temp-Verzeichnis. Link-Test und QEMU-Test laufen erst nach der Welle (§11).
-4. C++ im Kernel: keine globalen Objekte mit Konstruktor, keine funktionslokalen `static` mit nichttrivialem Konstruktor, kein FPU/SSE, keine Exceptions, kein RTTI. Speicher kommt aus `new`, `kmalloc` oder dem PMM.
-5. Texte, die der Kernel rendert, sind reines **ASCII**. Umlaute werden umschrieben (ae/oe/ue/ss), weil der Font nur 0x20–0x7E kann. Code-Kommentare schreibst du auf Englisch.
+2. Implementiere **jedes** Symbol, das dein Paket nennt (Checkliste in §13.n). Verboten sind `__attribute__((weak))`, Stubs für Symbole anderer Worker, leere Funktionsrümpfe und „TODO“-Platzhalter.
+3. Keine vollständigen Builds nach `build/` während der Welle: Alle Worker teilen sich `build/`. Prüfe deinen Code mit der Selbstprüfung aus §2.5, Ausgaben gehen ins Temp-Verzeichnis. Link-Test und QEMU-Test laufen nach der Welle (§11).
+4. C++ im Kernel: keine globalen Objekte mit Konstruktor, keine funktionslokalen `static` mit nichttrivialem Konstruktor, **kein x87/MMX/SSE** (E12), keine Exceptions, kein RTTI. Speicher kommt aus `new`, `kmalloc` oder dem PMM.
+5. Texte, die der Kernel oder TT-UI rendert, sind reines **ASCII**. Umlaute werden umschrieben (ae/oe/ue/ss), weil der Font nur 0x20–0x7E kann. Code-Kommentare schreibst du auf Englisch.
 6. Rückfragen gibt es nicht. Bei Unklarheit wählst du die konservativste Lösung, die zur Spec passt, und notierst sie in `cr_<worker>.md`.
 7. Am Ende berichtest du: die geänderten Dateien, die Ausgabe der Selbstprüfung und deine offenen CRs.
+8. **Kein Regress:** Bestehende M5a-Funktionen, -Marker und Selftest-Prüfungen 1–15 müssen unverändert funktionieren.
 
 ### 0.5 Hinweise zur Pipeline (für den Nutzer, nicht für Worker)
 
 | ID | Befund | Empfehlung |
 |---|---|---|
-| P1 | `agent_pipeline.py` überschreibt diese Datei mit der End-Ausgabe des Architekten. Diese Datei **ist** diese End-Ausgabe. Der alte Fehler, bei dem eine Chat-Antwort in der Spec landete, ist damit behoben. | – |
-| P2 | Die `WORKERS[...]["dir"]`-Angaben sind grob und überschneiden sich (z. B. `kernel` bei zwei Workern). | Maßgeblich ist §12.2. |
-| P3 | `worker_template.md` verweist auf „Header aus `include/`“. Dieser Ordner ist leer. | Richtig ist `kernel/include/ttos/abi/` plus die Header aus §12.1. |
-| P4 | Die veraltete `tasks.json` wird nur ersetzt, wenn der Orchestrator durchläuft. | Bricht der Orchestrator ab, die Datei vor `--resume` löschen. |
+| P1 | `agent_pipeline.py` überschreibt diese Datei mit der End-Ausgabe des Architekten. Diese Datei **ist** diese End-Ausgabe. | – |
+| P2 | Die `WORKERS[...]["dir"]`-Angaben sind grob und überschneiden sich. | Maßgeblich ist §12.2. |
+| P3 | `worker_template.md` verweist auf „Header aus `include/`“. | Richtig sind `kernel/include/ttos/abi/`, `userspace/libttos/include/` und `userspace/tt_ui/include/`. |
+| P4 | Die veraltete `tasks.json` wird nur ersetzt, wenn der Orchestrator durchläuft. | Bricht er ab, die Datei vor `--resume` löschen. |
 | P5 | Die Pipeline baut und testet nichts. | Nach der Welle `python scripts/build_iso.py --test` und `--test --stealth` ausführen (§11). |
-| P6 | `build/*.o`, `build/ttos.elf` und `ttos-1.0.iso` sind in Git eingecheckt. | `build/` und `*.iso` in `.gitignore` aufnehmen (Entscheidung des Nutzers). |
+| P6 | `build/` und `*.iso` sind in Git eingecheckt. | In `.gitignore` aufnehmen (Entscheidung des Nutzers). |
+| P7 | sched_abi braucht für `scripts/fetch_runtimes.py` **einmalig Internetzugang** (§2.6). Danach liegt der MicroPython-Quellcode im Repo. | Den Worker mit Netzwerk laufen lassen oder das Archiv vorher selbst nach `build/downloads/` legen. |
 
 ---
 
 ## 1. Systemüberblick & Schnittstellen-Matrix
 
 ```text
-Ring 3   /bin/<prog>.elf  (C11 + libttos, statisch, 0x400000)
+Ring 3   /bin/python.elf (MicroPython + Module ttos, time, tt_ui)    /bin/<prog>.elf (C11)
+            │ C-Aufrufe                                                │
+         userspace/tt_ui  (TT-UI, §7.6)   ───────────────────────────┤
+         userspace/libttos (libc, libm, Syscall-Stubs, §10)  ─────────┘
             │  int 0x80  (§4.4, abi/syscall.h)                       Userspace-ABI (§10)
 ════════════╪══════════════════════════════════════════════════════════════════════════
 Ring 0      ▼
          kernel/syscall   Dispatcher, User-Copy, FD-Tabelle, Prompt-Fluss    (sched_abi)
-         kernel/proc      Scheduler, Prozesse, ELF-Loader, Consoles          (sched_abi)
+         kernel/proc      Scheduler, FPU-Kontext, Prozesse, ELF, Consoles    (sched_abi)
          kernel/gui       Window-Server, Canvas, Widgets, Popups             (wm)
          kernel/apps      7 Dock-Apps als ui::App, Spotlight-Launcher       (shell_ui)
          kernel/fs        Vfs-Pfad-API (vfs.cpp) · Initrd (initrd.cpp)     (rust_drivers · sched_abi)
@@ -92,7 +106,7 @@ Ring 0      ▼
          rust_modules     TTFS v2 · Sandbox-Guard · Crypto                  (rust_drivers)
             │  extern "C"  (Section B)
          kernel/mm, drivers   PMM/VMM/AddressSpace, Heap, ATA, PIT, KBD, RTC  (kernel_core)
-         kernel/arch/x86_64   GDT/TSS (kernel_core) · IDT, ISR-Stubs, Frame-Swap (sched_abi)
+         kernel/arch/x86_64   GDT/TSS, boot.asm (kernel_core) · IDT, ISR-Stubs (sched_abi)
 ════════════════════════════════════════════════════════════════════════════════════════
 Boot     Limine v8 → kmain (§3)                                              (kernel_core)
 ```
@@ -101,16 +115,20 @@ Boot     Limine v8 → kmain (§3)                                              
 |---|---|---|---|
 | Limine → Kernel | Limine-Requests, `limine.conf` | §3 | `main.cpp`, `kernel/include/limine.h`, `boot/limine.conf` |
 | ASM ↔ C++ | `extern "C"`, `InterruptFrame` | §4.1, §4.2 | `interrupts.asm`, `boot.asm`, `idt.*`, `gdt.*` |
-| Kernel ↔ Ring 3 | `int 0x80`, C11-ABI-Header | §4.4, §4.5, §10 | `abi/{types,syscall,fs,proc,win,caps}.h`, `ttos.h` |
+| Kernel ↔ Ring 3 | `int 0x80`, C11-ABI-Header, FPU-Startzustand | §4.4, §4.5, §10 | `abi/{types,syscall,fs,proc,win,caps}.h`, `ttos.h` |
 | C++ ↔ Rust | `extern "C"`, Daten als (ptr, len), Fehlercodes `TTOS_ERR_*` | §8 | `abi/kernel_rust.h`, `rust_modules/abi.rs` |
 | C++ ↔ C++ (zwischen Workern) | FROZEN-C++-Header | §4.3, §5–§7 | `proc.hpp`, `address_space.hpp`, `initrd.hpp`, `vfs.hpp`, `wm.hpp`, `ui.hpp`, `registry.hpp`, `rtc.hpp`, `keyboard.hpp` |
-| Build ↔ Userspace | Verzeichnis-Konvention, Initrd | §2.4 | `scripts/build_iso.py` |
+| Ring-3-Programm ↔ TT-UI | C11-API | §7.6 | `userspace/tt_ui/include/tt_ui.h` |
+| Ring-3-Programm ↔ libc/libm | Standard-C-Header | §10.5, §10.6 | `userspace/libttos/include/*.h` |
+| Python-Skript ↔ System | MicroPython-Module `ttos`, `time`, `tt_ui`, `open()` | §7.7 | `userspace/runtimes/micropython/port/` |
+| Build ↔ Userspace/Runtime | Verzeichnis-Konvention, Python-Funktion `build_objects` | §2.4, §2.6 | `scripts/build_iso.py`, `scripts/build_micropython.py` |
 
 **Welche Sprache wofür:**
-- Assembly nur für Einsprungpunkte und Register-/Stack-Tausch.
-- C++ für Kernel-Kern, Treiber, GUI und Apps.
-- **Rust für alles, was nicht vertrauenswürdige Bytes parst oder verschlüsselt**: TTFS-Strukturen, Manifeste, Krypto, ab M6 auch Netzwerkpakete.
-- C11 für Ring-3-Programme.
+- Assembly nur für Einsprungpunkte, Register-/Stack-Tausch und `setjmp`/`longjmp`.
+- C++ für Kernel-Kern, Treiber, GUI und Built-in-Apps.
+- **Rust für alles im Kernel, was nicht vertrauenswürdige Bytes parst oder verschlüsselt.**
+- C11 für Ring-3-Programme, libttos, libm und TT-UI.
+- Python für Nutzer-Skripte und -Apps.
 
 ---
 
@@ -118,76 +136,128 @@ Boot     Limine v8 → kmain (§3)                                              
 
 ### 2.1 Kanonischer Build
 
-`python scripts/build_iso.py` ist der **einzige** kanonische Build, unter Windows wie unter Linux. Das `Makefile` ruft nur noch `python3 scripts/build_iso.py` auf, mit denselben Optionen.
+`python scripts/build_iso.py` ist der **einzige** kanonische Build, unter Windows wie unter Linux. Das `Makefile` delegiert nur.
 
 | Aufruf | Wirkung |
 |---|---|
-| `python scripts/build_iso.py` | baut Kernel, Rust, libttos, alle Programme, `initrd.tar` und `ttos-1.0.iso` |
+| `python scripts/build_iso.py` | baut Kernel, Rust, libttos (mit libm), TT-UI, alle Programme, `python.elf`, `initrd.tar` und `ttos-1.0.iso` |
 | `… --run [--stealth]` | Build, dann QEMU interaktiv (§11.2) |
 | `… --test [--stealth]` | Build, dann `build/ttos-test.iso`, dann QEMU headless, dann Marker-Prüfung (§11.3). Exit-Code 0 = bestanden. |
 | `… --build-dir <pfad>` | alle Zwischen- und Ausgabedateien landen in `<pfad>` statt in `build/` |
 
-Ausgaben: `build/ttos.elf`, `build/libttos_rust.a`, `build/user/<prog>.elf`, `build/initrd.tar`, `build/ttfs.img` (1 MiB, wird nur angelegt, wenn es fehlt, und **nie** überschrieben), `ttos-1.0.iso`. Mit `--test` zusätzlich `build/ttos-test.iso`, `build/ttfs-test.img` (bei jedem Lauf frisch genullt) und `build/serial-test.log`.
+Ausgaben wie in Rev 3: `build/ttos.elf`, `build/libttos_rust.a`, `build/user/<prog>.elf` (neu: `python.elf`), `build/initrd.tar`, `build/ttfs.img` (wird nie überschrieben) und `ttos-1.0.iso`. Mit `--test` zusätzlich `build/ttos-test.iso`, `build/ttfs-test.img` (frisch genullt) und `build/serial-test.log`.
 
 ### 2.2 Flags
 
-- **Kernel C++:** die bisherigen Flags aus `build_iso.py`, **zusätzlich** `-fno-threadsafe-statics -fcheck-new`. Include-Pfade: `-Ikernel/include -Ikernel`.
-- **Rust:** die bisherigen `rustc`-Flags (ein Crate `rust_modules/lib.rs`, `staticlib`, `panic=abort`, `code-model=kernel`, `-sse,-sse2`). Kein Cargo, keine externen Crates in M5a.
-- **Kernel-Link:** wie bisher. `kernel/linker.ld` bricht per `ASSERT` ab, wenn `.init_array`, `.ctors` oder `.fini_array` nicht leer sind.
-- **Userspace C (C11):**
-  - Compiler: `--target=x86_64-unknown-none-elf -std=c11 -O2 -g -Wall -Wextra -ffreestanding -fno-stack-protector -fno-pic -fno-pie -mcmodel=small -mno-80387 -mno-mmx -mno-sse -mno-sse2 -ffunction-sections -fdata-sections -Ikernel/include -Iuserspace/libttos/include`
-  - `.S`-Dateien übersetzt `clang` mit dem integrierten Assembler (Userspace braucht kein NASM).
-- **Userspace-Link:** `ld.lld -m elf_x86_64 -nostdlib -static -z max-page-size=0x1000 --gc-sections -T userspace/libttos/user.ld -e _start <libttos-Objekte> <Programm-Objekte> -o build/user/<name>.elf`
+- **Kernel C++:** unverändert, inklusive `-mno-80387 -mno-mmx -mno-sse -mno-sse2 -mno-red-zone -mcmodel=kernel -fno-threadsafe-statics -fcheck-new`.
+- **Rust:** unverändert (ein Crate `rust_modules/lib.rs`, `staticlib`, `panic=abort`, `code-model=kernel`, `-sse,-sse2`, kein Cargo, keine externen Crates).
+- **Userspace C (C11), geändert in M5b:**
+  - Compiler: `--target=x86_64-unknown-none-elf -std=c11 -O2 -g -Wall -Wextra -ffreestanding -fno-stack-protector -fno-pic -fno-pie -mcmodel=small -ffunction-sections -fdata-sections -Ikernel/include -Iuserspace/libttos/include -Iuserspace/tt_ui/include`
+  - Die Flags `-mno-80387 -mno-mmx -mno-sse -mno-sse2` **entfallen**. Ziel ist die x86-64-Baseline (SSE2, kein AVX). `-mavx*` und `-march=` sind verboten.
+  - `.S`-Dateien übersetzt `clang` mit dem integrierten Assembler.
+- **MicroPython (nur für Upstream- und Port-Quellen):** die Userspace-Flags mit diesen Abweichungen:
+  - `-std=gnu11` statt `-std=c11`
+  - zusätzlich `-Iuserspace/runtimes/micropython/port -Iuserspace/runtimes/micropython/upstream -I<build>/user_obj/micropython`
+  - Für Upstream-Dateien dürfen Warnungen per `-Wno-…` abgeschaltet werden, für Port-Dateien nicht.
+- **Userspace-Link (geändert):**
+  ```text
+  ld.lld -m elf_x86_64 -nostdlib -static -z max-page-size=0x1000 --gc-sections -T userspace/libttos/user.ld -e _start \
+         <Programm-Objekte> <TT-UI-Objekte> <libm-Objekte> <libttos-Objekte> -o build/user/<name>.elf
+  ```
+  Alle Bibliotheken werden als Objektliste gelinkt (kein Archiv). Unbenutzte Sektionen entfernt `--gc-sections`.
+  - TT-UI-Objekte: `userspace/tt_ui/src/*.c`
+  - libm-Objekte: `userspace/libttos/src/math/*.c`
+  - libttos-Objekte: `userspace/libttos/src/*.c` und `*.S`
 
-### 2.3 NASM-Subset für `kernel/**/*.asm` (Pflicht)
+### 2.3 NASM-Subset für `kernel/**/*.asm` (Pflicht, unverändert)
 
 Ohne NASM wandelt `build_iso.py:nasm_to_gas()` die Dateien zeilenweise in GAS (`.intel_syntax noprefix`) um. Jede `.asm` muss deshalb **gleichzeitig gültiges NASM und nach der Umwandlung gültiges GAS** sein.
 
 - **Erlaubt:**
   - Direktiven: `section .text|.rodata|.data|.bss`, `global sym`, `extern sym`, `align N`, `dq ausdruck`
   - globale Labels `name:` und lokale Labels `.name:`
-  - Intel-Befehle mit Register- oder Speicheroperanden, deren Größe aus einem Register folgt, z. B. `mov rax, [rdi+8]`
+  - Intel-Befehle mit Register- oder Speicheroperanden, deren Größe aus einem Register folgt
   - `[rel sym]` (wird zu `[rip + sym]`) und Hex-Zahlen `0x..`
 - **Verboten:**
   - Makros (`%macro`, `%define`, `%rep`), `equ`, `times`, `struc`
   - `db`, `dw`, `dd`, `resb` (nur `dq` ist erlaubt)
-  - Größenangaben wie `byte`, `word`, `dword`, `qword` (stattdessen Register verwenden)
+  - Größenangaben wie `byte`, `word`, `dword`, `qword`
   - `$`, numerische lokale Labels, `;` innerhalb von Strings
+
+Userspace-Assembly (`*.S`, AT&T oder `.intel_syntax`) ist davon nicht betroffen.
 
 ### 2.4 Userspace-Konvention
 
 | Quelle | Ziel in `initrd.tar` |
 |---|---|
-| `userspace/libttos/src/*.c, *.S` | wird in jedes Programm gelinkt |
+| `userspace/libttos/src/*.c, *.S`, `userspace/libttos/src/math/*.c` | wird in jedes Programm gelinkt |
+| `userspace/tt_ui/src/*.c` | wird in jedes Programm gelinkt (`--gc-sections`) |
 | `userspace/apps/<name>/*.c` | `bin/<name>.elf` (`<name>` = `[a-z0-9_]{1,24}`) |
 | `userspace/apps/<name>/app.manifest` | `bin/<name>.manifest` (optional, §9.2) |
-| `userspace/share/**` | `share/**` |
+| MicroPython (§2.6) | `bin/python.elf` |
+| `userspace/runtimes/micropython/app.manifest` | `bin/python.manifest` |
+| `userspace/share/**` | `share/**` (neu: `share/python/**`) |
 
-Format von `initrd.tar`: POSIX-**ustar** (Python `tarfile`, `format=USTAR_FORMAT`). Pfade ohne führenden `/`. Verzeichnis-Einträge haben Typ `5` und ein abschließendes `/`, Dateien Typ `0`. `mtime=0`, `uid`/`gid` = 0. Die Reihenfolge ist sortiert, damit das Archiv reproduzierbar ist. Ein Unterordner von `userspace/apps/` ohne `.c`-Datei wird ignoriert.
+Format von `initrd.tar`: POSIX-**ustar**, wie in Rev 3 (Pfade ohne führenden `/`, Verzeichnisse mit Typ `5`, `mtime=0`, sortiert). Insgesamt höchstens 256 Einträge (Grenze der Initrd).
 
 ### 2.5 Selbstprüfung pro Worker (schreibt nichts nach `build/`)
 
 ```text
-C++   : "C:/Program Files/LLVM/bin/clang++.exe" <Kernel-Flags §2.2> -fsyntax-only <datei.cpp>
-Header: Datei mit nur '#include "<header>"' anlegen und wie C++ prüfen. ABI-Header zusätzlich als C11:
-        clang --target=x86_64-unknown-none-elf -std=c11 -ffreestanding -Ikernel/include -fsyntax-only
-Rust  : rustc <Rust-Flags §2.2> --emit=metadata -o <TEMP>/ttos_rust.rmeta rust_modules/lib.rs
-User C: clang <Userspace-Flags §2.2> -fsyntax-only <datei.c>
-ASM   : python -c "import sys;sys.path.insert(0,'scripts');import build_iso as b;from pathlib import Path;b.nasm_to_gas(Path('<datei.asm>'),Path(r'<TEMP>/x.s'))"
-        clang++ --target=x86_64-unknown-none-elf -c <TEMP>/x.s -o <TEMP>/x.o
+C++    : "C:/Program Files/LLVM/bin/clang++.exe" <Kernel-Flags §2.2> -fsyntax-only <datei.cpp>
+Header : Datei mit nur '#include "<header>"' anlegen und wie C++ prüfen. ABI-Header zusätzlich als C11:
+         clang --target=x86_64-unknown-none-elf -std=c11 -ffreestanding -Ikernel/include -fsyntax-only
+Rust   : rustc <Rust-Flags §2.2> --emit=metadata -o <TEMP>/ttos_rust.rmeta rust_modules/lib.rs
+User C : clang <Userspace-Flags §2.2> -c <datei.c> -o <TEMP>/x.o      (kompilieren, nicht nur Syntax)
+User S : clang --target=x86_64-unknown-none-elf -c <datei.S> -o <TEMP>/x.o
+ASM    : python -c "import sys;sys.path.insert(0,'scripts');import build_iso as b;from pathlib import Path;b.nasm_to_gas(Path('<datei.asm>'),Path(r'<TEMP>/x.s'))"
+         clang++ --target=x86_64-unknown-none-elf -c <TEMP>/x.s -o <TEMP>/x.o
+Python : python scripts/build_micropython.py --build-dir <TEMP>/mp     (nur sched_abi, §2.6)
+Link   : ld.lld wie §2.2 mit Objekten in <TEMP> (nur für eigene Testprogramme, nie nach build/)
 ```
+
+### 2.6 Runtime-Vendoring & Build-Schnittstelle MicroPython (Owner sched_abi)
+
+**Version:** MicroPython **v1.24.1**. Sie ist fest gepinnt, ein Wechsel geht nur über eine Spec-Revision.
+
+**`scripts/fetch_runtimes.py`:** Dieses Skript ist der einzige Schritt mit Netzwerkzugriff. Es läuft nur manuell, nie im Build.
+1. Download von `https://github.com/micropython/micropython/archive/refs/tags/v1.24.1.tar.gz` nach `build/downloads/`. Liegt die Datei dort schon, wird nicht erneut geladen.
+2. SHA-256 prüfen gegen `userspace/runtimes/runtimes.lock` (Format: `micropython 1.24.1 sha256=<hex>`). Fehlt die Zeile, wird sie geschrieben, mit der Meldung `TOFU: hash recorded`. Weicht der Hash ab, folgt ein Abbruch mit Exit-Code 1.
+3. Nach `userspace/runtimes/micropython/upstream/` extrahiert werden **nur** `py/**`, `shared/runtime/gchelper*`, `LICENSE` und `README.md`. Das Ziel wird vorher geleert.
+4. Danach `userspace/runtimes/micropython/upstream/VERSION` schreiben, Inhalt `1.24.1`.
+
+Der extrahierte Baum **wird ins Repository eingecheckt**. Der Build läuft offline. Upstream-Dateien werden nie verändert, Anpassungen gehören nach `port/`.
+
+**`scripts/build_micropython.py`:** Python-Schnittstelle (FROZEN-Signatur), aufgerufen von `build_iso.py`.
+
+```python
+def build_objects(build_dir: Path, clang: str, user_cflags: list[str]) -> list[Path]:
+    """Generate MicroPython headers and compile upstream py/ + port/ sources.
+
+    build_dir   : the build directory of build_iso.py (e.g. build/)
+    clang       : absolute path of clang
+    user_cflags : the userspace C flags of spec §2.2 (without -c/-o)
+    returns     : object files under build_dir/user_obj/micropython/, to be linked into bin/python.elf
+    raises      : RuntimeError with a one-line German/English hint, e.g. when upstream/ is missing
+                  ("MicroPython fehlt: python scripts/fetch_runtimes.py ausfuehren")
+    Writes only below build_dir/user_obj/micropython/. Uses sys.executable for the upstream
+    generators (makeqstrdefs.py, makeqstrdata.py, makemoduledefs.py, makeversionhdr.py,
+    make_root_pointers.py) and `clang -E` with the same flags as preprocessor.
+    """
+```
+
+- Standalone: `python scripts/build_micropython.py --build-dir <pfad>` ruft `build_objects` mit den Flags aus §2.2 auf und gibt die Objektliste aus. Exit-Code 0 bedeutet Erfolg.
+- Quellen: Alle `upstream/py/*.c` dürfen kompiliert werden, nicht benötigte werden in einer expliziten Ausschlussliste in `build_micropython.py` geführt. Dazu kommen alle `port/*.c` und `port/*.S` sowie der benötigte `shared/runtime/gchelper*`.
+- `build_iso.py` (kernel_core) linkt `bin/python.elf` aus diesen Objekten plus TT-UI-, libm- und libttos-Objekten (§2.2) und legt `userspace/runtimes/micropython/app.manifest` als `bin/python.manifest` ab.
 
 ---
 
 ## 3. Boot-Vertrag
 
-### 3.1 Limine-Requests (Base Revision 2, Protokoll v8)
+### 3.1 Limine-Requests (unverändert)
 
-`kernel/include/limine.h` wird durch den offiziellen v8-Header ersetzt, eine Kopie von `build/limine/limine.h`. Die bestehenden Requests bleiben erhalten (Framebuffer, Memmap, Kernel-File/Cmdline, HHDM, Bootloader-Info). **Neu** kommt `limine_module_request` dazu (Revision 0).
+Base Revision 2, Protokoll v8, `kernel/include/limine.h` = offizieller v8-Header. Requests: Framebuffer, Memmap, Kernel-File/Cmdline, HHDM, Bootloader-Info, Module (Revision 0). Als Initrd gilt das erste Modul, dessen `path` auf `initrd.tar` endet. Fehlt es: `TTOS_INITRD_MISSING`, der Kernel läuft ohne `/bin` und `/share` weiter.
 
-Als Initrd gilt das erste Modul, dessen `path` auf `initrd.tar` endet. Fehlt es, loggt der Kernel `TTOS_INITRD_MISSING` und läuft ohne `/bin` und `/share` weiter.
-
-### 3.2 `boot/limine.conf`
+### 3.2 `boot/limine.conf` (unverändert)
 
 ```text
 timeout: 3
@@ -207,13 +277,9 @@ timeout: 3
     resolution: 1280x800x32
 ```
 
-Das ISO enthält `/boot/initrd.tar`, und zwar auf **beiden** ISO-Pfaden: über xorriso und über den Python-Writer.
+Für die Test-ISO gilt: `timeout: 0`, `default_entry: 1` (normal) oder `2` (stealth), und an jede `cmdline` wird ` selftest=1` angehängt.
 
-Für die Test-ISO wird eine angepasste Kopie der Konfiguration erzeugt: `timeout: 0`, dazu `default_entry: 1` (normal) oder `2` (stealth), und an jede `cmdline` wird ` selftest=1` angehängt.
-
-### 3.3 Kernel-Cmdline
-
-Die Cmdline besteht aus Tokens, getrennt durch Leerzeichen:
+### 3.3 Kernel-Cmdline (unverändert)
 
 | Token | Bedeutung |
 |---|---|
@@ -222,32 +288,31 @@ Die Cmdline besteht aus Tokens, getrennt durch Leerzeichen:
 
 Unbekannte Tokens werden ignoriert.
 
-### 3.4 Boot-Reihenfolge in `kmain` (normativ)
+### 3.4 Boot-Reihenfolge in `kmain` (normativ, Änderungen in **fett**)
 
 | # | Schritt | Marker (Serial, Teilstring) |
 |---|---|---|
 | 1 | `Serial::init`, Prüfung der Limine-Revision, Cmdline parsen | – |
-| 2 | `Gdt::init`, `Idt::init` (inklusive Gate 0x80, §4.2) | – |
-| 3 | `Pmm::init`, `Vmm::init` (SMEP aktivieren, falls `CPUID.7.EBX[7]` gesetzt), `Heap::init` + Prüfung | – |
+| 2 | `Gdt::init`, `Idt::init` (inklusive Gate 0x80) | – |
+| 3 | `Pmm::init`, `Vmm::init` (SMEP, falls verfügbar), `Heap::init` + Prüfung, **danach `arch_enable_sse()`** | – |
 | 4 | `Rtc::init` (ein Fehlschlag ist nur eine Warnung) | – |
 | 5 | `Initrd::init(module)` | `TTOS_INITRD_OK files=<n>` |
-| 6 | `Ata::init(stealth)`, danach `Vfs::init(stealth)`. Liefert `Vfs::init` false, gibt es **keinen Halt**, nur eine Warnung. | `TTOS_TTFS_OK mode=<normal\|stealth> disk=<0\|1> unlocked=<0\|1>` |
+| 6 | `Ata::init(stealth)`, danach `Vfs::init(stealth)`. Bei `false` nur eine Warnung. | `TTOS_TTFS_OK mode=<normal\|stealth> disk=<0\|1> unlocked=<0\|1>` |
 | 7 | `ttsb_init()` | `TTOS_SANDBOX_OK` |
 | 8 | `Framebuffer::init`, `Timer::init`, `Keyboard::init`, `Cursor::init` | – |
-| 9 | `proc::init()` | `TTOS_SCHED_OK` (wird von proc geloggt) |
-| 10 | `Compositor::init(stealth, heap_ok)` | `TTOS_WM_OK windows=16 apps=7` (wird von wm geloggt) |
+| 9 | `proc::init()`: **erzeugt zuerst das FPU-Template (E12)**, dann den Rest | **`TTOS_FPU_OK mode=fxsave`**, danach `TTOS_SCHED_OK` (beide loggt proc) |
+| 10 | `Compositor::init(stealth, heap_ok)` | `TTOS_WM_OK windows=16 apps=7` |
 | 11 | `Idt::enable_interrupts()` | `TTOS_BOOT_OK` |
 | 12 | wenn `selftest=1`: `proc::boot_selftest()` | `TTOS_PROC_SPAWN pid=1 name=selftest`, danach `TTOS_USER_OK` |
 | 13 | Hauptschleife (§3.5) | – |
 
-### 3.5 Hauptschleife von pid 0
+### 3.5 Hauptschleife von pid 0 (unverändert)
 
-Die Schleife läuft endlos und wiederholt diese Schritte:
-
+Die Schleife läuft endlos:
 1. `Cursor::poll_and_update()`
-2. Alle Tastatur-Events über `Keyboard::poll_event` abholen und an `Compositor::handle_key_event` übergeben.
+2. Alle `Keyboard::poll_event` an `Compositor::handle_key_event`
 3. `Compositor::tick_and_render()`
-4. `proc::idle()` aufrufen. Das ersetzt das bisherige `hlt` und ist der **einzige** Safe-Point, siehe §4.3.
+4. `proc::idle()` (der einzige Safe-Point, §4.3)
 
 ---
 
@@ -265,9 +330,9 @@ Die Schleife läuft endlos und wiederholt diese Schritte:
 
 - `TSS.rsp0` setzt ausschließlich der Scheduler, über `Gdt::set_kernel_stack(top)`.
 - `IST1` ist für #DF reserviert.
-- Es gibt kein `swapgs` und keine FS/GS-Basis, Ring 3 hat kein TLS. Der Kernel braucht keine Per-CPU-Daten (nur eine CPU).
+- Kein `swapgs`, keine FS/GS-Basis, kein TLS in Ring 3.
 
-### 4.2 IDT & ISR-Stub-Vertrag (Grenze ASM ↔ C++, Owner sched_abi)
+### 4.2 IDT & ISR-Stub-Vertrag (Owner sched_abi)
 
 **`ttos::arch::InterruptFrame`** (FROZEN, `idt.hpp`), 176 Bytes:
 
@@ -276,91 +341,95 @@ Die Schleife läuft endlos und wiederholt diese Schritte:
 | 0x00 | r15, r14, r13, r12, r11, r10, r9, r8 |
 | 0x40 | rbp, rdi, rsi, rdx, rcx, rbx, rax |
 | 0x78 | vector, error_code |
-| 0x88 | rip, cs, rflags, rsp, ss (von der CPU gepusht, im Long Mode immer inklusive SS:RSP) |
+| 0x88 | rip, cs, rflags, rsp, ss |
 
-**Ablauf im Stub (normativ):**
-1. Der Stub pusht `error_code`: entweder `0` oder den Wert der CPU.
-2. Er pusht `vector`.
-3. Er springt nach `isr_common_stub`.
-4. Dort werden `rax` … `r15` gepusht, dann folgt `cld`.
-5. `mov rdi, rsp` übergibt den Frame.
-6. `call isr_dispatch`.
-7. **`mov rsp, rax`**: Hier findet der Frame-Swap statt.
-8. Alle Register werden gepoppt, dann folgen `add rsp, 16` und `iretq`.
+**Ablauf im Stub (unverändert):**
+1. `error_code` pushen (0 oder der Wert der CPU), dann `vector`.
+2. Sprung nach `isr_common_stub`.
+3. Dort werden `rax` … `r15` gepusht, dann `cld`.
+4. `mov rdi, rsp`, dann `call isr_dispatch`.
+5. **`mov rsp, rax`** (Frame-Swap).
+6. Alles poppen, `add rsp, 16`, `iretq`.
 
 **C++-Einsprung:**
 ```text
 extern "C" ttos::arch::InterruptFrame* isr_dispatch(ttos::arch::InterruptFrame* frame);
 ```
-Die Funktion gibt den Frame zurück, der fortgesetzt werden soll. Das ist entweder `frame` selbst oder der gespeicherte Frame eines anderen Tasks, der oben auf dessen Kernel-Stack liegt (bei pid 0: auf dem Limine-Boot-Stack).
 
-**Gates:**
-
-| Vektor | Ziel | Typ |
-|---|---|---|
-| 0–31 | Exceptions | 0x8E (Vektor 8 nutzt IST1) |
-| 32–47 | IRQs | 0x8E |
-| 0x80 | `isr_stub_128` (neues globales Label) | **0xEE** (DPL 3, Interrupt-Gate, also IF=0 im Kernel) |
+**Gates:** 0–31 Exceptions (0x8E, Vektor 8 nutzt IST1), 32–47 IRQs (0x8E), 0x80 `isr_stub_128` (0xEE).
 
 **Reihenfolge in `isr_dispatch`:**
 1. **Vektor < 32**, unterschieden nach der Herkunft:
-   - Aus Ring 3 (`cs & 3 == 3`): Der Prozess wird beendet (Exit-Codes in §10.4). Log: `TTOS_PROC_FAULT pid=<n> vec=<v> rip=0x<hex> addr=0x<cr2>`. Danach Scheduler.
-   - Aus Ring 0: `TTOS_PANIC vec=<v> rip=…`, Registerdump, `arch_halt`.
-2. **IRQ:** Prüfung auf Spurious-IRQ, dann der Handler, dann EOI, dann der Scheduler-Hook.
-3. **0x80:** Syscall-Dispatcher, dann der Scheduler-Hook.
+   - Aus Ring 3: Der Prozess wird beendet, Exit-Code nach §10.4. **Neu in M5b:** Vektor 16 (#MF) und 19 (#XM) → −8. Log: `TTOS_PROC_FAULT pid=<n> vec=<v> rip=0x<hex> addr=0x<cr2>`. Danach Scheduler.
+   - Aus Ring 0: `TTOS_PANIC vec=<v> rip=…`, Registerdump, `arch_halt`. Das gilt auch für Vektor 7 (#NM), der nie auftreten darf (E12).
+2. **IRQ:** Spurious-Prüfung, Handler, EOI, Scheduler-Hook.
+3. **0x80:** Syscall-Dispatcher, dann Scheduler-Hook.
 
 **ASM-Exporte:**
-- In `interrupts.asm` (sched_abi): `gdt_load`, `tss_load`, `idt_load`, `isr_stub_table[48]`, `isr_stub_128`. `gdt_load` und `tss_load` ruft `gdt.cpp` von kernel_core auf. Signatur und Verhalten bleiben unverändert.
-- In `boot.asm` (kernel_core): `arch_halt`, `arch_pause`, `arch_enable_sse`. `arch_enable_sse` darf in M5a **nicht** aufgerufen werden.
+- In `interrupts.asm` (sched_abi): `gdt_load`, `tss_load`, `idt_load`, `isr_stub_table[48]`, `isr_stub_128`.
+- In `boot.asm` (kernel_core): `arch_halt`, `arch_pause`, `arch_enable_sse`.
+  - `arch_enable_sse` löscht CR0.EM, setzt CR0.MP und setzt CR4.OSFXSR und CR4.OSXMMEXCPT.
+  - **Ab M5b ruft `kmain` die Funktion genau einmal in Schritt 3 auf.**
+  - CR0.TS wird nie gesetzt.
 
-**IRQ-Handler** (registriert über `Idt::register_irq_handler`):
-- laufen mit IF=0 und sind kurz
-- verändern nur ihre eigenen Ringpuffer und Zähler
-- rufen **nie** `proc`, `Wm`, `Vfs`, Rust, `kmalloc` oder `new` auf
+**IRQ-Handler:** IF=0, kurz, nur eigene Ringpuffer und Zähler. Sie rufen nie `proc`, `Wm`, `Vfs`, Rust, `kmalloc` oder `new` auf.
 
 ### 4.3 Ausführungsmodell (normativ, zitiert von `proc.hpp` und `kernel_rust.h`)
 
-- **E1 Hardware:** Eine CPU, 8259-PIC, PIT mit 1 kHz. Es gibt kein SMP und keinen APIC.
-- **E2 pid 0:** pid 0 ist der Boot-Kontext. Er umfasst `kmain`-Schleife, Compositor, Built-in-Apps und alle Aufrufe von `Vfs` und Rust aus der GUI. pid 0 läuft in Ring 0 auf dem Limine-Stack, mit dem Kernel-PML4.
-- **E3 User-Tasks:** Jeder User-Task hat einen eigenen Adressraum (§5.1) und einen 16-KiB-Kernel-Stack (4 PMM-Seiten, Zugriff über HHDM). Pro Prozess gibt es genau einen Thread.
-- **E4 Wechselpunkte:** Tasks wechseln **nur** beim Rücksprung aus einem IRQ oder Syscall, über den Frame-Swap aus §4.2.
-  - pid 0 wird **ausschließlich** innerhalb von `proc::idle()` verdrängt. `idle()` setzt das Flag `idle_safe`, führt `sti; hlt` aus und löscht das Flag nach der Rückkehr.
-  - Unterbricht ein IRQ pid 0 außerhalb dieses Safe-Points, erhöht der Scheduler nur Zähler und gibt denselben Frame zurück.
-- **E5 Gegenseitiger Ausschluss:** User-Code und Syscalls laufen nur, während pid 0 in `idle()` geparkt ist. Code von pid 0 und Syscall-Code überlappen sich also **nie**. Syscalls laufen mit IF=0.
-  - Folge: Kernel-Tabellen (proc, Wm, Heap, Vfs, Rust-State) brauchen **keine Locks**.
+- **E1 Hardware:** Eine CPU, 8259-PIC, PIT mit 1 kHz. Kein SMP, kein APIC.
+- **E2 pid 0:** Der Boot-Kontext umfasst `kmain`-Schleife, Compositor, Built-in-Apps und alle Aufrufe von `Vfs` und Rust aus der GUI. pid 0 läuft in Ring 0 auf dem Limine-Stack, mit dem Kernel-PML4.
+- **E3 User-Tasks:** eigener Adressraum (§5.1), 16-KiB-Kernel-Stack (4 PMM-Seiten, HHDM), genau ein Thread pro Prozess, **dazu eine FPU-Seite (E12)**.
+- **E4 Wechselpunkte:** Tasks wechseln **nur** beim Rücksprung aus einem IRQ oder Syscall (Frame-Swap §4.2).
+  - pid 0 wird ausschließlich in `proc::idle()` verdrängt: `idle_safe` setzen, `sti; hlt`, `idle_safe` löschen.
+  - Unterbricht ein IRQ pid 0 außerhalb davon, zählt der Scheduler nur und gibt denselben Frame zurück.
+- **E5 Gegenseitiger Ausschluss:** User-Code und Syscalls laufen nur, während pid 0 in `idle()` geparkt ist. Syscalls laufen mit IF=0. Kernel-Tabellen (proc, Wm, Heap, Vfs, Rust-State) brauchen deshalb keine Locks.
   - Einzige Ausnahme sind IRQ-Handler (E10).
-  - Kein Kernel-Code darf diese Invariante aufweichen. Verboten sind insbesondere `sti` außerhalb von `idle()` im Syscall-Pfad und Kernel-Threads.
-- **E6 Scheduling-Politik** (Hook nach jedem IRQ und Syscall, Owner sched_abi):
-  1. Der Frame des aktuellen Tasks wird gesichert.
-  2. pid 0 wird gewählt, wenn es in `idle()` steht **und** mindestens eine dieser Bedingungen gilt:
-     - seit dem letzten Lauf von pid 0 kam ein Tastatur- oder Maus-IRQ (IRQ1/IRQ12),
-     - pid 0 lief seit ≥ 16 ms nicht mehr,
-     - kein User-Task ist READY.
+  - Verboten sind `sti` außerhalb von `idle()` im Syscall-Pfad und Kernel-Threads.
+- **E6 Scheduling-Politik** (Hook nach jedem IRQ und Syscall):
+  1. Frame des aktuellen Tasks sichern.
+  2. pid 0 wählen, wenn es in `idle()` steht **und** mindestens eine dieser Bedingungen gilt:
+     - Tastatur- oder Maus-IRQ seit dem letzten Lauf von pid 0
+     - pid 0 lief seit ≥ 16 ms nicht
+     - kein User-Task ist READY
   3. Sonst läuft der aktuelle User-Task weiter, solange er READY ist und seine Zeitscheibe (< `TIMESLICE_MS` = 10) nicht verbraucht hat.
   4. Sonst kommt der nächste READY-User-Task per Round-Robin dran. Vorher werden Tasks geweckt, deren `retry_at` erreicht ist.
-  5. Gibt es keinen solchen Task, läuft pid 0.
+  5. Sonst pid 0.
 
-  Zur Abrechnung: Jeder Timer-Tick zählt auf den laufenden Task. Steht pid 0 in `idle()` und läuft kein User-Task, zählt er auf `idle_ticks`.
-- **E7 Blockieren = Neustart:** Kann ein Syscall nicht sofort fertig werden (Liste in §4.4, Spalte „Blockiert“), gilt:
-  - Der Dispatcher setzt `frame->rip -= 2` (Länge von `int 0x80` = `CD 80`) und lässt `rax` gleich der Syscall-Nummer.
-  - Der Task wird BLOCKED mit `retry_at = now + min(10 ms, Restzeit)`. Ereignisquellen dürfen ihn früher wecken.
-  - Pro Task gibt es einen Neustart-Kontext `{nr, rip, start_ms, deadline_ms, prompt_id, prompt_cap}`. Passen `nr` oder `rip` beim Wiedereintritt nicht mehr, wird er verworfen.
-  - Timeouts zählen ab dem **ersten** Eintritt.
+  Abrechnung: Jeder Timer-Tick zählt auf den laufenden Task. Wenn pid 0 in `idle()` steht und kein User-Task läuft, zählt er auf `idle_ticks`.
+- **E7 Blockieren = Neustart:** Wie in Rev 3.
+  - `frame->rip -= 2`, `rax` bleibt gleich der Syscall-Nummer.
+  - Der Task wird BLOCKED mit `retry_at = now + min(10 ms, Restzeit)`.
+  - Neustart-Kontext `{nr, rip, start_ms, deadline_ms, prompt_id, prompt_cap}`. Passen `nr` oder `rip` beim Wiedereintritt nicht mehr, wird er verworfen.
+  - Timeouts zählen ab dem ersten Eintritt.
 - **E8 Abbau beim Ende eines Prozesses** (EXIT, KILL, FAULT), in genau dieser Reihenfolge:
   1. Der Task wird ZOMBIE und kommt aus der Run-Queue.
   2. Ist er der aktuelle Task: `as_activate(nullptr)`.
-  3. FDs schließen: Bei EXIT werden geänderte Puffer zurückgeschrieben, bei KILL und FAULT verworfen.
-  4. `as_destroy(as)`.
-  5. `Wm::proc_exited(pid)`: Fenster und Surfaces freigeben, offene Prompts ablehnen.
-  6. `ttsb_proc_unregister(pid)`.
-  7. `console_release`.
-  8. Kinder an pid 0 umhängen.
-  9. Log: `TTOS_PROC_EXIT pid=<n> code=<c>`.
+  3. **Ist er FPU-Owner: `fpu_owner = nullptr`, ohne zu speichern (E12).**
+  4. FDs schließen (bei EXIT werden Puffer zurückgeschrieben, bei KILL/FAULT verworfen).
+  5. `as_destroy(as)`
+  6. `Wm::proc_exited(pid)`
+  7. `ttsb_proc_unregister(pid)`
+  8. `console_release`
+  9. Kinder an pid 0 umhängen.
+  10. `TTOS_PROC_EXIT pid=<n> code=<c>`
 
-  Den Kernel-Stack gibt erst das Abräumen frei, nie während auf ihm noch Code läuft. Abgeräumt wird über `WAIT` des Elternprozesses, über `poll_exit` (wenn der Elternprozess pid 0 ist) oder automatisch nach 60 s (ebenfalls bei Elternprozess pid 0).
-- **E9 CR3/TSS:** Vor dem Wechsel zu einem User-Task: `as_activate(task->as)` und `Gdt::set_kernel_stack(task->kstack_top)`. Vor dem Wechsel zu pid 0: `as_activate(nullptr)`.
-- **E10 IRQ-Kontext:** IRQ-Handler laufen auch zwischen pid-0-Code und Syscalls und gelten deshalb als **nebenläufig**. Daten, die sie teilen, sind ausschließlich SPSC-Ringpuffer (Tastatur, Maus) oder monotone Zähler (`Timer::ticks`).
-- **E11 Dauer von Syscalls:** Ein Syscall darf keine unbeschränkte Schleife enthalten. Die längste erlaubte Operation ist eine TTFS-Datei mit 48 KiB.
+  Kernel-Stack und **FPU-Seite** gibt erst das Abräumen frei (beide werden genullt). Abgeräumt wird über `WAIT`, `poll_exit` oder automatisch nach 60 s bei Elternprozess pid 0.
+- **E9 CR3/TSS/FPU:**
+  - Vor dem Wechsel zu einem User-Task: `as_activate(task->as)`, `Gdt::set_kernel_stack(task->kstack_top)` und der **FPU-Wechsel nach E12**.
+  - Vor dem Wechsel zu pid 0: `as_activate(nullptr)`. Die FPU wird dabei nicht angefasst.
+- **E10 IRQ-Kontext:** IRQ-Handler gelten als nebenläufig. Geteilte Daten sind ausschließlich SPSC-Ringpuffer oder monotone Zähler.
+- **E11 Dauer von Syscalls:** keine unbeschränkten Schleifen. Die längste Operation ist eine TTFS-Datei mit 48 KiB.
+- **E12 FPU/SSE-Kontext (neu in M5b, Owner sched_abi):**
+  1. **Kernel ist FPU-frei:** Kernel-C++, Rust und Kernel-Assembly führen **nie** x87-, MMX- oder SSE-Befehle aus. Erlaubte Ausnahmen sind nur `fninit`, `ldmxcsr`, `fxsave64` und `fxrstor64` in `kernel/proc/` (Template und Wechsel) sowie `arch_enable_sse`. Daraus folgt: Der FPU-Zustand eines User-Tasks bleibt in den Registern, während Syscalls, IRQs und pid 0 laufen.
+  2. **FPU-Bereich:** Jeder User-Task besitzt eine eigene PMM-Seite (Zugriff über HHDM). Deren erste 512 Byte sind der FXSAVE-Bereich (64-Byte-aligned). Beim Spawn wird der Bereich aus dem Template kopiert. Schlägt die Allokation fehl, liefert `spawn` `NOMEM`.
+  3. **Template:** `proc::init()` erzeugt das Template einmal mit `fninit`, `ldmxcsr 0x1F80` und `fxsave64 template`, danach folgt der Log `TTOS_FPU_OK mode=fxsave`. Das ergibt FCW 0x037F, MXCSR 0x1F80 (alle Exceptions maskiert, Round-to-Nearest) und alle x87/XMM-Register gleich 0.
+  4. **Owner-Wechsel:** Es gibt eine globale Variable `fpu_owner` (Task* oder `nullptr`). Beim Wechsel im Scheduler zu einem User-Task T mit `T ≠ fpu_owner`:
+     - ist `fpu_owner` ein lebender User-Task: `fxsave64 [fpu_owner->fpu_area]`
+     - danach `fxrstor64 [T->fpu_area]` und `fpu_owner = T`
+
+     Beim Wechsel zu pid 0 passiert nichts.
+  5. **Isolation:** Ein Task sieht nie den FPU-Zustand eines anderen Tasks. Neue Tasks starten mit dem Template, und vor jedem Lauf von T ist dessen eigener Bereich geladen.
+  6. **Exceptions:** #MF und #XM aus Ring 3 → Exit-Code −8 (§10.4). #NM tritt nie auf (CR0.TS bleibt 0). Kommt er doch, folgt aus Ring 0 eine Panic und aus Ring 3 ein Fault mit −11.
 
 ### 4.4 Syscall-ABI (Grenze Kernel ↔ Ring 3, `abi/syscall.h` FROZEN)
 
@@ -368,70 +437,62 @@ Die Funktion gibt den Frame zurück, der fortgesetzt werden soll. Das ist entwed
 - Aufruf über `int 0x80`.
 - `rax` = Nummer, Argumente in `rdi, rsi, rdx, r10, r8, r9`.
 - Rückgabe in `rax`: ≥ 0 bei Erfolg, `TTOS_ERR_*` bei Fehler.
-- Alle anderen Register bleiben erhalten.
+- Alle anderen Register bleiben erhalten, **inklusive x87/SSE-Zustand**.
 - Relative Pfade gelten relativ zu `/home`. Es gibt kein `chdir`.
 
 **Legende:**
-- **Cap**: benötigte Capability, geprüft vor der Aktion (§9.4). `read`/`write` bedeutet: Die Capability ergibt sich aus `ttsb_cap_for_path(normalisierter Pfad, write)`.
-- **Blockiert**: „ja“ = kann warten. „Prompt“ = kann nur wegen eines Berechtigungs-Popups warten. „–“ = blockiert nie.
+- **Cap**: benötigte Capability, geprüft vor der Aktion (§9.4). `read`/`write` bedeutet `ttsb_cap_for_path(normalisierter Pfad, write)`.
+- **Blockiert**: „ja“ = kann warten. „Prompt“ = kann nur wegen eines Popups warten. „–“ = blockiert nie.
 
 | Nr | Syscall | Cap | Blockiert | Semantik / Fehler |
 |---|---|---|---|---|
 | 0 | `EXIT(code)` | – | – | E8 (Puffer werden zurückgeschrieben). Kehrt nie zurück. |
-| 1 | `YIELD()` | – | – | gibt die Zeitscheibe ab → 0 |
+| 1 | `YIELD()` | – | – | → 0 |
 | 2 | `SLEEP_MS(ms)` | – | ja | wartet, bis `uptime ≥ Start+ms`. `ms > 3 600 000` → `INVAL`, `ms = 0` wirkt wie YIELD. → 0 |
 | 3 | `GETPID()` | – | – | pid |
 | 4 | `UPTIME_MS()` | – | – | ms seit Boot |
-| 5 | `WRITE(fd,buf,len)` | fd 1/2: CONSOLE | ja (Console voll) | fd 1/2 mit Console: schreibt ≥ 1 Byte in den Console-Ring. Ohne Console: Serial-Zeilen mit Präfix `[pid N] `. fd ≥ 3: in den Puffer ab Offset, nur mit `O_WRITE` (sonst `BADF`), über `FILE_MAX` hinaus → `TOOBIG`. fd 0 → `BADF`. |
-| 6 | `READ(fd,buf,len)` | fd 0: CONSOLE | ja (keine Eingabe) | fd 0: gibt ≥ 1 vorhandenes Byte zurück, 0 bei EOF (`console_in_closed` und leer) oder ohne Console. fd ≥ 3: ab Offset, 0 = EOF, nur mit `O_READ`. fd 1/2 → `BADF`. |
-| 7 | `OPEN(path,len,flags)` | read / write¹ | Prompt | Pfad normalisiert (§5.4). `READ` und/oder `WRITE` ist Pflicht (sonst `INVAL`). `CREATE` legt an (der Parent muss existieren). `TRUNC` leert. `APPEND` setzt den Offset ans Ende. Verzeichnis → `ISDIR`. Datei > `FILE_MAX` → `TOOBIG`. Die Datei wird ganz in einen Kernel-Puffer gelesen. → fd 3…15, sonst `LIMIT`. |
-| 8 | `CLOSE(fd)` | – | – | ein geänderter Puffer wird mit `Vfs::write_all` zurückgeschrieben. Dessen Fehler kommt zurück, der fd ist trotzdem frei. fd 0–2 → 0 (No-op). |
-| 9 | `STAT(path,len,out)` | read | Prompt | `ttos_stat_t` (aus `VfsStat`: `size`, `inode`, `perms`, `type`, `read_only`) |
-| 10 | `READDIR(path,len,out,max,start)` | read | Prompt | Einträge ab Index `start` in der Sortierung von §5.4. `max ≤ 64` pro Aufruf. → Anzahl (0 = Ende). |
-| 11 | `MKDIR(path,len)` | write | Prompt | `EXIST`, `NOENT` (Parent fehlt), `ROFS` |
+| 5 | `WRITE(fd,buf,len)` | fd 1/2: CONSOLE | ja (Console voll) | fd 1/2 mit Console: ≥ 1 Byte in den Console-Ring. Ohne Console: Serial-Zeilen mit Präfix `[pid N] `. fd ≥ 3: in den Puffer ab Offset, nur mit `O_WRITE` (sonst `BADF`), über `FILE_MAX` hinaus → `TOOBIG`. fd 0 → `BADF`. |
+| 6 | `READ(fd,buf,len)` | fd 0: CONSOLE | ja (keine Eingabe) | fd 0: ≥ 1 vorhandenes Byte, 0 bei EOF oder ohne Console. fd ≥ 3: ab Offset, 0 = EOF, nur mit `O_READ`. fd 1/2 → `BADF`. |
+| 7 | `OPEN(path,len,flags)` | read / write¹ | Prompt | Pfad normalisiert (§5.4). `READ` und/oder `WRITE` ist Pflicht. `CREATE`, `TRUNC`, `APPEND` wie Rev 3. Verzeichnis → `ISDIR`. Datei > `FILE_MAX` → `TOOBIG`. → fd 3…15, sonst `LIMIT`. |
+| 8 | `CLOSE(fd)` | – | – | Ein geänderter Puffer wird mit `Vfs::write_all` zurückgeschrieben, dessen Fehler kommt zurück. fd 0–2 → 0. |
+| 9 | `STAT(path,len,out)` | read | Prompt | `ttos_stat_t` |
+| 10 | `READDIR(path,len,out,max,start)` | read | Prompt | ab Index `start`, `max ≤ 64` → Anzahl (0 = Ende) |
+| 11 | `MKDIR(path,len)` | write | Prompt | `EXIST`, `NOENT`, `ROFS` |
 | 12 | `UNLINK(path,len)` | write | Prompt | Datei oder leeres Verzeichnis. Geschützt → `PERM`, nicht leer → `NOTEMPTY`. |
-| 13 | `RENAME(from,flen,to,tlen)` | write (beide Pfade) | Prompt | Das Ziel darf nicht existieren (`EXIST`). |
-| 14 | `MMAP_ANON(len)` | – | – | auf 4 KiB aufgerundet, RW+NX, genullt. Insgesamt ≤ `USER_MMAP_LIMIT`, sonst `NOMEM`. → User-VA |
-| 15 | `SPAWN(path,len,args,alen)` | PROC | Prompt | `args ≤ 255` Byte, durch Leerzeichen getrennt, ≤ 15 Argumente, keine Quotes. Das Kind erbt die Console des Aufrufers, Parent ist der Aufrufer. → pid. Fehler: `NOEXEC`, `NOENT`, `LIMIT`. |
-| 16 | `WAIT(pid,status*,flags)` | – | ja | nur direkte Kinder (sonst `SRCH`). `WAIT_NOHANG` → `AGAIN`. Schreibt den Exit-Code (wenn `status ≠ NULL`) und räumt den Prozess ab. → pid |
-| 17 | `KILL(pid)` | PROC | Prompt | nur direkte Kinder (sonst `PERM`). → 0 |
-| 18 | `PROC_LIST(out,max)` | SYSINFO | – | `ttos_proc_info_t[]`, pid 0 zuerst (`name "kernel"`, `is_kernel=1`). → Anzahl |
-| 19 | `SYSINFO(out)` | SYSINFO | – | `ttos_sysinfo_t` (Quellen: `Pmm`, `Heap`, `proc`, `Framebuffer`, `Vfs::stats()`, `Wm::is_dark()`) |
-| 20 | `WIN_CREATE(desc,info)` | GUI | – | §6.5. Mehr als `TTOS_WIN_MAX_PER_PROC` → `LIMIT`. → Handle ≥ 1 |
-| 21 | `WIN_PRESENT(h,dirty\|NULL)` | GUI | – | markiert den Bereich als beschädigt → 0. Fremdes oder ungültiges Handle → `BADF`. |
-| 22 | `WIN_POLL(h,ev,timeout_ms)` | GUI | ja (bei `timeout ≠ 0`) | 1 = Event geliefert, 0 = Timeout oder kein Event |
-| 23 | `WIN_DESTROY(h)` | GUI | – | entfernt die Surface aus dem Adressraum, dann `Wm::uwin_destroy` → 0 |
-| 24 | `WIN_SET_TITLE(h,title,len)` | GUI | – | über 55 Byte wird gekürzt → 0 |
-| 25 | `CAP_REQUEST(cap)` | – | Prompt | genau ein definiertes Bit (sonst `INVAL`) → 1 oder `PERM` |
-| 26 | `LOG(msg,len)` | – | – | Serial `[TTOS][USER] [pid N] <msg>`, über 256 Byte wird gekürzt → 0 |
-| ≥ 27 | – | – | – | `NOSYS` |
+| 13 | `RENAME(from,flen,to,tlen)` | write (beide) | Prompt | Ziel existiert → `EXIST` |
+| 14 | `MMAP_ANON(len)` | – | – | auf 4 KiB aufgerundet, RW+NX, genullt, insgesamt ≤ `USER_MMAP_LIMIT` (256 MiB), sonst `NOMEM` → User-VA |
+| 15 | `SPAWN(path,len,args,alen)` | PROC | Prompt | `args ≤ 255` Byte, ≤ 15 Argumente, keine Quotes. Erbt die Console. → pid. `NOEXEC`, `NOENT`, `LIMIT`, `NOMEM`. |
+| 16 | `WAIT(pid,status*,flags)` | – | ja | nur direkte Kinder (sonst `SRCH`), `WAIT_NOHANG` → `AGAIN` → pid |
+| 17 | `KILL(pid)` | PROC | Prompt | nur direkte Kinder (sonst `PERM`) → 0 |
+| 18 | `PROC_LIST(out,max)` | SYSINFO | – | `ttos_proc_info_t[]`, pid 0 zuerst → Anzahl |
+| 19 | `SYSINFO(out)` | SYSINFO | – | `ttos_sysinfo_t` |
+| 20 | `WIN_CREATE(desc,info)` | GUI | – | §6.5, mehr als 4 pro Prozess → `LIMIT` → Handle ≥ 1 |
+| 21 | `WIN_PRESENT(h,dirty\|NULL)` | GUI | – | → 0, fremdes Handle → `BADF` |
+| 22 | `WIN_POLL(h,ev,timeout_ms)` | GUI | ja (bei `timeout ≠ 0`) | 1 = Event, 0 = keins |
+| 23 | `WIN_DESTROY(h)` | GUI | – | → 0 |
+| 24 | `WIN_SET_TITLE(h,title,len)` | GUI | – | auf 55 Byte gekürzt → 0 |
+| 25 | `CAP_REQUEST(cap)` | – | Prompt | genau ein Bit (sonst `INVAL`) → 1 oder `PERM` |
+| 26 | `LOG(msg,len)` | – | – | Serial `[TTOS][USER] [pid N] <msg>`, auf 256 Byte gekürzt → 0 |
+| **27** | **`TIME()`** | – | – | **neu:** Sekunden seit 1970-01-01 00:00:00, gerechnet aus `Rtc::now()` (lokale Zeit, keine Zeitzone, Schaltjahre nach Gregor). Liefert `Rtc::now` false → `IO`. |
+| ≥ 28 | – | – | – | `NOSYS` |
 
 ¹ Bei `OPEN` gilt `write`, sobald `flags` eines von `WRITE`, `CREATE`, `TRUNC` oder `APPEND` enthält.
 
-**Weitere Regeln:**
-- Pro Prozess gibt es `TTOS_FD_MAX` = 16 FDs. 0–2 sind Console bzw. Serial.
-- Jeder FD ≥ 3 besitzt einen eigenen Puffer (`kmalloc`, ≤ `FILE_MAX`), seinen Offset, seine Flags, ein Dirty-Bit und den normalisierten Pfad.
-- Der Puffer wird beim Freigeben genullt (Secure-Free des Heaps).
+**FD-Regeln (unverändert):** `TTOS_FD_MAX` = 16. 0–2 sind Console bzw. Serial. Jeder FD ≥ 3 hat einen eigenen Puffer (≤ `FILE_MAX`, `kmalloc`), Offset, Flags, Dirty-Bit und normalisierten Pfad. Beim Freigeben wird der Puffer genullt.
 
-### 4.5 Grenze Kernel ↔ User: Speicherzugriffe
+### 4.5 Grenze Kernel ↔ User: Speicherzugriffe (unverändert)
 
-1. Jeder User-Zeiger wird **vor** dem Zugriff geprüft: `as_is_user_range(as_current(), ptr, len, write)`, sonst `TTOS_ERR_FAULT`. Bei `len == 0` ist jeder Zeiger erlaubt.
-2. Eingaben werden **genau einmal** in Kernel-Puffer kopiert. Danach arbeitet der Kernel nur noch mit der Kopie (Schutz gegen TOCTOU).
-3. Strings kommen als (ptr, len):
-   - `len > TTOS_PATH_MAX-1` → `NAMETOOLONG`
-   - eingebettetes NUL → `INVAL`
-4. Ausgabe-Structs werden erst nach Erfolg geschrieben, und zwar vollständig, inklusive genullter Padding-Felder.
-5. Kernel-Stack-Budget pro Syscall: ≤ 2 KiB lokal. Größere Puffer kommen vom Heap.
+1. Jeder User-Zeiger wird **vor** dem Zugriff mit `as_is_user_range(as_current(), ptr, len, write)` geprüft, sonst `FAULT`. Bei `len == 0` ist jeder Zeiger erlaubt.
+2. Eingaben werden genau einmal in Kernel-Puffer kopiert (Schutz gegen TOCTOU).
+3. Strings kommen als (ptr, len): `len > TTOS_PATH_MAX-1` → `NAMETOOLONG`, eingebettetes NUL → `INVAL`.
+4. Ausgabe-Structs werden erst nach Erfolg geschrieben, vollständig und mit genulltem Padding.
+5. Kernel-Stack-Budget pro Syscall: ≤ 2 KiB lokal.
 
 ---
 
-## 5. Speicher, Initrd, VFS, TTFS, Treiber
+## 5. Speicher, Initrd, VFS, TTFS, Treiber (unverändert gegenüber Rev 3)
 
 ### 5.1 Speicher & Adressräume (`address_space.hpp` FROZEN, Owner kernel_core)
-
-- `Pmm`, `Vmm` und `Heap` behalten ihre bisherigen öffentlichen APIs unverändert.
-
-**User-Layout (untere Hälfte):**
 
 | Bereich | Adresse | Größe | Rechte |
 |---|---|---|---|
@@ -441,20 +502,20 @@ Die Funktion gibt den Frame zurück, der fortgesetzt werden soll. Das ist entwed
 | Stack | `USER_STACK_TOP` − 64 KiB bis `USER_STACK_TOP` | 64 KiB | RW+NX, darunter eine ungemappte Guard-Page |
 
 **Semantik der `as_*`-Funktionen:**
-- `as_map_anon` liefert genullte Frames, die dem Adressraum gehören.
-- `AS_WRITE|AS_EXEC` → `false` (W^X).
-- NX wird gesetzt, wenn `Vmm::nx_enabled()` gilt.
-- `as_unmap` nullt eigene Frames, bevor es sie freigibt.
-- `as_destroy` gibt eigene Frames und alle Page-Tables frei, aber **keine** Frames aus `as_map_phys`.
-- `as_activate` gleicht die PML4-Einträge 256–511 mit dem Kernel-PML4 ab.
-- `as_is_user_range` prüft Present, User und (bei `write`) Writable für jede Seite und `va+len ≤ USER_SPACE_END`, ohne Überlauf.
+- `as_map_anon` liefert genullte, eigene Frames.
+- `AS_WRITE|AS_EXEC` → `false`.
+- NX, wenn `Vmm::nx_enabled()` gilt.
+- `as_unmap` nullt eigene Frames vor der Freigabe.
+- `as_destroy` gibt eigene Frames und Page-Tables frei, aber keine Frames aus `as_map_phys`.
+- `as_activate` gleicht die PML4-Einträge 256–511 ab.
+- `as_is_user_range` prüft Present, User und (bei `write`) Writable für jede Seite, ohne Überlauf.
 
 ### 5.2 Initrd (`initrd.hpp` FROZEN, Owner sched_abi)
 
-- USTAR wird gelesen über `name` + `prefix`, Typ `0` bzw. `\0` als Datei, `5` als Verzeichnis. Andere Typen werden ignoriert.
-- Maximal 256 Einträge. Fehlende Eltern-Verzeichnisse werden ergänzt.
-- `data` zeigt in das Modul (HHDM, nur lesbar). Der Modulspeicher gehört nicht dem PMM.
-- Top-Level-Verzeichnisse der Initrd (in M5a `bin` und `share`) blenden gleichnamige TTFS-Pfade aus.
+- USTAR (`name`+`prefix`), Typ `0`/`\0` als Datei, `5` als Verzeichnis.
+- ≤ 256 Einträge, fehlende Eltern werden ergänzt.
+- `data` zeigt per HHDM in das Modul.
+- Top-Level-Verzeichnisse der Initrd (`bin`, `share`) blenden gleichnamige TTFS-Pfade aus.
 
 ### 5.3 Gemeinsame Pfad-Konventionen
 
@@ -471,84 +532,66 @@ Geschützte Pfade (weder `remove` noch `rename`): `/`, `/system`, `/apps`, `/hom
 1. **`normalize(cwd, path)`:**
    - `cwd` ist absolut.
    - `.`, `..` (nicht über `/` hinaus) und `//` werden aufgelöst.
-   - Ergebnis: absolut, ohne `/` am Ende (außer bei `/`).
-   - Leerer Pfad → `INVAL`. Zu lang → `NAMETOOLONG`. Eine Komponente > 63 → `NAMETOOLONG`.
-2. **Routing:** Ist die erste Komponente ein Top-Level-Verzeichnis der Initrd, geht der Zugriff an die Initrd. Sonst geht er an TTFS. Die **einzige** C++-Datei, die `ttfs_rust_*` aufruft, ist `kernel/fs/vfs.cpp`.
-3. **Initrd-Einträge:**
-   - nur lesbar: Schreiboperationen → `ROFS`
-   - `stat` liefert `read_only=1`, `in_initrd=1`, `inode_id=0`, `perms=USER_READ`
-4. **TTFS gesperrt:** TTFS-Pfade → `LOCKED`. `stat("/")` gelingt immer. `list("/")` liefert dann nur die Initrd-Verzeichnisse und `OK`.
+   - Ergebnis: absolut, ohne `/` am Ende (außer `/`).
+   - Leer → `INVAL`, zu lang → `NAMETOOLONG`, Komponente > 63 → `NAMETOOLONG`.
+2. **Routing:** Ist die erste Komponente ein Top-Level-Verzeichnis der Initrd, geht der Zugriff an die Initrd, sonst an TTFS. Nur `kernel/fs/vfs.cpp` ruft `ttfs_rust_*` auf.
+3. **Initrd-Einträge:** nur lesbar (Schreiben → `ROFS`). `stat` liefert `read_only=1`, `in_initrd=1`, `inode_id=0`, `perms=USER_READ`.
+4. **TTFS gesperrt:** TTFS-Pfade → `LOCKED`. `stat("/")` gelingt immer, `list("/")` liefert dann nur die Initrd-Verzeichnisse.
 5. **`list`:**
-   - Verzeichnisse zuerst, dann nach Name, ohne Groß-/Kleinschreibung.
-   - `/` vereint den TTFS-Root mit den Initrd-Verzeichnissen (bei gleichem Namen gewinnt die Initrd).
-   - Ist `max` zu klein: `out_count = max`, Rückgabe `OK` (abgeschnitten).
-6. **`read_all`:** Ist die Datei größer als `cap` → `TOOBIG`. Bei `cap > Länge` wird NUL angehängt.
+   - Verzeichnisse zuerst, dann nach Name ohne Groß-/Kleinschreibung.
+   - `/` vereint TTFS-Root und Initrd (bei gleichem Namen gewinnt die Initrd).
+   - Bei zu kleinem `max`: abgeschnitten, Rückgabe `OK`.
+6. **`read_all`:** Datei größer als `cap` → `TOOBIG`. Bei `cap > Länge` wird NUL angehängt.
 7. **`write_all`:**
    - Existiert die Datei, wird sie mit `ttfs_rust_overwrite` ersetzt.
-   - Sonst wird sie im Parent angelegt, mit `FILE` und `USER_READ|USER_WRITE`, unter `/home/vault` zusätzlich `VAULT_ENC`.
-   - Der Parent muss existieren (sonst `NOENT`).
-8. **`append`:** `read_all` + `write_all`, insgesamt ≤ `FILE_MAX` (sonst `TOOBIG`).
+   - Sonst wird sie angelegt (`FILE`, `USER_READ|USER_WRITE`, unter `/home/vault` zusätzlich `VAULT_ENC`).
+   - Fehlt der Parent → `NOENT`.
+8. **`append`:** insgesamt ≤ `FILE_MAX`, sonst `TOOBIG`.
 9. **`mkdir`:** `EXIST`, `NOENT`.
 10. **`remove`:** Datei oder leeres Verzeichnis, geschützte Pfade → `PERM`.
-11. **`rename`:** Quelle in der Initrd → `ROFS`, Ziel existiert → `EXIST`, Verzeichnis in den eigenen Teilbaum verschieben → `INVAL`.
-12. **`copy`:** nur Dateien. Die Quelle darf in der Initrd oder in TTFS liegen. Das Ziel wird wie bei `write_all` angelegt oder überschrieben.
+11. **`rename`:** Initrd-Quelle → `ROFS`, Ziel existiert → `EXIST`, Verschieben in den eigenen Teilbaum → `INVAL`.
+12. **`copy`:** nur Dateien. Die Quelle darf in Initrd oder TTFS liegen. Das Ziel wird wie bei `write_all` behandelt.
 13. **`initrd_file`:** Zugriff ohne Kopie für den ELF-Loader.
 14. **`change_password`:** reicht an `ttfs_rust_change_password` durch.
-15. **`strerror`:** liefert für jeden `TTOS_ERR_*` einen deutschen Text in ASCII, z. B. `"Zugriff verweigert"` oder `"Datei existiert nicht"`. Unbekannte Codes → `"Unbekannter Fehler"`.
-16. Die alte Inode-API (`lookup_path`, `list_dir`, `read_file`, `write_file`, `stats`, `unlock`, `lock`, `is_unlocked`, `init`) bleibt unverändert, mit neuen Semantiken gemäß §8. Neuer Code nutzt nur die Pfad-API.
+15. **`strerror`:** deutsche ASCII-Texte (z. B. `"Zugriff verweigert"`). Unbekannte Codes → `"Unbekannter Fehler"`.
+16. Die alte Inode-API bleibt unverändert. Neuer Code nutzt nur die Pfad-API.
 
-### 5.5 TTFS v2 (Owner rust_drivers): Format & Semantik
+### 5.5 TTFS v2 (Owner rust_drivers)
 
-**Warum v2:** In v1 ist die Nonce gleich der Blocknummer. Sobald ein Volume persistent ist, verschlüsselt jedes erneute Schreiben eines Blocks mit demselben Schlüssel und derselben Nonce. Bei ChaCha20-Poly1305 ist das ein Totalverlust: Die Plaintext-XORs werden sichtbar, und Tags lassen sich fälschen. Bisher gibt es keine persistenten v1-Volumes, weil v1 bei jedem Boot formatiert. Ein Formatwechsel kostet also nichts.
+Format und Semantik bleiben wie in Rev 3:
 
-**Layout (Blöcke à 4 KiB, insgesamt 256 = `Ata::BLOCK_COUNT`):**
+**Layout:**
 
 | Block | Inhalt |
 |---|---|
 | 0 | Superblock, Klartext |
-| 1 | Freispeicher-Bitmap |
-| 2–5 | Inode-Tabelle (64 × 256 B) |
-| 6 | Journal (reserviert, in M5a unbenutzt) |
-| 7–8 | Tag-Tabelle, Klartext: 256 Einträge à 32 B `{tag[16], gen u64 LE, reserved[8]}` |
-| 9–255 | Daten (247 Blöcke) |
+| 1 | Bitmap |
+| 2–5 | Inodes (64 × 256 B) |
+| 6 | Journal (reserviert) |
+| 7–8 | Tag-Tabelle |
+| 9–255 | Daten |
 
-**Superblock v2:**
-- Die Offsets aus `docs/TTFS_SPEC.md` gelten weiter.
-- `version = 2`.
-- Zusätzliche Felder:
-
-| Offset | Feld |
-|---|---|
-| `0x88` | `kdf_id u32` (1 = PBKDF2-HMAC-SHA256) |
-| `0x8C` | `kdf_iterations u32` (Standard 20 000) |
-| `0x90` | `tag_table_start u64` (= 7) |
-| `0x98` | `tag_table_blocks u64` (= 2) |
-| `0xA0` | `data_start u64` (= 9) |
-| `0xA8` | `sb_digest[32]` = SHA-256 über Bytes `0x00..0xA8` |
+**Superblock:** `version=2`, `kdf_id=1` (PBKDF2-HMAC-SHA256), `kdf_iterations=20000`, `tag_table_start=7`, `tag_table_blocks=2`, `data_start=9`, `sb_digest` = SHA-256 über die Bytes `0x00..0xA8`.
 
 **Kryptografie:**
-- Die Nonce eines Blocks ist `block_idx (u32 LE) ‖ gen (u64 LE)`. `gen` ist ein Schreibzähler für das ganze Volume. Beim Mount wird er auf `max(gen der Tag-Tabelle) + 1024` gesetzt, danach bei jedem Blockschreiben erhöht.
-- AAD = `block_idx` als u64 LE.
-- KEK = PBKDF2-HMAC-SHA256(Passwort, `kdf_salt`, `kdf_iterations`, 32 B).
-- Der VMK wird mit KEK und `master_nonce[0..12]` gewrappt (AEAD). Bei jedem Rewrap gibt es eine neue zufällige `master_nonce`.
-- Zufall: RDRAND, falls vorhanden. Sonst ein ChaCha20-DRBG, geseedet aus TSC-Jitter, Salt und Uptime.
+- Nonce = `block_idx (u32 LE) ‖ gen (u64 LE)`. `gen` wird beim Mount auf `max+1024` gesetzt und danach bei jedem Blockschreiben erhöht.
+- AAD = `block_idx` (u64 LE).
+- KEK = PBKDF2(Passwort, Salt, Iterationen).
+- Der VMK wird mit einer neuen zufälligen `master_nonce` pro Rewrap gewrappt.
 
-**Mount-Semantik von `ttfs_rust_init`:**
+**Mount-Semantik:**
 
 | Fall | Verhalten |
 |---|---|
-| Stealth | immer frisch formatiert, zufälliger VMK, sofort entsperrt, ausschließlich auf der RAM-Disk |
-| Normal: Block 0 komplett null oder ohne Magic | wird formatiert, Standard-Passwort `"ttos"`, Log `TTOS_TTFS_FORMAT reason=empty`, danach gesperrt |
-| Normal: Magic ok, `version=2`, Digest ok | Mount, gesperrt |
-| Normal: sonst (v1, Digest falsch) | **nicht** formatieren. Log `TTOS_TTFS_CORRUPT`. Das Volume gilt als nicht verfügbar: Unlock scheitert, alle Operationen → `IO`. Rückgabe trotzdem `true`. |
-
-`false` kommt nur zurück, wenn das Blockgerät fehlt.
+| Stealth | frisch formatiert, entsperrt, nur auf der RAM-Disk |
+| Normal, leer oder ohne Magic | formatieren, Passwort `"ttos"`, `TTOS_TTFS_FORMAT reason=empty`, danach gesperrt |
+| Normal, v2 mit gültigem Digest | Mount, gesperrt |
+| Normal, sonst | `TTOS_TTFS_CORRUPT`, alle Operationen → `IO`, Rückgabe trotzdem `true` |
 
 **Weitere Semantik:**
-- `ttfs_rust_lock` nullt den VMK.
-- `ttfs_rust_unlink` überschreibt freigegebene Blöcke verschlüsselt mit Nullen, bevor es die Bitmap freigibt (sicheres Löschen).
-- Zeitstempel sind in M5a `0`.
-- Grenzen: 64 Inodes, 12 direkte Blöcke pro Datei, also ≤ 48 KiB. Es gibt keine indirekten Blöcke und keine Absturzkonsistenz (bekannte Einschränkung).
+- `lock` nullt den VMK.
+- `unlink` überschreibt die Blöcke vor der Freigabe.
+- Grenzen: 64 Inodes, 12 direkte Blöcke, also ≤ 48 KiB. Kein Journal, keine Absturzkonsistenz.
 
 ### 5.6 Tastatur (normativ, `keyboard.hpp` FROZEN-Teile, Owner kernel_core)
 
@@ -567,12 +610,12 @@ Geschützte Pfade (weder `remove` noch `rename`): `/`, `/system`, `/apps`, `/hom
 | 51 | PAGE_DOWN |
 | 52 | INSERT |
 | 53 | DELETE |
-| 1C | ENTER (Ziffernblock) |
-| 1D | rechte Strg-Taste (→ `ctrl`) |
-| 38 | **AltGr** |
+| 1C | ENTER |
+| 1D | rechte Strg-Taste |
+| 38 | AltGr |
 
 - **F-Tasten:** F1–F10 = 3B–44, F11 = 57, F12 = 58.
-- **AltGr im DE-Layout:** Die Taste setzt **nicht** `alt`. Sie erzeugt diese Zeichen:
+- **AltGr im DE-Layout:** Die Taste setzt nicht `alt`. Sie erzeugt diese Zeichen:
 
 | Kombination | Zeichen |
 |---|---|
@@ -585,21 +628,20 @@ Geschützte Pfade (weder `remove` noch `rename`): `/`, `/system`, `/apps`, `/hom
 | AltGr++ | `~` |
 | AltGr+< | `\|` |
 
-  Das ist Pflicht, damit sich in TT-Code und TT-Term programmieren lässt.
-- **Auto-Repeat:** Typematic-Wiederholungen erzeugen weitere `pressed=true`-Events. Break-Codes erzeugen `pressed=false`.
-- **Strg:** Solange Strg gedrückt ist, ist `ch` der ungeshiftete Kleinbuchstabe der Taste.
-- **Spezialtasten:** Bei ihnen ist `ch = 0`.
-- **Nur ASCII:** `ch` liegt immer in 0x20–0x7E oder ist 0. Umlaut-Tasten liefern 0.
+- **Auto-Repeat:** erzeugt weitere `pressed=true`-Events. Break-Codes erzeugen `pressed=false`.
+- **Strg:** Solange Strg gedrückt ist, ist `ch` der ungeshiftete Kleinbuchstabe.
+- **Spezialtasten:** `ch = 0`.
+- **Nur ASCII:** `ch` liegt in 0x20–0x7E oder ist 0.
 
 ### 5.7 RTC, Timer, ATA
 
-- **`Rtc::now`:** konsistent gelesen (Update-in-Progress beachtet, zweimal lesen und vergleichen, BCD und 12h werden umgerechnet). QEMU läuft mit `-rtc base=localtime`.
-- **Timer:** unverändert, `Timer::ticks()` und `uptime_ms()` sind die Zeitquellen.
-- **ATA:** unverändert. Persistenz braucht `-M pc` und ein IDE-Primary-Master-Image (§11.2). Bei `q35` gibt es keine Legacy-IDE-Ports, dann fällt der Treiber auf die RAM-Disk zurück.
+- **`Rtc::now`:** konsistent gelesen (Update-in-Progress, BCD und 12h werden behandelt). QEMU läuft mit `-rtc base=localtime`. Ab M5b ist `Rtc::now` auch die Quelle für Syscall 27.
+- **Timer:** unverändert.
+- **ATA:** PIO auf dem Primary Master. `Ata::init(false)` lädt das Image in die RAM-Kopie (CR-1). Schreiben spiegelt auf die Disk, außer im Stealth-Modus. Kanonisch ist `-M pc`.
 
 ---
 
-## 6. Window-Server & TT-UI (Kernel-Toolkit, Owner wm)
+## 6. Window-Server & TT-UI (Kernel-Toolkit, Owner wm, unverändert gegenüber Rev 3)
 
 ### 6.1 Komponenten
 
@@ -607,95 +649,71 @@ Geschützte Pfade (weder `remove` noch `rename`): `/`, `/system`, `/apps`, `/hom
 |---|---|
 | `Compositor` | Pixel-Pipeline, Dirty-Rects, Dekorationen, Top-Bar, Dock, Overlays |
 | `Wm` (FROZEN-Fassade) | API für alle anderen Worker |
-| `ui.hpp` (FROZEN) | Basisklasse `App`, `Canvas`, Widgets, Text-Modelle |
+| `ui.hpp` (FROZEN) | `App`, `Canvas`, Widgets, Text-Modelle (nur Kernel) |
 
-Die öffentliche API, die `main.cpp` nutzt, bleibt stabil:
-- `Compositor::init`, `handle_key_event`, `tick_and_render`
-- `Framebuffer::init`, `width`, `height`, `bpp`, `pitch`
-- `Cursor::init`, `poll_and_update`
-
-Die bisher hart kodierten App-Inhalte (`draw_window_content`, die Files-Logik, `AppId`) **entfallen** aus dem Compositor. Sie ziehen nach `kernel/apps/` um (shell_ui).
+Die Ring-3-Bibliothek TT-UI (§7.6) ist davon **getrennt**. Sie zeichnet in die User-Surface und nutzt nur die Syscalls 19–24.
 
 ### 6.2 Fenstermodell
 
-- Höchstens `Wm::MAX_WINDOWS` = 16 Fenster. IDs sind global eindeutig, ≥ 1, und werden nicht wiederverwendet.
-- Zwei Arten von Fenstern:
-  - **Built-in-Fenster:** Sie hosten eine `App`. Pro `app_id` gibt es höchstens eine Instanz. Die Größe kommt aus der Registry. Mindestgröße des Inhalts: 320×200. Resize über einen 12×12-Griff unten rechts.
-  - **User-Fenster:** Sie hosten eine Surface (§6.5) und haben eine feste Größe.
-- Dekorationen zeichnet immer der Kernel: Titelleiste 36 px, Ampel-Buttons (Schließen, Minimieren, Maximieren), Schatten, Radius 10. Maximieren füllt den Bereich zwischen Top-Bar und Dock. User-Fenster lassen sich nur minimieren und schließen.
-- Ein Klick in ein Fenster holt es nach vorn und gibt ihm den Fokus.
+- Höchstens 16 Fenster. IDs sind global eindeutig, ≥ 1, und werden nicht wiederverwendet.
+- **Built-in-Fenster:** eine `App` pro `app_id`, Größe aus der Registry, Mindestgröße 320×200, Resize-Griff 12×12.
+- **User-Fenster:** Surface, feste Größe, lassen sich nur minimieren und schließen.
+- Dekorationen zeichnet der Kernel: Titelleiste 36 px, Ampel-Buttons, Schatten, Radius 10.
+- Ein Klick holt das Fenster nach vorn und gibt ihm den Fokus.
 
-**Lebenszyklus einer App:**
-1. `launch` → `AppInfo.create()`
-2. Fenster anlegen
-3. `on_create(win)`
-4. `paint`
-5. Beim Schließen: `on_close_request()`. Liefert die App `true`, wird das Fenster entfernt und das App-Objekt per `delete` freigegeben. `Window::close()` wird bis zum Ende des laufenden Callbacks aufgeschoben.
+**App-Lebenszyklus:** `launch` → `create()` → Fenster → `on_create` → `paint`. Beim Schließen `on_close_request()`; bei `true` wird die App per `delete` freigegeben. `Window::close()` wird bis zum Ende des Callbacks aufgeschoben.
 
 ### 6.3 Rendering
 
-- Höchstens 60 FPS (`Timer::consume_frame_tick`).
-- Pro Frame wird die Vereinigung aller beschädigten Bereiche neu gezeichnet. `App::paint` zeichnet immer den ganzen Inhalt, der `Canvas` schneidet auf Inhalt ∩ Schaden zu.
-- `on_tick` kommt alle 100 ms an jedes Fenster.
-- User-Surfaces liest der Compositor beim Rendern direkt über die HHDM, ohne Kopie. Tearing ist in M5a erlaubt.
+- Höchstens 60 FPS. Pro Frame wird die Vereinigung der Schäden neu gezeichnet.
+- `on_tick` alle 100 ms.
+- User-Surfaces liest der Compositor direkt über die HHDM. Tearing ist erlaubt.
 
 ### 6.4 Globale Shortcuts & Eingabe-Routing (normativ)
 
 | Taste | Aktion |
 |---|---|
 | `Alt+Space` | Spotlight ein/aus |
-| `Alt+Tab` | Fokus zum nächsten nicht minimierten Fenster |
+| `Alt+Tab` | nächstes nicht minimiertes Fenster |
 | `Alt+F4` | Schließ-Anfrage an das fokussierte Fenster |
 | `Ctrl+Alt+T` | `Wm::launch("term")` |
-| `F2` | Theme hell/dunkel (bestehendes Verhalten) |
-| `Esc` | schließt Spotlight oder Systemmenü, **nur** wenn eines davon offen ist |
+| `F2` | Theme hell/dunkel |
+| `Esc` | schließt Spotlight oder Systemmenü, nur wenn eines davon offen ist |
 
-F1 ist **nicht** mehr global belegt.
-
-**Priorität** (von oben nach unten):
-1. Berechtigungs-Popup: Es nimmt nur `Esc` an (= Ablehnen) und Mausklicks.
+**Priorität:**
+1. Berechtigungs-Popup (nur `Esc` = Ablehnen, und Mausklicks)
 2. Unlock-Dialog
 3. Spotlight
 4. globale Shortcuts
-5. fokussiertes Fenster: `App::on_key` bekommt nur `pressed`-Events. Ein User-Fenster bekommt `TTOS_EV_KEY_DOWN`.
+5. fokussiertes Fenster: `App::on_key` bekommt nur `pressed`-Events, ein User-Fenster bekommt `TTOS_EV_KEY_DOWN`
 
 **Maus:**
-- Events gehen an das Fenster unter dem Cursor.
-- Ein Drag, der im Inhalt beginnt, bleibt beim Fenster, bis die Taste losgelassen wird.
+- Events gehen an das Fenster unter dem Cursor. Ein Drag bleibt beim Fenster, in dem er begonnen hat.
 - Doppelklick: ≤ 400 ms und ≤ 4 px.
-- Mausrad: IntelliMouse-Handshake (Sample-Rate 200, 100, 80, dann ID 3 prüfen). Klappt der Handshake nicht, gibt es keine `WHEEL`-Events.
+- Mausrad über IntelliMouse. Es gibt kein `WHEEL`-Event für User-Fenster.
 
 ### 6.5 User-Fenster (Vertrag mit sched_abi)
 
-`WIN_CREATE` läuft so ab:
-1. `Wm::uwin_create(pid, desc, &phys, &pages, &info)`:
-   - Die Größe wird auf `TTOS_WIN_MIN/MAX` geklemmt.
-   - `stride_px = width`.
-   - Die Surface ist physisch zusammenhängend (`Pmm::alloc_pages`) und genullt.
-2. Die Syscall-Schicht wählt einen freien Slot (0–3) des Prozesses und ruft `as_map_phys(as, USER_SURFACE_BASE + slot·USER_SURFACE_SLOT, phys, pages, AS_WRITE)` auf.
+**`WIN_CREATE`:**
+1. `Wm::uwin_create` klemmt die Größe auf `MIN/MAX`, setzt `stride_px = width` und legt eine physisch zusammenhängende, genullte Surface an.
+2. Die Syscall-Schicht mappt die Surface in einen freien Slot (`as_map_phys`, `AS_WRITE`).
 3. Sie setzt `info.surface` und kopiert `info` zum User.
-4. Schlägt das Mapping fehl, folgt `Wm::uwin_destroy`, Rückgabe `NOMEM`.
+4. Schlägt das Mapping fehl: `uwin_destroy` und `NOMEM`.
 
 **Events:**
-- Pro Fenster gibt es einen Ring mit `TTOS_WIN_EVENT_QUEUE` = 64 Einträgen.
-- Folgen zwei `MOUSE_MOVE` direkt aufeinander, werden sie zusammengefasst (das letzte ersetzt das vorige).
-- Ist der Ring voll, fällt das **älteste** Event weg.
+- Ring mit 64 Einträgen pro Fenster. Aufeinanderfolgende `MOUSE_MOVE` werden zusammengefasst. Ist der Ring voll, fällt das älteste Event weg.
 - Koordinaten sind relativ zum Inhalt.
 - `FOCUS_IN/OUT` beim Fokuswechsel.
 - `REDRAW` nach einem Theme-Wechsel und nach dem Wiederherstellen aus dem Dock.
 
-**Schließen:** Ein Klick auf Schließen erzeugt `TTOS_EV_CLOSE`. Existiert das Fenster 5 s später noch, ruft wm `proc::kill(owner)` auf.
+**Schließen:** Ein Klick auf Schließen erzeugt `TTOS_EV_CLOSE`. Existiert das Fenster 5 s später noch, folgt `proc::kill(owner)`.
 
-**Zuständigkeiten beim Abbau:**
-- `uwin_destroy` gibt die Surface frei. Die Syscall-Schicht hat das Mapping vorher entfernt.
-- `proc_exited` räumt alles ab, was zur pid gehört.
+**Abbau:** `uwin_destroy` gibt die Surface frei, `proc_exited` räumt alles der pid ab. Neue Fenster starten kaskadiert ab (120, 80) in Schritten von +28 px.
 
-Die Startposition neuer Fenster ist kaskadiert ab (120, 80) in Schritten von +28 px.
+### 6.6 Berechtigungs-Popups
 
-### 6.6 Berechtigungs-Popups (Vertrag mit sched_abi und rust_drivers)
-
-- `prompt_open(pid, name, cap)` stellt ein Popup in eine FIFO-Warteschlange (≤ 8 Einträge, sonst `TTOS_ERR_LIMIT`) und gibt die Prompt-ID zurück.
-- Angezeigt wird immer nur ein Popup: modal, mittig, immer oberste Ebene. Inhalt:
+- `prompt_open(pid, name, cap)`: FIFO mit ≤ 8 Einträgen (sonst `LIMIT`).
+- Immer nur ein Popup sichtbar: modal, mittig, oberste Ebene. Inhalt:
 
 ```text
 <name> (PID <n>) moechte:
@@ -704,32 +722,24 @@ Berechtigung: <ttsb_cap_keyword(cap)>      Automatisch abgelehnt in <s> s
 [ Ablehnen ]  [ Erlauben ]
 ```
 
-- **Erlauben geht nur per Mausklick.** `Esc` lehnt ab, `Enter` wird ignoriert. So kann ein Tastendruck nicht versehentlich etwas freigeben.
-- Nach `TTOS_PROMPT_TIMEOUT_MS` (30 s) gilt das Popup als abgelehnt. Stirbt der Prozess, ebenfalls.
-- `prompt_state` liefert 0 (offen), 1 (erlaubt) oder 2 (abgelehnt). Ein endgültiger Zustand wird genau einmal ausgeliefert und danach freigegeben.
+- Erlauben geht nur per Maus. `Esc` lehnt ab, `Enter` wird ignoriert.
+- Nach 30 s oder wenn der Prozess stirbt, gilt das Popup als abgelehnt.
+- `prompt_state` liefert 0 (offen), 1 (erlaubt) oder 2 (abgelehnt). Ein endgültiger Zustand wird genau einmal ausgeliefert.
 - Log: `TTOS_PROMPT pid=<n> cap=<kw> result=<allow|deny|timeout>`.
 
 ### 6.7 Top-Bar, Dock, Overlays
 
-- **Top-Bar (28 px):**
-  - Links: das `[TT]`-Menü mit „Ueber TTOS“, „TT-Settings“, „Theme wechseln“ und „TTFS sperren“ (`Vfs::lock`). Daneben der Titel des fokussierten Fensters.
-  - Rechts:
-    - das Badge `STEALTH: RAM-ONLY` (violett) oder `TTFS: gesperrt` bzw. `TTFS: offen`
-    - `FW: --` in Grau (Platzhalter bis M6)
-    - die Schaltfläche `[AI]`, die `open_spotlight(nullptr)` aufruft
-    - die Uhr `HH:MM` aus `Rtc` (Fallback: Uptime)
-- **Dock:** Registry-Reihenfolge (§7.1), Glyphe und Farbe aus `AppInfo`, ein Punkt unter laufenden Apps. Ein Klick ruft `launch` auf und stellt ein minimiertes Fenster wieder her.
-- **Spotlight:**
-  - Ein `LineEdit` liefert bei jeder Änderung bis zu 8 Treffer über `apps::launcher_query`.
-  - ↑/↓ wählt aus, `Enter` ruft `launcher_activate` auf, `Esc` schließt.
-- **Toasts:** Wm::notify, oben rechts, 3 s, höchstens 4 gestapelt.
-- **Unlock-Dialog:** Er erscheint beim Boot, wenn TTFS gesperrt ist, und auf Anfrage über `show_unlock_dialog`. Das Passwortfeld wird nach Gebrauch genullt.
+- **Top-Bar (28 px):** `[TT]`-Menü, Titel des fokussierten Fensters, Badge Stealth bzw. TTFS-Zustand, `FW: --`, `[AI]` und die Uhr `HH:MM`.
+- **Dock:** Registry-Reihenfolge, ein Punkt unter laufenden Apps.
+- **Spotlight:** bis zu 8 Treffer, ↑/↓ wählt aus, `Enter` aktiviert, `Esc` schließt.
+- **Toasts:** oben rechts, 3 s, höchstens 4.
+- **Unlock-Dialog:** beim Boot, wenn TTFS gesperrt ist. Das Passwortfeld wird nach Gebrauch genullt.
 
 ---
 
-## 7. Apps
+## 7. Apps, Programme & Runtimes
 
-### 7.1 Registry & Dock-Reihenfolge (`registry.hpp` FROZEN, Owner shell_ui)
+### 7.1 Registry & Dock-Reihenfolge (`registry.hpp` FROZEN, unverändert)
 
 | Index | `id` | Titel | Glyphe | Standardgröße | Erweiterungen |
 |---|---|---|---|---|---|
@@ -741,213 +751,363 @@ Berechtigung: <ttsb_cap_keyword(cap)>      Automatisch abgelehnt in <s> s
 | 5 | `monitor` | TT-Monitor | `%` | 760×480 | – |
 | 6 | `settings` | TT-Settings | `*` | 640×460 | – |
 
-**Hinweis zu `ttsh`:** Die Endung steht bei `term` und bei `code`. `app_for_path` gibt den **ersten** Treffer in Registry-Reihenfolge zurück, also `term`. Ein Doppelklick führt das Skript aus, Bearbeiten geht über TT-Code.
+`app_for_path` liefert den ersten Treffer. Eine `.py`-Datei öffnet sich also in TT-Code und wird dort mit Run ausgeführt.
 
-### 7.2 Umfang der Built-in-Apps in M5a (Ring 0, pid 0, nur über `ui.hpp`, `wm.hpp`, `vfs.hpp`, `proc.hpp`, `kernel_rust.h`)
+### 7.2 Built-in-Apps (Ring 0)
 
-| App | Pflichtumfang M5a |
+Der Umfang aus Rev 3 bleibt erhalten:
+- **TT-Term:** Shell, Scrollback, Verlauf, Tab-Vervollständigung, Console-Prozesse, Ctrl+C/D/L
+- **TT-Code:** Editor, Hervorhebung, `Ctrl+S`/`Ctrl+N`, Pfadleiste, Rückfrage vor dem Schließen
+- **TT-Files:** Seitenleiste, Liste, Dateioperationen, Unlock-Hinweis
+- **TT-Sec:** Sandbox, Hash, Hex, Firewall-Platzhalter
+- **TT-AI:** Offline-Regelmodus
+- **TT-Monitor:** Prozesse, CPU, RAM, Fenster, Beenden
+- **TT-Settings:** Darstellung, Tastatur, TTFS, Ueber
+
+**Änderungen in M5b (shell_ui):**
+
+| App | Änderung |
 |---|---|
-| **TT-Term** | TT-Shell (§7.3), 500 Zeilen Scrollback, Verlauf mit ↑/↓, Tab-Vervollständigung für Befehle und Pfade. Vordergrundprozess mit Console: Zeilen gehen per `console_write_in` hinein, Ausgabe kommt per `console_read_out` (in `on_tick` und nach jeder Taste). Ctrl+C beendet per `proc::kill`, Ctrl+D schließt per `console_close_in`, Ctrl+L leert. `on_open_path`: Verzeichnis → `cd`, `*.elf` → ausführen, `*.ttsh` → Skript ausführen. |
-| **TT-Code** | `TextBuffer`-Editor mit Zeilennummern und Syntax-Hervorhebung für py, js/ts, c/h/cpp/hpp, rs, ttsh. `Ctrl+S` speichert über `Vfs::write_all`, `Ctrl+N` legt eine neue Datei an. Pfadleiste mit `LineEdit` zum Öffnen. Vor dem Schließen mit ungesicherten Änderungen kommt eine Rückfrage. Der Button `[ > Run ]` führt `.ttsh` in TT-Term aus und meldet bei `.py/.js/.ts` per `notify(WARN)` „Python/JS-Runtime folgt in M5b“. |
-| **TT-Files** | Seitenleiste mit Home, Projects, Documents, Vault, Apps, System, Programme (`/bin`), Share und Tmp. Listenansicht (Name, Typ, Größe, Badge „RO“ für Initrd). Doppelklick: Verzeichnis öffnen, `*.elf` → `Wm::launch("term", path)`, sonst `Wm::open_path`. Neuer Ordner, neue Datei, Umbenennen (Inline-`LineEdit`), Löschen mit Bestätigung, Kopieren und Einfügen. Ist TTFS gesperrt, erscheint ein Hinweis mit Button „Entsperren“ (`Wm::show_unlock_dialog`). |
-| **TT-Sec** | Tabs: **Sandbox** (pro Prozess die deklarierten und erteilten Capabilities als Keywords, mit Widerruf über `ttsb_resolve(pid,cap,false)`), **Hash** (SHA-256 von Text oder Datei per `ttcrypto_sha256`, hex), **Hex** (nur lesend, Datei ≤ 48 KiB, 16 Byte pro Zeile mit ASCII-Spalte, ELF- und TTFS-Magic farbig), **Firewall** (Platzhalter mit deaktivierten Bedienelementen, Text „Netzwerk-Stack folgt in Phase 6“). |
-| **TT-AI** | Chat-Ansicht mit regelbasiertem **Offline-Modus**: „oeffne <app>“, „dunkel“/„hell“, „starte <prog>“, „zeige prozesse“, „suche <text>“ (`launcher_query`), „hilfe“. Bei unbekanntem Text kommt eine freundliche Erklärung. Banner „Offline-Regelmodus – LLM folgt in Phase 6“. Nimmt ASSISTANT-Texte aus Spotlight entgegen. |
-| **TT-Monitor** | Prozesstabelle (`proc::list`: pid, Name, Zustand, CPU-Ticks, Speicher, Caps), CPU-Last als Sparkline (60 Werte, 1 pro s, aus `total_ticks`/`idle_ticks`), RAM (`Pmm`), Heap, Fensterliste (`Wm::list_windows`), Button „Beenden“ (`proc::kill`, nicht für pid 0). |
-| **TT-Settings** | **Darstellung** (Hell/Dunkel über `Wm::set_dark`), **Tastatur** (DE/US über `Keyboard::set_layout`), **TTFS** (Status, Sperren, Passwort ändern mit drei Passwort-`LineEdit`s über `Vfs::change_password` – danach werden alle Puffer genullt), **Ueber** (Version, Boot-Modus, RAM, Uptime, Bildschirm). |
+| **TT-Code** | `[ > Run ]` nach §7.5. Die Hinweistexte „folgt in M5b“ und „Ausfuehren nur fuer .ttsh in M5a“ entfallen. |
+| **TT-Term** | `on_open_path`: `*.py` → `python <pfad>`. Implizites Ausführen von `.py` nach §7.3. `help` nennt `python`. |
+| **TT-AI** | Die Regel „starte <prog>“ funktioniert auch mit `python`. Das Banner bleibt („LLM folgt in Phase 6“). |
+| **TT-Settings/Ueber** | zusätzlich eine Zeile `Python: MicroPython 1.24.1` |
 
 ### 7.3 TT-Shell (in TT-Term)
 
-**Eingebaute Befehle:**
+Die eingebauten Befehle aus Rev 3 bleiben unverändert: `help clear echo history pwd cd ls mkdir rm mv cp touch cat stat ps kill run open theme sysinfo date lock sha256 caps exit`.
 
-| Bereich | Befehle |
-|---|---|
-| Allgemein | `help`, `clear`, `echo <text> [> datei \| >> datei]`, `history` |
-| Verzeichnisse | `pwd`, `cd <pfad>`, `ls [-l] [pfad]`, `mkdir <p>`, `rm <p>`, `mv <a> <b>`, `cp <a> <b>`, `touch <p>` |
-| Dateien | `cat <p>`, `stat <p>` |
-| Prozesse | `ps`, `kill <pid>`, `run <prog\|pfad> [args]` |
-| Desktop | `open <pfad>`, `theme [hell\|dunkel]` |
-| System | `sysinfo`, `date`, `lock`, `sha256 <datei\|-t text>`, `caps <pid>`, `exit` |
+**Ausführungsregeln (Reihenfolge):**
+1. eingebauter Befehl
+2. Erstes Wort endet auf `.py` (ohne Groß-/Kleinschreibung) und die Datei existiert relativ zu cwd: Start von `/bin/python.elf <normalisierter Pfad> <restliche Argumente>`. **Neu in M5b.**
+3. Es existiert `/bin/<wort>.elf`: Start mit den Argumenten.
+4. sonst die Meldung `Unbekannter Befehl: <wort>`
 
 Weitere Regeln:
-- **Implizites Ausführen:** Ist das erste Wort kein eingebauter Befehl und existiert `/bin/<wort>.elf`, wird dieses Programm gestartet.
-- **Skripte:** Zeilen in `.ttsh` werden der Reihe nach ausgeführt. `#` leitet einen Kommentar ein.
-- **cwd:** Das Arbeitsverzeichnis gilt pro Terminal-Instanz und startet bei `/home`.
-- **Prompt:** `ttos:<cwd>$ `.
+- `.ttsh`-Skripte werden Zeile für Zeile ausgeführt, `#` leitet einen Kommentar ein.
+- cwd gilt pro Terminal und startet bei `/home`.
+- Prompt: `ttos:<cwd>$ `.
+- Argumente werden an Leerzeichen getrennt, es gibt keine Quotes (Grenze von `SPAWN`).
 
-### 7.4 Ring-3-Programme in `/bin` (Owner shell_ui, Quellen in `userspace/apps/<name>/`)
+### 7.4 Ring-3-Programme in `/bin`
 
-| Programm | Manifest-Caps | Verhalten |
+| Programm | Owner | Manifest-Caps | Verhalten |
+|---|---|---|---|
+| `selftest` | shell_ui | console gui fs_read fs_write proc sysinfo | automatischer Systemtest §11.4 (Prüfungen 1–21) |
+| `hello`, `sysinfo`, `spin`, `crash`, `writer`, `paint` | shell_ui | wie Rev 3 | unverändert |
+| `fpustress` | shell_ui | console | **neu**, FPU-Isolationstest (§11.5) |
+| `mathtest` | rust_drivers | console | **neu**, libm-Referenztest (§10.6). Exit 0 oder die Nummer des ersten fehlgeschlagenen Falls. |
+| `uidemo` | wm | gui | **neu**, zeigt alle TT-UI-Widgets: Label, Button-Zähler, Input mit Echo in die Textbox, Checkbox blendet den Canvas ein/aus, Progress per Timer (alle 100 ms), Canvas zum Malen. Exit beim Schließen. |
+| `python` | sched_abi | console gui fs_read fs_write sysinfo | **neu**, MicroPython (§7.7) |
+
+**`userspace/share/` (shell_ui):**
+- `README.txt` (um Python ergänzt)
+- `examples/hello.ttsh`
+- `python/selftest.py` (§11.4 Nr. 21)
+- `python/lib/mathutil.py`: `add(a,b)`, `mean(seq)`, `clamp(x,lo,hi)`
+- `python/examples/hallo.py` (Konsole: Name per `input()` einlesen, Begrüßung ausgeben)
+- `python/examples/ui_hello.py` (das Beispiel aus `docs/GUI_AND_APPS.md` §2, Texte in ASCII)
+- `python/examples/rechner.py` (Taschenrechner mit Buttons 0–9, + − × ÷, =, C und Anzeige-Label)
+- `python/examples/uhr.py` (Canvas-Analoguhr, Timer 1 s, Zeit aus `time.localtime()`)
+
+Alle Dateien sind ASCII.
+
+### 7.5 Run-Integration (Owner shell_ui)
+
+| Datei in TT-Code | Wirkung von `[ > Run ]` |
+|---|---|
+| `.ttsh` | wie Rev 3: ausführen in TT-Term |
+| `.py` | 1. Ungespeicherte Änderungen werden gespeichert (`Vfs::write_all`). Bei Fehler: `notify(ERROR, Vfs::strerror(rc))`, Abbruch. 2. Enthält der Pfad ein Leerzeichen: `notify(ERROR, "Pfad mit Leerzeichen wird nicht unterstuetzt")`, Abbruch. 3. `enqueue_term_command("python <pfad>")` und `Wm::launch("term")`. |
+| `.js`, `.ts` | `notify(WARN, "JavaScript-Runtime folgt in M5c")` |
+| sonst | `notify(INFO, "Ausfuehren nur fuer .ttsh und .py")` |
+
+Neue Dateien ohne Pfad müssen zuerst gespeichert werden. In diesem Fall öffnet sich die Pfadleiste wie bei `Ctrl+S`.
+
+**Hinweis für Nutzer:** `python` braucht für Dateizugriffe `fs_read`/`fs_write`. Beim ersten Zugriff pro Lauf erscheint ein Popup, weil Berechtigungen erst ab M7 dauerhaft gespeichert werden.
+
+### 7.6 TT-UI – Widget-Bibliothek für Ring 3 (`userspace/tt_ui/include/tt_ui.h` FROZEN, Implementierung wm)
+
+**Zweck:** eine deklarative, leichtgewichtige Widget-API für C-Programme. Das Python-Modul `tt_ui` (§7.7) und später QuickJS (M5c) nutzen sie ebenfalls. Der Header ist die vollständige Signaturliste. Hier steht das Verhalten.
+
+**Fenster & Lebenszyklus:**
+- `ttui_window_create` ruft `WIN_CREATE` auf und hält Handle, Surface-Zeiger, Größe und Theme. Bei einem Fehler wird `ttui_last_error()` gesetzt, Rückgabe `NULL`.
+- `ttui_close` ruft `WIN_DESTROY` auf. Das Objekt bleibt bis `ttui_window_destroy` gültig, alle anderen Aufrufe liefern danach `BADF`. Aus einem Callback heraus ist das sicher: Abgebaut wird nach dem Callback.
+- `TTOS_EV_CLOSE`: Ist `on_close` gesetzt und liefert `false`, bleibt das Fenster offen. Sonst folgt `ttui_close`. Der Kernel tötet den Prozess erst nach 5 s (§6.5), TT-UI reagiert also sofort.
+- Pro Prozess sind höchstens 4 Fenster möglich (Kernel-Grenze, sonst `LIMIT`).
+
+**Theme:**
+- `ttui_is_dark` kommt aus `ttos_sysinfo().theme_dark`. Es wird bei `create`, `REDRAW` und `FOCUS_IN` neu gelesen, ändert es sich, wird alles neu gezeichnet.
+- Die Farben `ttui_color(role)` sind 0xRRGGBB. Sie entsprechen den Kernel-Themes in `kernel/gui/theme.hpp`, die Werte werden in `userspace/tt_ui/src/` kopiert.
+
+**Widgets** (Koordinaten absolut im Inhalt, höchstens 64 pro Fenster):
+
+| Art | Größe | Verhalten |
 |---|---|---|
-| `selftest` | console gui fs_read fs_write proc sysinfo | automatischer Systemtest (§11.4), Exit-Code 0 = ok |
-| `hello` | console | gibt „Hallo von Ring 3! pid=N“ und alle argv aus, Exit 0 |
-| `sysinfo` | console sysinfo | gibt `ttos_sysinfo_t` und die Prozessliste formatiert aus |
-| `spin` | console | rechnet in einer Endlosschleife und gibt alle ~500 ms einen Punkt aus (Test für Präemption) |
-| `crash` | console | schreibt nach Adresse 0 (Test: Exit-Code −11, Kernel läuft weiter) |
-| `writer` | console fs_write | hängt eine Zeile an `/home/documents/log.txt` an. Demo für das Popup. |
-| `paint` | gui | 480×320-Fenster, ein Klick malt farbige Quadrate, `C` leert, bei `EV_CLOSE` folgt Exit. Zeigt den Weg über User-Fenster. |
+| Label | Textbreite × 16 | Text in `FG`, einzeilig, kein Umbruch |
+| Button | `width` (0 = Text + 24) × 28 | Klick = Down und Up auf demselben Button → `on_click`. Fokussiert: `Enter` oder Leertaste löst aus. Deaktiviert: `MUTED`, keine Callbacks. |
+| Input | `width` × 28 | Einzeilig, ≤ 255 Byte. Zeigt den Platzhalter in `MUTED`, solange es leer ist. Tasten: ←/→/Home/End/Backspace/Entf, druckbare `ch` einfügen. `Enter` → `on_submit`. Ein Klick setzt Fokus und Cursor. Horizontal gescrollt, wenn der Text zu lang ist. |
+| Checkbox | 16 + 8 + Textbreite × 28 | Klick oder fokussiert Leertaste schaltet um → `on_change`. Wert 0/1. |
+| Textbox | `width` × `height` | Mehrzeilig, nur lesbar, ≤ 8192 Byte (älteste Zeilen fallen weg). Umbruch an `\n` und an der Breite. `append` scrollt ans Ende. Scrollbar zum Ziehen und Klicken. |
+| Progress | `width` × 12 | 0–100, gefüllt in `ACCENT` |
+| Canvas | `width` × `height` | eigener Pixelpuffer (`malloc`). Zeichenfunktionen schneiden zu. `on_mouse` für DOWN/UP und MOVE bei gedrückter Taste, mit Canvas-Koordinaten. |
 
-`userspace/share/`: `README.txt` (Einführung, ASCII) und `examples/hello.ttsh` (Demo der Shell).
+**Fokus & Tastatur:**
+- `Tab` und Shift+`Tab` wechseln zwischen sichtbaren, aktiven Inputs, Buttons und Checkboxen.
+- Ein Klick auf eine leere Fläche nimmt den Fokus weg.
+- Der Fokus ist sichtbar als 2-px-Rahmen in `ACCENT`.
+- Tasten, die kein fokussiertes Widget verbraucht, gehen an `on_key`.
+
+**Text:**
+- Eingaben sind UTF-8 und werden so gespeichert.
+- Beim Rendern werden Umlaute umschrieben (ä→ae, ö→oe, ü→ue, Ä→Ae, Ö→Oe, Ü→Ue, ß→ss), andere Codepoints werden zu `?`.
+- `get_text` liefert die gespeicherten UTF-8-Bytes.
+
+**Rendering:**
+- Jede Änderung markiert das Widget als beschädigt.
+- Am Ende jeder Pump-Runde zeichnet TT-UI die beschädigten Widgets, vorher den Hintergrund `BG`, und ruft `WIN_PRESENT` mit dem umschließenden Rechteck auf.
+- Gezeichnet wird mit eigenem 8×16-Font (Kopie der Daten aus `kernel/gui/font.cpp`, nur 0x20–0x7E) und abgerundeten Buttons (Radius 6).
+- Gezeichnet wird nur außerhalb von Callbacks.
+
+**Event-Loop:**
+- `ttui_pump(timeout)`:
+  1. Es fragt alle offenen Fenster nicht blockierend ab und arbeitet ihre Events ab.
+  2. Danach sind fällige Timer dran (höchstens ein Aufruf pro Timer und Runde, verpasste Perioden werden übersprungen).
+  3. Gab es nichts zu tun und ist `timeout ≠ 0`, wartet es bis zum nächsten Timer oder Timeout:
+     - Bei genau einem offenen Fenster über `WIN_POLL(h, ev, t)`.
+     - Bei mehreren Fenstern über `ttos_sleep_ms(min(t, 10))` und eine neue Runde.
+  4. Kein Busy-Wait.
+- `ttui_run(win)` ruft `ttui_pump` wiederholt auf, mit Timeout bis zum nächsten Timer (ohne Timer: `TTOS_POLL_INFINITE`), bis `win` geschlossen ist.
+- Ein Aufruf von `run` oder `pump` aus einem Callback liefert `INVAL`.
+
+**Speicher:** nur `malloc`/`free` (libttos). `ttui_window_destroy` gibt alles frei.
+
+### 7.7 MicroPython-Runtime `/bin/python.elf` (Owner sched_abi)
+
+**Verzeichnis `userspace/runtimes/micropython/`:**
+
+| Pfad | Inhalt |
+|---|---|
+| `upstream/` | MicroPython v1.24.1, unverändert (§2.6) |
+| `port/mpconfigport.h` | Konfiguration (siehe unten) |
+| `port/mphalport.h`, `port/mphalport.c` | HAL: `mp_hal_stdout_tx_strn` → `ttos_write(1)`, `mp_hal_ticks_ms` → `ttos_uptime_ms`, `mp_hal_delay_ms` → `ttos_sleep_ms` |
+| `port/main.c` | `main(argc, argv)`: GC-Heap, Skript- und REPL-Modus, Exit-Codes |
+| `port/gccollect.c` | `gc_collect` über `gchelper` und Stack-Scan |
+| `port/file.c` | `open()` und Datei-Objekt, Import-Reader, `mp_import_stat` |
+| `port/modttos.c`, `port/modtime.c`, `port/modtt_ui.c` | die eingebauten Module (siehe unten) |
+| `port/qstrdefsport.h` | Port-Qstrs |
+| `app.manifest` | `name=python`, `caps=console,gui,fs_read,fs_write,sysinfo`, `description=MicroPython 1.24.1` |
+
+**Konfiguration (Pflicht):**
+- `MICROPY_CONFIG_ROM_LEVEL_CORE_FEATURES` als Basis, plus:
+  - `MICROPY_FLOAT_IMPL_DOUBLE`, `MICROPY_LONGINT_IMPL_MPZ`
+  - `MICROPY_PY_FSTRINGS=1`, `MICROPY_PY_BUILTINS_SET=1`, `MICROPY_PY_BUILTINS_FROZENSET=1`, `MICROPY_PY_BUILTINS_PROPERTY=1`
+  - `MICROPY_PY_BUILTINS_STR_UNICODE=1`, `MICROPY_PY_BUILTINS_INPUT=1`
+  - `MICROPY_PY_MATH=1`, `MICROPY_PY_SYS=1`, `MICROPY_PY_SYS_ARGV=1`, `MICROPY_PY_SYS_EXIT=1`, `MICROPY_PY_SYS_PATH=1`, `MICROPY_PY_GC=1`, `MICROPY_PY_MICROPYTHON=1`
+  - `MICROPY_ENABLE_COMPILER=1`, `MICROPY_ENABLE_GC=1`, `MICROPY_ENABLE_EXTERNAL_IMPORT=1`
+  - `MICROPY_ERROR_REPORTING_DETAILED`, `MICROPY_ENABLE_SOURCE_LINE=1`
+  - `MICROPY_STACK_CHECK=1` (Grenze 48 KiB, der User-Stack hat 64 KiB)
+  - `MICROPY_NLR_X64` (Standard auf x86-64)
+  - `MICROPY_USE_INTERNAL_ERRNO=1`, `MICROPY_ROM_TEXT_COMPRESSION=0`
+  - `MICROPY_PY_THREAD=0`, `MICROPY_PY_IO=0` (`open` stellt der Port, siehe unten)
+- `sys.platform == "ttos"`.
+- GC-Heap: 4 MiB per `ttos_mmap_anon`. Schlägt das fehl, gibt es eine Meldung auf fd 2 und Exit 3.
+
+**Aufruf & Exit-Codes:**
+
+| Aufruf | Verhalten |
+|---|---|
+| `python <datei.py> [args…]` | Pfad normalisiert relativ zu `/home`. Die Datei wird ganz gelesen (≤ 48 KiB) und als `__main__` ausgeführt. `sys.argv = [pfad, args…]`. |
+| `python` | **REPL**, zeilenbasiert über `ttos_readline`. Prompts `>>> ` und `... ` (Fortsetzung bei offenen Blöcken), Ausdrücke werden ausgegeben. EOF (Ctrl+D in TT-Term) → Exit 0. `sys.argv = [""]`. |
+| Exit-Codes | 0 = normal. `SystemExit(n)` → n. Unbehandelte Exception → Traceback auf fd 2, Exit 1. Skript nicht lesbar → Meldung auf fd 2 (`ttos_strerror`), Exit 2. |
+
+**Import:**
+- `sys.path = [<Verzeichnis des Skripts> | "/home", "/home/lib", "/share/python/lib"]`.
+- `mp_import_stat` nutzt `ttos_stat`. Module werden als Quelltext geladen (`.py`), es gibt keine `.mpy`.
+
+**Eingebaute Module:**
+
+| Modul | API |
+|---|---|
+| `builtins` | Standard der Konfiguration, dazu `open(path, mode="r")` mit den Modi `r w a rb wb ab`. Das Datei-Objekt hat `read([n])`, `readline()`, `readlines()`, `write(s)`, `close()`, `__enter__`/`__exit__` und Iteration über Zeilen. Textmodus liefert `str` (UTF-8), Binärmodus `bytes`. `input([prompt])` liest über `ttos_readline`. |
+| `sys` | `argv`, `path`, `exit`, `platform`, `version`, `implementation`, `stdout.write`, `stderr.write` |
+| `math` | Standard von MicroPython (nutzt libm, §10.6) |
+| `gc`, `micropython` | Standard |
+| `time` | `time()` → int aus `ttos_time()` (bei Fehler `OSError`), `ticks_ms()`, `ticks_diff(a,b)`, `sleep(s)` (float erlaubt), `sleep_ms(ms)`, `localtime([secs])` → `(year, month, mday, hour, minute, second, weekday 0=Mo, yearday)` |
+| `ttos` | `getpid()`, `uptime_ms()`, `log(msg)`, `sysinfo()` → dict (`uptime_ms mem_total mem_used heap_total heap_used proc_count cpu_load_permille screen_w screen_h stealth ttfs_unlocked theme_dark version`), `procs()` → Liste von dicts (`pid parent state name cpu_ticks mem_bytes`), `listdir(path="/home")` → Liste von Namen (vollständig über READDIR-Schleife), `stat(path)` → dict (`size type("file"\|"dir") read_only`), `mkdir(path)`, `remove(path)`, `rename(a, b)`, `cap_request(keyword)` → bool |
+| `tt_ui` | siehe unten |
+
+Fehler aus Syscalls werden zu `OSError(code, ttos_strerror(code))`.
+
+**Python-API `tt_ui`** (bindet §7.6, Signaturen normativ, Keyword-Argumente erlaubt):
+
+```text
+tt_ui.Window(title="TT-UI", width=360, height=220)            -> Window
+  Window.add_label(text, x=0, y=0)                             -> Widget
+  Window.add_button(text, x=0, y=0, on_click=None, width=0)    -> Widget      on_click()
+  Window.add_input(placeholder="", x=0, y=0, width=200, on_submit=None) -> Widget  on_submit(text)
+  Window.add_checkbox(text, x=0, y=0, on_change=None)          -> Widget      on_change(checked: bool)
+  Window.add_textbox(x=0, y=0, width=200, height=100)          -> Widget
+  Window.add_progress(x=0, y=0, width=200)                     -> Widget
+  Window.add_canvas(x=0, y=0, width=200, height=100, on_mouse=None) -> Canvas  on_mouse(kind, x, y, buttons)  kind in "down"|"up"|"move"
+  Window.on_key(callback)        callback(key: int, ch: str, mods: int)
+  Window.on_close(callback)      callback() -> bool (False = offen lassen)
+  Window.every(ms, callback)     -> timer_id                    callback()
+  Window.cancel(timer_id)
+  Window.set_title(text) · Window.close() · Window.run() · Window.is_dark() · Window.width · Window.height
+Widget: set_text(s) · get_text() -> str · append(s) · clear() · set_value(n) · get_value() -> int
+        show() · hide() · enable() · disable() · focus()
+Canvas(Widget): clear(color=None) · pixel(x,y,color) · rect(x,y,w,h,color) · line(x0,y0,x1,y1,color) · text(x,y,s,color=None)
+tt_ui.pump(timeout_ms=0) -> int
+Konstanten: KEY_ENTER KEY_ESCAPE KEY_TAB KEY_BACKSPACE KEY_UP KEY_DOWN KEY_LEFT KEY_RIGHT (= TTOS_KEY_*),
+            MOD_SHIFT MOD_CTRL MOD_ALT, Farbrollen BG FG MUTED ACCENT PANEL OK WARN DANGER und color(role) -> int
+```
+
+- Farben sind `int` 0xRRGGBB. `color=None` steht für die Theme-Farbe `FG` bzw. `PANEL`.
+- Die Docs-Methode `label.set_text(...)` und `input_box.get_text()` funktionieren damit unverändert.
+- **GC-Sicherheit:** Offene Fenster liegen in einer Root-Pointer-Liste (`MP_REGISTER_ROOT_POINTER`). Jedes Window-Objekt hält seine Widgets und Callbacks. Ein Fenster wird erst nach `close` aus der Liste entfernt.
+- **Callbacks:**
+  - Jeder Aufruf läuft unter `nlr_push`. Bei einer Exception wird der Traceback auf fd 2 ausgegeben, und die Schleife läuft weiter.
+  - `SystemExit` im Callback schließt alle Fenster und beendet den Prozess mit dem Code.
+- Endet ein Skript mit offenen Fenstern ohne `run()`, werden die Fenster geschlossen.
+
+### 7.8 Bekannte Einschränkungen M5b (bewusst)
+
+- Python ohne `re`, `json`, `os`, `socket`, Threads und `.mpy`. Skripte und Dateien ≤ 48 KiB.
+- Kein KeyboardInterrupt: Ctrl+C in TT-Term beendet den Prozess.
+- Berechtigungs-Popups bei jedem Python-Lauf, der Dateien liest oder schreibt (M7: dauerhafte Rechte).
+- TT-UI ohne Mausrad, Layout-Manager und Unicode-Font.
+- Die Built-in-Apps bleiben in Ring 0.
 
 ---
 
-## 8. Grenze C++ ↔ Rust (`abi/kernel_rust.h` FROZEN)
+## 8. Grenze C++ ↔ Rust (`abi/kernel_rust.h` FROZEN, unverändert)
 
 ### 8.1 Regeln
 
-- R1 bis R6 aus dem Header gelten unverändert: einziger Definierer, keine weak-Symbole, keine User-Zeiger, (ptr, len)-Strings, nicht blockierend, ohne Allokation, ohne Locks (dank E5), `TTOS_ERR_*` als Fehlercodes, Spiegelung in `abi.rs`. Dazu kommen:
-- **R7:** Nur `kernel/fs/vfs.cpp` ruft `ttfs_rust_*` auf. `ttsb_*` und `ttcrypto_*` dürfen die in §8.2 genannten Aufrufer nutzen.
-- **R8:** Der Rust-Panic-Handler schreibt `TTOS_PANIC rust: <datei>:<zeile>` über `ttos_k_log` und hält dann mit `cli; hlt` an. Kein Export darf absichtlich in Panic laufen. Indizes werden geprüft, `unwrap` auf Eingaben ist verboten.
-- **R9:** Jeder Export prüft Null-Zeiger und Längen. Bei `ptr == NULL && len > 0` gibt er `TTOS_ERR_INVAL` bzw. 0/false zurück.
-- **R10:** Typen-Mapping:
-
-| C | Rust |
-|---|---|
-| `bool` | `bool` |
-| `size_t` | `usize` |
-| `uintN_t`/`intN_t` | `uN`/`iN` |
-| `const uint8_t*` | `*const u8` |
-| Out-Struct | `*mut T` mit `#[repr(C)]` |
-
-- **R11:** Es gibt genau einen globalen Zustand pro Modul, im `SyncCell`-Muster (bestehend). Kein `static mut`. Schlüsselmaterial wird nach Gebrauch genullt (volatile Writes).
+- **R1–R6** aus dem Header gelten: einziger Definierer, keine weak-Symbole, keine User-Zeiger, (ptr, len)-Strings, nicht blockierend, ohne Allokation, ohne Locks (E5), `TTOS_ERR_*` als Fehlercodes, Spiegelung in `abi.rs`.
+- **R7:** Nur `kernel/fs/vfs.cpp` ruft `ttfs_rust_*` auf.
+- **R8:** Der Panic-Handler schreibt `TTOS_PANIC rust: <datei>:<zeile>` und hält mit `cli; hlt` an. Kein `unwrap` auf Eingaben.
+- **R9:** Null-Zeiger und Längen werden geprüft.
+- **R10:** Typen-Mapping: `bool`↔`bool`, `size_t`↔`usize`, `uintN_t`↔`uN`, Out-Structs als `#[repr(C)]`.
+- **R11:** genau ein `SyncCell`-Zustand pro Modul. Schlüsselmaterial wird volatil genullt.
+- **R12 (neu):** Der Rust-Code bleibt FPU-frei (E12). Das Target-Feature `-sse,-sse2` bleibt, Gleitkommatypen sind im Crate verboten.
 
 ### 8.2 Funktionstabelle
 
 | Funktion(en) | Implementiert in | Aufgerufen von | Kontext |
 |---|---|---|---|
-| `ttfs_rust_init/is_unlocked/unlock/lock/get_stats/lookup_path/list_dir/read_file/write_file` (A.1) | `rust_modules/ttfs` | `vfs.cpp` | pid 0 oder Syscall |
-| `ttfs_rust_stat/lookup_child/overwrite/unlink/rename/change_password/was_formatted` (A.2) | `rust_modules/ttfs` | `vfs.cpp` | pid 0 oder Syscall |
+| `ttfs_rust_*` (A.1, A.2) | `rust_modules/ttfs` | `vfs.cpp` | pid 0 oder Syscall |
 | `ttsb_init` | `rust_modules/sandbox` | `kmain` | Boot |
 | `ttsb_proc_register/unregister` | `rust_modules/sandbox` | `kernel/proc` | pid 0 oder Syscall |
 | `ttsb_check`, `ttsb_cap_for_path` | `rust_modules/sandbox` | `kernel/syscall` | Syscall |
-| `ttsb_resolve` | `rust_modules/sandbox` | `kernel/syscall` (Ergebnis eines Prompts), `kernel/proc` (Vorab-Freigabe für den Selftest), TT-Sec (Widerruf) | pid 0 oder Syscall |
-| `ttsb_granted/declared` | `rust_modules/sandbox` | `kernel/proc` (`list`), TT-Sec, TT-Monitor | pid 0 oder Syscall |
-| `ttsb_cap_describe/keyword` | `rust_modules/sandbox` | `kernel/gui` (Popup), TT-Sec, TT-Monitor, TT-Shell | pid 0 |
-| `ttcrypto_sha256` | `rust_modules/crypto` | TT-Sec, TT-Shell, Rust-intern | pid 0 |
-| `c_block_read/write` (B) | `kernel/drivers/ata.cpp` (besteht) | Rust TTFS | – |
-| `ttos_k_log`, `ttos_k_uptime_ms` (B) | `kernel/rust_glue.cpp` (kernel_core) | Rust | – |
+| `ttsb_resolve` | `rust_modules/sandbox` | `kernel/syscall`, `kernel/proc` (Vorab-Freigabe Selftest, §9.4), TT-Sec | pid 0 oder Syscall |
+| `ttsb_granted/declared` | `rust_modules/sandbox` | `kernel/proc`, TT-Sec, TT-Monitor | pid 0 oder Syscall |
+| `ttsb_cap_describe/keyword` | `rust_modules/sandbox` | `kernel/gui`, TT-Sec, TT-Monitor, TT-Shell | pid 0 |
+| `ttcrypto_sha256` | `rust_modules/crypto` | TT-Sec, TT-Shell | pid 0 |
+| `c_block_read/write` (B) | `kernel/drivers/ata.cpp` | Rust TTFS | – |
+| `ttos_k_log`, `ttos_k_uptime_ms` (B) | `kernel/rust_glue.cpp` | Rust | – |
 
-**Rückgabe-Semantik der A.1-Funktionen in M5a:**
-- `ttfs_rust_read_file` liefert `min(size, max_len)` Bytes, bei Fehlern `TTOS_ERR_*` (`LOCKED`, `NOENT`, `ISDIR`).
-- `ttfs_rust_write_file` liefert 0, wenn der Name existiert, der Parent kein Verzeichnis ist oder ein Fehler auftritt.
-- `ttfs_rust_lookup_path` erwartet absolute TTFS-Pfade, `/` liefert 1.
-- `list_dir` sortiert nicht (das übernimmt `Vfs`).
+**Rückgabe-Semantik der A.1-Funktionen (unverändert):**
+- `read_file` → `min(size,max)` oder `TTOS_ERR_*`
+- `write_file` → 0 bei Fehler
+- `lookup_path` → `/` = 1
+- `list_dir` sortiert nicht
 
-### 8.3 `rust_modules/abi.rs` (einzige Quelle für ABI-Typen in Rust)
+### 8.3 `rust_modules/abi.rs` und 8.4 Crate-Struktur
 
-**Inhalt:**
-- alle `TTOS_ERR_*`, `TTOS_PATH_MAX`, `TTOS_NAME_MAX`, `TTOS_FILE_MAX`
-- `TTOS_CAP_*`, `TTOS_CAP_AUTO_GRANT`, `TTSB_ALLOW/DENY/ASK`, `TTOS_PROMPT_TIMEOUT_MS`
-- `TTOS_FT_*`, `TTOS_PERM_*`
-- `#[repr(C)] TtfsStats` (64 B) und `TtfsNode` (96 B)
-
-Größen werden per `const _: () = assert!(size_of::<T>() == N)` geprüft, Feld-Offsets per `core::mem::offset_of!`.
-
-`ttfs/mod.rs` nutzt diese Typen. Die bisherigen eigenen Duplikate `TtfsStats` und `VfsDirEntry` in `ttfs` entfallen.
-
-### 8.4 Crate-Struktur
-
-| Datei | Inhalt |
-|---|---|
-| `lib.rs` | `#![no_std]`, Module `abi`, `klog`, `crypto`, `ttfs`, `sandbox`, Panic-Handler (R8) |
-| `klog.rs` | Wrapper um `ttos_k_log` und `ttos_k_uptime_ms` |
-| `crypto/mod.rs` | ChaCha20 und Poly1305 (aus `ttfs` verschoben), SHA-256, HMAC-SHA256, PBKDF2-HMAC-SHA256, Export `ttcrypto_sha256` |
-| `ttfs/mod.rs` (+ Untermodule nach Bedarf) | TTFS v2 |
-| `sandbox/mod.rs` | Policy-Engine (§9) |
-
-`net_sec/` bleibt in M5a leer.
+Unverändert gegenüber Rev 3:
+- `abi.rs` ist die einzige Quelle der ABI-Typen in Rust. Größen werden per `const assert` geprüft.
+- `lib.rs` bindet die Module `abi klog crypto ttfs sandbox` ein. `net_sec/` bleibt leer.
+- In M5b wird **kein** Rust-Code geändert.
 
 ---
 
 ## 9. Sandbox & Security
 
-### 9.1 Policy von `ttsb_check(pid, cap)`, Reihenfolge der Prüfungen
+### 9.1 Policy von `ttsb_check(pid, cap)` (unverändert)
 
 | # | Bedingung | Ergebnis |
 |---|---|---|
 | 1 | `pid == 0` | ALLOW |
-| 2 | `cap` ist nicht genau ein Bit aus `TTOS_CAP_ALL_DEFINED` | DENY |
+| 2 | nicht genau ein Bit aus `TTOS_CAP_ALL_DEFINED` | DENY |
 | 3 | pid unbekannt | DENY |
-| 4 | `cap ∈ {NET, FS_SYSTEM}` (M5a) | DENY |
-| 5 | nicht im Manifest deklariert | DENY |
+| 4 | `cap ∈ {NET, FS_SYSTEM}` | DENY |
+| 5 | nicht deklariert | DENY |
 | 6 | erteilt | ALLOW |
 | 7 | abgelehnt | DENY |
 | 8 | sonst | ASK |
 
-- Beim Registrieren wird `deklariert ∩ AUTO_GRANT` sofort erteilt.
-- `ttsb_resolve(pid,cap,true)` erteilt und entfernt die Ablehnung. `ttsb_resolve(pid,cap,false)` lehnt ab und widerruft eine Erteilung.
-- Entscheidungen gelten so lange, wie der Prozess lebt.
-- Kindprozesse erben **nichts**. Es gilt ihr eigenes Manifest.
-- Der Tabellenplatz hat `MAX_PROCS` = 32 Einträge (pid, Name, deklariert, erteilt, abgelehnt).
+- Beim Registrieren wird `deklariert ∩ AUTO_GRANT` (CONSOLE, GUI, SYSINFO) sofort erteilt.
+- `resolve(true)` erteilt, `resolve(false)` lehnt ab bzw. widerruft.
+- Entscheidungen gelten so lange, wie der Prozess lebt. Kinder erben nichts.
+- `MAX_PROCS` = 32.
 
-### 9.2 Manifest-Grammatik (`bin/<name>.manifest`)
+### 9.2 Manifest-Grammatik (unverändert)
 
-- ASCII, höchstens 1024 Byte, eine Zeile `key=value` pro Eintrag, `#` leitet einen Kommentar ein. Leerzeichen um Schlüssel und Wert werden ignoriert.
-- Schlüssel:
-  - `name`: höchstens 31 Zeichen
-  - `caps`: durch Kommas getrennte Keywords `console gui fs_read fs_write fs_system proc sysinfo net vault`
-  - `description`
-- Unbekannte Schlüssel oder Keywords werden ignoriert und per `ttos_k_log` geloggt.
-- Ohne Manifest gilt nur `TTOS_CAP_CONSOLE`.
-- Das Parsen übernimmt **Rust** (`ttsb_proc_register`).
+- ASCII, ≤ 1024 Byte, `key=value`, `#` leitet einen Kommentar ein.
+- Schlüssel: `name` (≤ 31), `caps` (Keywords `console gui fs_read fs_write fs_system proc sysinfo net vault`), `description`.
+- Unbekanntes wird geloggt und ignoriert. Ohne Manifest gilt nur CONSOLE.
+- Geparst wird in Rust.
 
-### 9.3 Zuordnung Pfad → Capability (`ttsb_cap_for_path`, präzisiert, Änderung A1)
+### 9.3 Zuordnung Pfad → Capability (unverändert)
 
 | Normalisierter Pfad | lesen | schreiben |
 |---|---|---|
-| `/home/vault` und darunter | VAULT | VAULT |
+| `/home/vault…` | VAULT | VAULT |
 | `/system…`, `/models…` | FS_SYSTEM | FS_SYSTEM |
 | `/home…`, `/tmp…` | FS_READ | FS_WRITE |
-| alle übrigen Pfade (`/`, `/apps…`, `/bin…`, `/share…`, neue Top-Level-Pfade) | FS_READ | **FS_SYSTEM** |
+| alle übrigen (`/`, `/apps…`, `/bin…`, `/share…`, …) | FS_READ | FS_SYSTEM |
 
-Die Prüfung arbeitet mit Komponenten: `/homex` ist **nicht** `/home`. Daraus folgt: Ring-3-Programme können in M5a nur unter `/home` und `/tmp` schreiben.
+Die Prüfung arbeitet mit Komponenten: `/homex` ist **nicht** `/home`.
 
 ### 9.4 Ablauf bei Syscalls mit Prompt (Owner sched_abi)
 
-1. Die benötigte `cap` wird bestimmt (§4.4), dann `r = ttsb_check(pid, cap)`.
+1. `cap` bestimmen, dann `r = ttsb_check(pid, cap)`.
 2. Das Ergebnis entscheidet:
-   - `ALLOW`: Die Aktion wird ausgeführt.
-   - `DENY`: Rückgabe `TTOS_ERR_PERM`.
-   - `ASK` ohne offenen Prompt im Neustart-Kontext: `id = Wm::prompt_open(pid, name, cap)`.
-     - Liefert der Aufruf `id < 0`, wird `TTOS_ERR_PERM` zurückgegeben, ohne die Entscheidung zu speichern.
-     - Sonst werden `prompt_id` und `prompt_cap` gemerkt, und der Syscall blockiert (E7).
-3. Beim Neustart mit offenem Prompt: `s = Wm::prompt_state(id)`.
-   - `0` → weiter blockieren.
-   - `1` → `ttsb_resolve(pid,cap,true)`, Prompt-Kontext löschen, weiter mit Schritt 1.
-   - `2` → `ttsb_resolve(pid,cap,false)`, Kontext löschen, Rückgabe `TTOS_ERR_PERM`.
-4. `boot_selftest` gibt nach dem Spawn alle deklarierten Caps des Selftests per `ttsb_resolve(...,true)` vorab frei. Das ist eine Entscheidung des Kernels, kein Popup.
+   - `ALLOW`: ausführen.
+   - `DENY`: `PERM`.
+   - `ASK` ohne offenen Prompt: `Wm::prompt_open`. Bei `id < 0` → `PERM`. Sonst blockieren (E7).
+3. Beim Neustart: `prompt_state`.
+   - 0 → weiter blockieren.
+   - 1 → `resolve(true)`, weiter mit Schritt 1.
+   - 2 → `resolve(false)`, `PERM`.
+4. **Vorab-Freigabe im Selftest-Modus (erweitert in M5b):**
+   - Nur wenn der Kernel mit `selftest=1` gestartet wurde.
+   - `boot_selftest` gibt dem Selftest alle deklarierten Caps per `ttsb_resolve(pid, cap, true)` frei, Bit für Bit.
+   - **Neu:** Jeder Prozess, der danach von einem Prozess aus dem Selftest-Baum gestartet wird, gehört ebenfalls zum Baum (internes Task-Flag, wird bei `spawn` vererbt). Er bekommt direkt nach `ttsb_proc_register` dieselbe Vorab-Freigabe seiner **eigenen** deklarierten Caps. Log: `TTOS_PROC_PREGRANT pid=<n> caps=0x<hex>`.
+   - Damit laufen `python` und `mathtest` im Headless-Test ohne Popup. Außerhalb von `selftest=1` gibt es keine Vorab-Freigabe.
 
 ### 9.5 Invarianten (alle Worker)
 
-- **Speicherrechte:** W^X für User-Seiten. Kernel-ELF: `.text` RX, `.rodata` R, `.data/.bss` RW+NX. NX überall dort, wo nicht ausgeführt wird. SMEP, falls die CPU es kann.
-- **User-Zeiger:** nur über §4.5. Kein Kernel-Zeiger und keine Kernel-Adresse erreicht Ring 3.
-- **Speicher nullen:** Neue User-Frames sind genullt. Freigegebene Frames, Kernel-Stacks, Datei-Puffer und Passwort-Puffer werden genullt. Der VMK wird beim Sperren genullt.
-- **Stealth:** Es wird kein einziger Block auf Disk geschrieben (`Ata::is_write_blocked`, TTFS nur auf der RAM-Disk).
-- **Popups:** Nur der Kernel zeichnet sie. Sie liegen immer oben, und Erlauben geht nur per Maus.
-- **ELF-Loader:**
-  - Pflicht: `ET_EXEC`, `EM_X86_64`, `ELFCLASS64`, Little Endian.
-  - `PT_LOAD` liegt komplett in `[0x400000, 0x400000+16 MiB)`. `p_filesz ≤ p_memsz`. Kein Segment hat `PF_W` und `PF_X` zugleich. `e_entry` liegt in einem ausführbaren Segment.
-  - `PT_INTERP` und `PT_DYNAMIC` werden abgelehnt.
-  - Alle Offsets werden auf Überlauf geprüft.
-  - Jeder Verstoß → `TTOS_ERR_NOEXEC`.
+- **Speicherrechte:** W^X für User-Seiten. Kernel-ELF: `.text` RX, `.rodata` R, `.data/.bss` RW+NX. SMEP, falls verfügbar.
+- **User-Zeiger:** nur über §4.5. Keine Kernel-Adresse erreicht Ring 3.
+- **Speicher nullen:** Neue User-Frames, freigegebene Frames, Kernel-Stacks, **FPU-Seiten**, Datei-Puffer, Passwort-Puffer und der VMK beim Sperren werden genullt.
+- **FPU-Isolation (neu):** Kein Task kann Register-Inhalte eines anderen Tasks lesen (E12.5).
+- **Stealth:** Kein Block wird auf Disk geschrieben.
+- **Popups:** Nur der Kernel zeichnet sie. Sie liegen oben, Erlauben geht nur per Maus. TT-UI-Fenster sind normale User-Fenster mit Kernel-Dekoration und können Popups weder verdecken noch ersetzen.
+- **ELF-Loader** (unverändert):
+  - `ET_EXEC`, `EM_X86_64`, `ELFCLASS64`, LE
+  - `PT_LOAD` in `[0x400000, +16 MiB)`, `p_filesz ≤ p_memsz`, kein W+X, `e_entry` in einem X-Segment
+  - kein `PT_INTERP`/`PT_DYNAMIC`, Überlaufprüfung
+  - Verstoß → `NOEXEC`
 
-### 9.6 Bekannte Einschränkungen in M5a (bewusst)
+### 9.6 Bekannte Einschränkungen (bewusst)
 
-- Built-in-Apps laufen in Ring 0 und werden nicht von der Sandbox geprüft.
-- Berechtigungen werden nicht dauerhaft gespeichert, und der Tresor fragt kein zweites Passwort ab.
-- Kein SMAP und kein ASLR.
-- TTFS: Die Tag-Tabelle ist nicht gegen Rollback geschützt, und es gibt kein Journal.
-- Das Standard-Passwort `ttos` muss der Nutzer in TT-Settings ändern.
+- Built-in-Apps laufen ungeprüft in Ring 0.
+- Berechtigungen sind nicht dauerhaft, kein zweites Tresor-Passwort, kein SMAP, kein ASLR.
+- TTFS: Tag-Tabelle ohne Rollback-Schutz, kein Journal. Standard-Passwort `ttos`.
+- Die Vorab-Freigabe im Selftest-Modus ist eine reine Testfunktion. Release-ISOs (M7) booten nie mit `selftest=1`.
 
 ---
 
-## 10. Userspace-ABI (libttos, `ttos.h` FROZEN, Implementierung kernel_core)
+## 10. Userspace-ABI (libttos, `ttos.h` FROZEN; Implementierung kernel_core, libm rust_drivers)
 
 ### 10.1 Startzustand eines Prozesses (normativ, setzt sched_abi)
 
-**Stack-Aufbau** (von `USER_STACK_TOP` nach unten):
-1. die Argument-Strings (NUL-terminiert)
-2. auf 8 Byte ausgerichtet `argv[0..argc]`, wobei `argv[argc] = NULL`
-3. `rsp`: 16-Byte-aligned unterhalb von `argv`
+**Stack** (von `USER_STACK_TOP` nach unten):
+1. Argument-Strings
+2. auf 8 Byte ausgerichtet `argv[0..argc]` mit `argv[argc] = NULL`
+3. `rsp` 16-Byte-aligned unterhalb von `argv`
 
 **Register:**
 
@@ -963,38 +1123,83 @@ Die Prüfung arbeitet mit Komponenten: `/homex` ist **nicht** `/home`. Daraus fo
 
 `argv[0]` ist der Dateiname ohne `.elf`.
 
-**`crt0` (`_start`):** ruft `main(argc, argv)` auf, ohne die Ausrichtung zu ändern, und übergibt den Rückgabewert an `ttos_exit`.
+**FPU (neu):** FCW = 0x037F, MXCSR = 0x1F80, alle x87- und XMM-Register = 0 (Template, E12.3).
 
-### 10.2 `userspace/libttos/user.ld`
+**`crt0`:** ruft `main(argc, argv)` auf, ohne die Ausrichtung zu ändern. Beim Eintritt in `main` gilt `rsp ≡ 8 (mod 16)`, wie die SysV-ABI es verlangt. Danach `ttos_exit(rückgabewert)`.
+
+### 10.2 `userspace/libttos/user.ld` (unverändert)
 
 - `ENTRY(_start)`, Basis `0x400000`.
-- Drei `PT_LOAD`-Segmente, jedes 4-KiB-aligned: `.text` (R+X), `.rodata` (R), `.data`+`.bss` (R+W).
+- Drei `PT_LOAD`-Segmente, je 4-KiB-aligned: `.text` RX, `.rodata` R, `.data`+`.bss` RW.
 - Verworfen werden `.eh_frame*`, `.note*`, `.comment`.
-- Kein `PT_INTERP`, kein `PT_DYNAMIC`.
+- Kein `PT_INTERP`, kein `PT_DYNAMIC`, kein TLS.
 
 ### 10.3 Verhalten von libttos
 
-- **Syscall-Stubs:** Inline-`int $0x80`, `r10` als 4. Argument, Clobber nur `"memory"`, Rückgabe roh (≥ 0 oder `TTOS_ERR_*`). Es gibt kein `errno`.
+- **Syscall-Stubs:** Inline-`int $0x80`, `r10` als 4. Argument, Clobber `"memory"`, Rückgabe roh.
 - **Pfad-Wrapper:** übergeben `(ptr, strlen)`.
-- **`ttos_readline`:** liest fd 0 byteweise bis `\n` (das `\n` wird verworfen). Rückgabe ist die Länge, 0 bedeutet EOF, `<0` einen Fehler. Eine zu lange Zeile wird abgeschnitten, der Rest bis `\n` verworfen.
-- **`printf`:**
-  - schreibt auf fd 1 über einen 256-Byte-Puffer, der bei `\n` und bei vollem Puffer geleert wird (Zeilen bleiben unzerteilt)
-  - Formate: `%d %i %u %x %X %c %s %p %%`
-  - Längen: `l`, `ll`, `z`
-  - Breite und die Flags `-` und `0`
-- **`malloc`:** First-Fit auf Blöcken aus `ttos_mmap_anon` (≥ 64 KiB pro Block), 16-Byte-Alignment, `free` fasst Nachbarn zusammen, `realloc`/`calloc` sind überlaufsicher.
-- **`ttos_strerror`:** liefert dieselben deutschen ASCII-Texte wie `Vfs::strerror` (§5.4).
-- **Fließkomma:** gibt es nicht.
+- **`ttos_readline`:** liest fd 0 bis `\n` (wird verworfen). Rückgabe ist die Länge, 0 = EOF. Eine zu lange Zeile wird abgeschnitten, der Rest verworfen.
+- **`ttos_time`:** Syscall 27.
+- **`printf`-Familie:**
+  - fd 1, 256-Byte-Zeilenpuffer
+  - Ganzzahlformate wie Rev 3
+  - **neu:** `%f %F %e %E %g %G` für `double` (Default-Präzision 6, Präzision ≤ 17)
+  - Die Ausgabe ist auf mindestens 15 signifikante Stellen genau und kaufmännisch gerundet. `inf`, `nan` und `-0.0` werden korrekt ausgegeben.
+- **`malloc`:** First-Fit auf `ttos_mmap_anon`, 16-Byte-Alignment, `free` fasst Nachbarn zusammen, überlaufsicher.
+- **`ttos_strerror`:** dieselben Texte wie `Vfs::strerror`.
 
 ### 10.4 Exit-Codes
 
 | Ursache | Code |
 |---|---|
-| `main`-Rückgabe oder `ttos_exit` | der Wert selbst |
+| `main`-Rückgabe oder `ttos_exit`/`exit` | der Wert selbst |
 | `KILL` | −9 |
-| #PF, #GP, #SS und sonstige Exceptions | −11 |
+| #PF, #GP, #SS, #NM und sonstige Exceptions | −11 |
 | #UD | −4 |
-| #DE | −8 |
+| #DE, **#MF, #XM** | −8 |
+| **`abort()`, fehlgeschlagenes `assert`** | **−6** |
+
+### 10.5 Standard-C-Header (neu, Owner kernel_core, außer `math.h`)
+
+Die Header liegen in `userspace/libttos/include/` neben `ttos.h`. Jeder bindet `ttos.h` nicht ein, sondern nur `<stddef.h>`, `<stdint.h>` und `<stdarg.h>` von clang. Die Deklarationen sind mit `ttos.h` kompatibel. `<stddef.h> <stdint.h> <stdarg.h> <stdbool.h> <limits.h> <float.h>` liefert clang selbst.
+
+| Header | Inhalt (Pflicht) |
+|---|---|
+| `string.h` | `memcpy memmove memset memcmp memchr strlen strnlen strcmp strncmp strcpy strncpy strlcpy strcat strncat strchr strrchr strstr strspn strcspn strpbrk strdup strndup strerror` (`strerror(int)` liefert `ttos_strerror`) |
+| `stdlib.h` | `malloc calloc realloc free abs labs llabs div strtol strtoul strtoll strtoull strtod strtof atoi atol atof qsort bsearch abort exit _Exit atexit (≤ 8) getenv (→ NULL) rand srand (LCG, RAND_MAX 0x7FFFFFFF)`, `EXIT_SUCCESS EXIT_FAILURE`, `MB_CUR_MAX 1` |
+| `stdio.h` | `FILE` (opak, nur `stdout`/`stderr`), `printf fprintf vprintf vfprintf snprintf vsnprintf sprintf puts fputs putchar fputc putc fwrite fflush`, `EOF`. `stdout` ist zeilengepuffert, `stderr` ungepuffert (fd 2). `exit` leert `stdout`. Kein `fopen`. |
+| `ctype.h` | `isdigit isalpha isalnum isspace isupper islower isxdigit isprint isgraph ispunct iscntrl toupper tolower` (nur ASCII) |
+| `assert.h` | `assert(e)` → `__ttos_assert_fail(#e, __FILE__, __LINE__)`: Meldung auf fd 2, dann Exit −6. Mit `NDEBUG` leer. `static_assert`. |
+| `errno.h` | `extern int errno;` und `EDOM ERANGE EINVAL ENOMEM ENOENT EIO` (positive Werte) |
+| `setjmp.h` | `jmp_buf` (8 × `uint64_t`: rbx rbp r12 r13 r14 r15 rsp rip), `setjmp`/`longjmp` in `src/setjmp.S`. `longjmp(env, 0)` liefert 1. |
+| `alloca.h` | `#define alloca(n) __builtin_alloca(n)` |
+| `inttypes.h` | `PRId8…PRId64`, `PRIu*`, `PRIx*`, `PRIX*`, `PRIdPTR`, `PRIuPTR`, `PRIxPTR` (LP64: 64 Bit = `"l"`) |
+| `time.h` | `time_t` (int64), `time(time_t*)` → `ttos_time`, `clock()` → ms, `CLOCKS_PER_SEC 1000` |
+| `math.h` | §10.6 (Owner rust_drivers) |
+
+`strtod` beherrscht dezimal mit Exponent, `inf`/`infinity`/`nan` (ohne Groß-/Kleinschreibung) und hexadezimale Gleitkommazahlen. Erlaubter Fehler ≤ 1 ULP. Bei Überlauf: `errno = ERANGE`.
+
+### 10.6 libm (neu, Owner rust_drivers)
+
+**Dateien:** `userspace/libttos/include/math.h` und `userspace/libttos/src/math/*.c`, alle C11 und FPU-basiert (SSE2). Eine Portierung aus **musl** (MIT) ist erlaubt und erwünscht. In dem Fall steht in jeder Datei ein Herkunftskommentar, und `userspace/libttos/src/math/COPYRIGHT.musl` enthält den Lizenztext. `long double` wird nicht verwendet.
+
+**`math.h` – Pflichtumfang:**
+- Makros: `HUGE_VAL INFINITY NAN FP_NAN FP_INFINITE FP_ZERO FP_SUBNORMAL FP_NORMAL`, `M_E M_LOG2E M_LOG10E M_LN2 M_LN10 M_PI M_PI_2 M_PI_4 M_1_PI M_2_PI M_2_SQRTPI M_SQRT2 M_SQRT1_2`, `isnan isinf isfinite signbit fpclassify isnormal` (über `__builtin_*`)
+- Funktionen (`double`):
+  - `fabs floor ceil trunc round lround rint lrint nearbyint fmod remainder modf frexp ldexp scalbn copysign nan fmin fmax fdim`
+  - `sqrt cbrt hypot pow exp exp2 expm1 log log2 log10 log1p`
+  - `sin cos tan asin acos atan atan2 sinh cosh tanh asinh acosh atanh`
+  - `erf erfc tgamma lgamma`
+- Funktionen (`float`): `sqrtf fabsf floorf ceilf` (MicroPython braucht sie nicht, QuickJS in M5c teilweise schon)
+
+**Genauigkeit:** ≤ 1 ULP für `sqrt` (über `sqrtsd`, exakt), `floor`, `ceil`, `trunc`, `fmod`, `frexp`, `ldexp`, `copysign` und `fabs` (alle exakt). Für alle anderen gilt ≤ 2 ULP. Sonderwerte (±0, ±inf, nan) wie C99 Annex F.
+
+**`/bin/mathtest`** (rust_drivers):
+- mindestens 60 Referenzfälle aus fest einkompilierten Werten
+- exakte Funktionen (siehe Genauigkeit) bitgenau, alle übrigen mit relativer Toleranz 1e-15
+- Sonderwerte werden bitgenau geprüft
+- Ausgabe `mathtest <n> FAIL <name>` bzw. `mathtest ok <anzahl>`
+- Exit 0 oder die Nummer des ersten Fehlers
 
 ---
 
@@ -1005,9 +1210,9 @@ Die Prüfung arbeitet mit Komponenten: `/homex` ist **nicht** `/home`. Daraus fo
 1. `python scripts/build_iso.py --test`
 2. `python scripts/build_iso.py --test --stealth`
 
-Ein Link-Fehler (`undefined symbol`) geht an den Owner aus §12.2. Ein fehlender Marker geht an den Owner aus §3.4 bzw. §11.3.
+Ein Link-Fehler geht an den Owner des fehlenden Symbols (§12.2). Ein fehlender Marker oder eine fehlende Pflichtzeile geht an den Owner aus §11.3/§11.4.
 
-### 11.2 QEMU (kanonisch)
+### 11.2 QEMU (kanonisch, unverändert)
 
 **Interaktiv:**
 ```text
@@ -1022,271 +1227,265 @@ qemu-system-x86_64 -M pc -m 512M -cdrom ttos-1.0.iso \
 - zusätzlich `-display none -no-reboot`
 - `-serial file:build/serial-test.log` statt `-serial stdio`
 
-Timeout: 90 s. Abbruch, sobald `TTOS_USER_OK`, `TTOS_USER_FAIL` oder `TTOS_PANIC` im Log steht.
+Timeout: **150 s** (bisher 90 s). Abbruch bei `TTOS_USER_OK`, `TTOS_USER_FAIL` oder `TTOS_PANIC`. Das Standard-CPU-Modell `qemu64` hat SSE2 und FXSR.
 
-### 11.3 Erwartete Marker (Reihenfolge verbindlich)
+### 11.3 Erwartete Marker & Pflichtzeilen (Owner der Prüfung: kernel_core in `build_iso.py`)
+
+**Marker (Reihenfolge verbindlich):**
 
 | # | Marker | Normal | Stealth |
 |---|---|---|---|
 | 1 | `TTOS_INITRD_OK files=` | ✓ | ✓ |
-| 2 | `TTOS_TTFS_FORMAT reason=empty` | ✓ (frisches Image) | – |
+| 2 | `TTOS_TTFS_FORMAT reason=empty` | ✓ | – |
 | 3 | `TTOS_TTFS_OK mode=` | `mode=normal disk=1 unlocked=0` | `mode=stealth disk=0 unlocked=1` |
 | 4 | `TTOS_SANDBOX_OK` | ✓ | ✓ |
-| 5 | `TTOS_SCHED_OK` | ✓ | ✓ |
-| 6 | `TTOS_WM_OK` | ✓ | ✓ |
-| 7 | `TTOS_BOOT_OK` | ✓ | ✓ |
-| 8 | `TTOS_PROC_SPAWN pid=1 name=selftest` | ✓ | ✓ |
-| 9 | `TTOS_USER_OK` | ✓ | ✓ |
+| 5 | **`TTOS_FPU_OK mode=fxsave`** | ✓ | ✓ |
+| 6 | `TTOS_SCHED_OK` | ✓ | ✓ |
+| 7 | `TTOS_WM_OK` | ✓ | ✓ |
+| 8 | `TTOS_BOOT_OK` | ✓ | ✓ |
+| 9 | `TTOS_PROC_SPAWN pid=1 name=selftest` | ✓ | ✓ |
+| 10 | `TTOS_USER_OK` | ✓ | ✓ |
 
-Verboten in beiden Läufen: `TTOS_PANIC`, `CPU EXCEPTION`, `TTOS_USER_FAIL`, `TTOS_TTFS_CORRUPT`.
+**Pflichtzeilen (neu, beliebige Reihenfolge, müssen vor `TTOS_USER_OK` stehen):**
+- `[selftest] 16 fpu_basic ok`
+- `[selftest] 17 fpu_isolation ok`
+- `[selftest] 19 tt_ui ok`
+- `[selftest] 20 libm ok`
+- `[selftest] 21 python ok`
+- `PY_SELFTEST OK`
 
-### 11.4 Prüfumfang von `selftest`
+**Verboten** in beiden Läufen: `TTOS_PANIC`, `CPU EXCEPTION`, `TTOS_USER_FAIL`, `TTOS_TTFS_CORRUPT`, `PY_SELFTEST FAIL`, `mathtest` mit `FAIL`.
 
-`selftest` loggt jede Prüfung über `ttos_log` als `[selftest] <n> <name> ok|skip|FAIL`. Der Exit-Code ist die Nummer der ersten fehlgeschlagenen Prüfung, oder 0.
+### 11.4 Prüfumfang von `selftest` (Owner shell_ui)
 
-| Nr | Prüfung |
+Logformat wie bisher: `[selftest] <n> <name> ok|skip|FAIL`. Der Exit-Code ist die Nummer der ersten fehlgeschlagenen Prüfung, oder 0. Die Prüfungen 1–15 bleiben **unverändert** (Rev 3). Neu sind:
+
+| Nr | Name | Prüfung |
+|---|---|---|
+| 16 | `fpu_basic` | `volatile double` 1.5 × 2.25 = 3.375 · `snprintf("%.3f", 3.14159)` = `"3.142"` · `"%g"` von 0.0001 = `"0.0001"` · `"%e"` von 12345.678 = `"1.234568e+04"` · `strtod("2.5e3")` = 2500.0 mit `end` am Ende · \|sqrt(2)² − 2\| ≤ 4.5e-16 · `setjmp`/`longjmp(jb, 7)` liefert 7 |
+| 17 | `fpu_isolation` | 1. Eigenes MXCSR mit RC = 3 (Round toward zero) setzen. 2. `spawn("/bin/fpustress.elf","1")` und `spawn("/bin/fpustress.elf","2")` gleichzeitig starten. 3. Beide `wait` → 0. 4. Prüfen, dass das eigene MXCSR noch RC = 3 hat, dann 0x1F80 zurücksetzen. |
+| 18 | `time` | `ttos_time()`: bei `IO` → skip. Sonst ≥ 1 704 067 200 (2024-01-01). Ein zweiter Aufruf nach `sleep_ms(1100)` liefert t+1 oder t+2. |
+| 19 | `tt_ui` | `ttui_window_create("st", 200, 120)` ≠ NULL · Label, Button und Input anlegen (IDs ≥ 1, paarweise verschieden) · `set_text`/`get_text`-Rundlauf auf Label und Input · `set_value(progress, 150)` → `get_value` = 100 · `ttui_pump(0)` ≥ 0 · `ttui_close` · `ttui_get_text` danach → `BADF` · `ttui_window_destroy` |
+| 20 | `libm` | `spawn("/bin/mathtest.elf")` + `wait` → 0 |
+| 21 | `python` | 1. `spawn("/bin/python.elf", "/share/python/selftest.py")`. 2. Warten mit `WAIT_NOHANG` und `sleep_ms(50)`, höchstens 40 s. 3. Status 0. 4. Bei Timeout: `kill` und FAIL. |
+
+**`/share/python/selftest.py`** (shell_ui):
+- Jede Prüfung gibt `[py] <n> <name> ok|skip` aus.
+- Bei Erfolg: `PY_SELFTEST OK` und `sys.exit(0)`.
+- Beim ersten Fehler: `PY_SELFTEST FAIL <n>` und `sys.exit(n)`.
+
+| n | Prüfung |
 |---|---|
-| 1 | `getpid > 0` |
-| 2 | `uptime` steigt |
-| 3 | `sleep_ms(50)` dauert ≥ 50 ms |
-| 4 | `write(1, …)` gelingt (ohne Console geht die Ausgabe auf Serial) |
-| 5 | `mmap_anon(64 KiB)` lässt sich schreiben und lesen. `malloc`/`free`/`realloc` funktionieren. |
-| 6 | `stat("/bin/hello.elf")` liefert `read_only=1`. `open("/bin/hello.elf", O_READ)` gelingt, die ELF-Magic wird gelesen. |
-| 7 | `open("/bin/x", O_WRITE\|O_CREATE)` → `PERM` (FS_SYSTEM, §9.3) |
-| 8 | `open("/home/vault/x", O_READ)` → `PERM` (nicht deklariert) |
-| 9 | `cap_request(TTOS_CAP_NET)` → `PERM` |
-| 10 | TTFS-Rundlauf in `/tmp/selftest`: mkdir, write+close, read, rename, readdir, unlink, rmdir. Liefert `stat("/tmp")` den Fehler `LOCKED`, wird die Prüfung als **skip** gewertet (Normalmodus beim Boot). |
-| 11 | `spawn("/bin/hello.elf","a b")` + `wait` → Status 0 |
-| 12 | `spawn("/bin/spin.elf")`, dann `sleep_ms(100)`. `proc_list` enthält den Prozess mit `cpu_ticks > 0` (Präemption). `kill` → 0, `wait` → −9. |
-| 13 | `spawn("/bin/crash.elf")` + `wait` → −11 |
-| 14 | `win_create(200×120)`: Surface füllen, `present`, `poll(NONBLOCK)` ∈ {0,1}, `set_title`, `destroy` → 0. `destroy` auf ein ungültiges Handle → `BADF`. |
-| 15 | `sysinfo`: `proc_count ≥ 2`, `mem_total > 0`, `version` = "TTOS 1.0" |
+| 1 | Ganzzahlen: `7//2==3`, `-7//2==-4`, `2**100 == 1267650600228229401496703205376` |
+| 2 | Float: `abs(0.1+0.2-0.3) < 1e-15`, `"%.2f" % 3.14159 == "3.14"`, `f"{2.5:.1f}" == "2.5"`, `str(1.5) == "1.5"` |
+| 3 | `math`: `sqrt(16)==4.0`, `abs(sin(pi/2)-1) < 1e-12`, `floor(-1.5) == -2` |
+| 4 | Strings: `split`, `join`, `lower`, `strip`, f-String mit Ausdruck, `str.format` |
+| 5 | Listen-, Dict- und Set-Comprehensions, `sorted(key=…)`, Slicing |
+| 6 | `try/except/finally`-Reihenfolge, eigene Exception-Klasse, `ZeroDivisionError` |
+| 7 | Klassen mit Vererbung, `super()`, `__str__` |
+| 8 | Generatoren und Closures |
+| 9 | `import mathutil` (aus `/share/python/lib`), dann `mathutil.add(2,3) == 5` |
+| 10 | `ttos.getpid() > 0`, `ttos.sysinfo()["version"] == "TTOS 1.0"`, `"bin" in ttos.listdir("/")` |
+| 11 | Ist `sysinfo()["ttfs_unlocked"]` gesetzt: `/tmp/py_st.txt` schreiben, lesen, `ttos.remove`. Sonst **skip**. |
+| 12 | `time.ticks_ms()` steigt nach `time.sleep_ms(20)` um ≥ 20 |
+| 13 | `tt_ui`: `w = tt_ui.Window("py", 200, 120)`, `l = w.add_label("x", 10, 10)`, `l.set_text("ok")`, `l.get_text() == "ok"`, `tt_ui.pump(0)`, `w.close()` |
 
-### 11.5 Manuelle Checkliste (nach bestandenem `--test`)
+### 11.5 `fpustress` (Owner shell_ui)
 
+- Aufruf `fpustress <s>` mit s ∈ 1..9, sonst Exit 2.
+- Ablauf:
+  1. MXCSR-RC = s mod 4 setzen.
+  2. In **einem** `asm volatile`-Block die Register xmm0–xmm15 mit dem Muster `s·1000 + i + 0.5` laden.
+  3. Eine Zählschleife von etwa 2 ms ohne Funktionsaufrufe laufen lassen.
+  4. Alle 16 Register zurückschreiben und vergleichen.
+  5. Schritte 2–4 wiederholen, bis 150 ms (Uptime) vergangen sind. Zusätzlich jedes Mal prüfen, ob MXCSR-RC noch stimmt.
+- Ergebnis: Ausgabe `fpustress <s> ok` und Exit 0, sonst `fpustress <s> FAIL` und Exit 1.
+
+### 11.6 Manuelle Checkliste (nach bestandenem `--test`)
+
+**Offen aus M5a (vom Nutzer noch zu bestätigen):**
 - [ ] Normal-Boot: Unlock-Dialog erscheint, `ttos` entsperrt.
 - [ ] Alle 7 Dock-Apps öffnen und schließen sich. `Alt+Tab`, `Alt+F4`, `F2` und `Ctrl+Alt+T` funktionieren.
-- [ ] TT-Term:
-  - [ ] `ls /bin`, `hello a b` und `sysinfo` funktionieren.
-  - [ ] `writer` zeigt ein Popup. **Erlauben** führt dazu, dass die Datei existiert. Ein neuer Lauf mit **Ablehnen** liefert die Fehlermeldung.
-  - [ ] `spin` lässt sich mit Ctrl+C beenden.
-  - [ ] `paint` öffnet ein Fenster, das auf Klicks malt. Schließen beendet den Prozess.
-- [ ] TT-Monitor zeigt Prozesse und CPU-Last, „Beenden“ funktioniert. TT-Sec/Sandbox zeigt die Caps, Widerruf funktioniert. Der SHA-256 von `abc` ist `ba7816bf…15ad`.
-- [ ] Spotlight: „term“ → Enter öffnet TT-Term, „> ls“ führt den Befehl aus.
+- [ ] TT-Term: `ls /bin`, `hello a b`, `sysinfo`. `writer` mit Popup Erlauben und Ablehnen. `spin` per Ctrl+C beenden. `paint` öffnen und schließen.
+- [ ] TT-Monitor und TT-Sec funktionieren. SHA-256 von `abc` = `ba7816bf…15ad`.
+- [ ] Spotlight: „term“ → Enter, „> ls“.
 - [ ] Persistenz: Datei in `/home/documents` anlegen, neu starten, entsperren: Die Datei ist noch da.
-- [ ] Stealth: `ttfs.img` ist nach der Sitzung bitgleich (Hash vorher und nachher vergleichen).
+- [ ] Stealth: `ttfs.img` ist nach der Sitzung bitgleich.
+
+**Neu in M5b:**
+- [ ] TT-Term: `python` öffnet die REPL. `1+1` → `2`, `[x*x for x in range(4)]`, `import math; math.pi`. Ctrl+D beendet.
+- [ ] TT-Code: `/home/projects/hallo.py` mit `print("Hallo", 6*7)` anlegen, **Run** → TT-Term zeigt `Hallo 42`. Das `fs_read`-Popup erscheint und lässt sich erlauben.
+- [ ] `python /share/python/examples/ui_hello.py`: Das Fenster erscheint, Eingabe und Button aktualisieren das Label. Schließen beendet den Prozess.
+- [ ] `rechner.py` rechnet `12+30=` → `42`. `uhr.py` läuft sekundengenau.
+- [ ] `uidemo`: Alle Widgets reagieren, und `F2` färbt das Fenster passend zum Theme um.
+- [ ] Ein Fehler im Skript (`1/0`) zeigt einen Traceback mit Zeilennummer in TT-Term. TTOS läuft weiter.
+- [ ] TT-Monitor zeigt `python` mit Speicherbedarf. „Beenden“ funktioniert.
 
 ---
 
 ## 12. Ownership
 
-### 12.1 FROZEN (nur der Architekt ändert; Implementierungen müssen sich exakt daran halten)
+### 12.1 FROZEN (nur der Architekt ändert)
 
 | Datei | Umfang |
 |---|---|
-| `kernel/include/ttos/abi/{types,syscall,fs,proc,win,caps,kernel_rust}.h` | komplett |
-| `kernel/proc/proc.hpp` | komplett |
-| `kernel/mm/address_space.hpp` | komplett |
-| `kernel/fs/initrd.hpp` | komplett |
-| `kernel/fs/vfs.hpp` | komplett |
-| `kernel/gui/wm.hpp`, `kernel/gui/ui.hpp` | komplett |
-| `kernel/apps/registry.hpp` | komplett |
-| `kernel/drivers/rtc.hpp` | komplett |
-| `userspace/libttos/include/ttos.h` | komplett |
-| `kernel/drivers/keyboard.hpp` | nur `KeySpecial`, `KeyEvent` und die öffentlichen Methoden von `Keyboard`. Private Member darf kernel_core ändern. |
-| `kernel/arch/x86_64/idt.hpp` | nur `InterruptFrame`, `IrqHandlerFn` und die öffentlichen `Idt`-Methoden. sched_abi darf ergänzen. |
+| `kernel/include/ttos/abi/{types,syscall,fs,proc,win,caps,kernel_rust}.h` | komplett (`syscall.h` in Rev 4: Nr. 27 `TIME`) |
+| `kernel/proc/proc.hpp`, `kernel/mm/address_space.hpp`, `kernel/fs/initrd.hpp`, `kernel/fs/vfs.hpp` | komplett |
+| `kernel/gui/wm.hpp`, `kernel/gui/ui.hpp`, `kernel/apps/registry.hpp`, `kernel/drivers/rtc.hpp` | komplett |
+| `userspace/libttos/include/ttos.h` | komplett (Rev 4: `ttos_time`, Gleitkomma-Vermerk, `printf`-Formate) |
+| **`userspace/tt_ui/include/tt_ui.h`** | **komplett (neu in Rev 4)** |
+| `kernel/drivers/keyboard.hpp` | nur `KeySpecial`, `KeyEvent` und öffentliche Methoden |
+| `kernel/arch/x86_64/idt.hpp` | nur `InterruptFrame`, `IrqHandlerFn` und öffentliche `Idt`-Methoden |
+| `scripts/build_micropython.py` | nur die Signatur von `build_objects` (§2.6) |
 | `docs/**`, `PLAN.md`, diese Datei | komplett |
 
 ### 12.2 Schreibrechte pro Worker (exklusiv)
 
 **kernel_core**
-- `boot/**`, `Makefile`, `scripts/**`
-- `kernel/main.cpp`, `kernel/linker.ld`, `kernel/include/limine.h`
-- `kernel/rust_glue.cpp`, `kernel/cxxrt.cpp`
+- `boot/**`, `Makefile`, `scripts/**` (außer `scripts/fetch_runtimes.py` und `scripts/build_micropython.py`)
+- `kernel/main.cpp`, `kernel/linker.ld`, `kernel/include/limine.h`, `kernel/rust_glue.cpp`, `kernel/cxxrt.cpp`
 - `kernel/arch/x86_64/{boot.asm,gdt.hpp,gdt.cpp,io.hpp}`
 - `kernel/mm/**` (außer `address_space.hpp`)
 - `kernel/drivers/{serial,timer,keyboard,rtc,ata}.{hpp,cpp}` (FROZEN-Teile ausgenommen)
-- `userspace/libttos/**` (außer `include/ttos.h`)
+- `userspace/libttos/**` (außer `include/ttos.h`, `include/math.h` und `src/math/**`)
 
 **sched_abi**
 - `kernel/arch/x86_64/{idt.hpp,idt.cpp,interrupts.asm}`
-- `kernel/proc/**` (außer `proc.hpp`)
-- `kernel/syscall/**`
-- `kernel/fs/initrd.cpp`
+- `kernel/proc/**` (außer `proc.hpp`), `kernel/syscall/**`, `kernel/fs/initrd.cpp`
+- **`userspace/runtimes/**`, `scripts/fetch_runtimes.py`, `scripts/build_micropython.py`**
 
 **rust_drivers**
-- `rust_modules/**`
-- `kernel/fs/vfs.cpp`
+- `rust_modules/**`, `kernel/fs/vfs.cpp`
+- **`userspace/libttos/include/math.h`, `userspace/libttos/src/math/**`, `userspace/apps/mathtest/**`**
 
 **wm**
-- `kernel/gui/**` (außer `wm.hpp` und `ui.hpp`)
-- `kernel/drivers/framebuffer.{hpp,cpp}`
+- `kernel/gui/**` (außer `wm.hpp`, `ui.hpp`), `kernel/drivers/framebuffer.{hpp,cpp}`
+- **`userspace/tt_ui/**` (außer `include/tt_ui.h`), `userspace/apps/uidemo/**`**
 
 **shell_ui**
 - `kernel/apps/**` (außer `registry.hpp`)
-- `userspace/apps/**`, `userspace/share/**`
+- `userspace/apps/**` (außer `mathtest/` und `uidemo/`), `userspace/share/**`
 
-In M5a schreibt niemand in `userspace/{runtimes,tt_ui,tt_ai}`, `docs/`, `.agents/prompts/` oder `agent_pipeline.py`. Neue interne Header sind erlaubt, wenn sie im eigenen Bereich liegen und **nur** dort eingebunden werden.
+In M5b schreibt niemand in `userspace/tt_ai/`, `docs/`, `.agents/prompts/` oder `agent_pipeline.py`. Neue interne Header sind erlaubt, wenn sie im eigenen Bereich liegen und nur dort eingebunden werden.
 
-### 12.3 Abhängigkeiten zur Link-Zeit (wer braucht wessen Symbole; alles ist über FROZEN-Header definiert)
+### 12.3 Abhängigkeiten zur Link-Zeit
 
 | Konsument | benötigt von |
 |---|---|
-| kernel_core (`main.cpp`) | sched_abi (`Initrd`, `proc::init/idle/boot_selftest`), rust_drivers (`Vfs::init`, `ttsb_init`), wm (`Compositor::init`, `Cursor`, `Framebuffer`) |
-| sched_abi | kernel_core (`as_*`, `Gdt`, `Timer`, `Pmm`, `Heap`), rust_drivers (`ttsb_*`, `Vfs` Pfad-API), wm (`Wm::uwin_*`, `prompt_*`, `proc_exited`, `is_dark`), wm (`Framebuffer::width/height`) |
-| rust_drivers | kernel_core (`ttos_k_log`, `ttos_k_uptime_ms`, `c_block_*`), sched_abi (`Initrd`) |
-| wm | shell_ui (`apps::*`), sched_abi (`proc::spawn/kill`), rust_drivers (`ttsb_cap_describe/keyword`, `Vfs`), kernel_core (`Rtc`, `Keyboard`, `Timer`) |
-| shell_ui | wm (`ui::*`, `Wm::*`), sched_abi (`proc::*`, Console), rust_drivers (`Vfs`, `ttsb_*`, `ttcrypto_sha256`), kernel_core (`Rtc`, `Keyboard`, `Pmm`, `Heap`, `Timer`) |
+| kernel_core (`main.cpp`) | sched_abi (`Initrd`, `proc::init/idle/boot_selftest`), rust_drivers (`Vfs::init`, `ttsb_init`), wm (`Compositor`, `Cursor`, `Framebuffer`) |
+| kernel_core (`build_iso.py`) | sched_abi (`build_micropython.build_objects`), alle Userspace-Quellen |
+| sched_abi | kernel_core (`as_*`, `Gdt`, `Timer`, `Pmm`, `Heap`, `Rtc::now`), rust_drivers (`ttsb_*`, `Vfs`), wm (`Wm::uwin_*`, `prompt_*`, `proc_exited`) |
+| sched_abi (`python.elf`) | kernel_core (libttos, Standard-Header), rust_drivers (libm), wm (TT-UI) |
+| rust_drivers | kernel_core (`ttos_k_log`, `ttos_k_uptime_ms`, `c_block_*`, libttos für `mathtest`), sched_abi (`Initrd`) |
+| wm | shell_ui (`apps::*`), sched_abi (`proc::spawn/kill`), rust_drivers (`ttsb_cap_*`, `Vfs`), kernel_core (`Rtc`, `Keyboard`, `Timer`, libttos für TT-UI) |
+| shell_ui | wm (`ui::*`, `Wm::*`, TT-UI), sched_abi (`proc::*`, Console, `python.elf`), rust_drivers (`Vfs`, `ttsb_*`, `ttcrypto_sha256`, libm, `mathtest.elf`), kernel_core (libttos, `Rtc`, `Keyboard`, `Pmm`, `Heap`, `Timer`) |
 
 ---
 
-## 13. Arbeitspakete M5a
+## 13. Arbeitspakete M5b
 
 ### 13.0 Definition of Done (für alle Pakete)
 
 1. Alle Symbole der Checkliste sind implementiert, signaturgleich mit den FROZEN-Headern.
-2. Selbstprüfung (§2.5) für **jede** geänderte oder neue Datei ist grün, ohne Warnungen aus `-Wall -Wextra` in neuem Code.
+2. Selbstprüfung (§2.5) für **jede** geänderte oder neue Datei ist grün, ohne Warnungen aus `-Wall -Wextra` in eigenem Code.
 3. Keine Datei außerhalb der eigenen Ownership wurde verändert. Keine weak-Symbole, keine Platzhalter.
-4. Die Marker aus §3.4 und §11.3, für die der Worker zuständig ist, werden exakt so geloggt.
-5. Abschlussbericht wie in §0.4.7.
+4. Die Marker und Pflichtzeilen aus §3.4 und §11.3, für die der Worker zuständig ist, werden exakt so geloggt.
+5. Kein Regress gegenüber M5a (§0.4.8).
+6. Abschlussbericht wie in §0.4.7.
 
-### 13.1 `kernel_core`: Boot, Speicher, Treiber, Build, libttos
+M5a (Rev 3 §13.1–§13.5) ist abgeschlossen. Die dort gelisteten Symbole bestehen und behalten ihre Signaturen.
 
-1. `kernel/include/limine.h` wird durch den offiziellen v8-Header ersetzt (Kopie von `build/limine/limine.h`). `main.cpp` bekommt `limine_module_request` (§3.1).
-2. `main.cpp`: Boot-Reihenfolge und Marker nach §3.4, Cmdline nach §3.3, kein Halt bei `Vfs::init == false`, Hauptschleife nach §3.5.
-3. `kernel/rust_glue.cpp`:
-   - `ttos_k_log` schreibt die Zeile `[TTOS][RUST] <msg>`, über 256 Byte wird gekürzt.
-   - `ttos_k_uptime_ms`.
-4. `kernel/cxxrt.cpp`: `__cxa_pure_virtual` (`TTOS_PANIC pure virtual`, danach Halt). `linker.ld` bekommt die `ASSERT`s für leere Konstruktor-Sektionen. Die Flags `-fno-threadsafe-statics -fcheck-new` kommen in `build_iso.py` (§2.2).
-5. `kernel/mm/address_space.cpp`: alle `as_*` nach §5.1. Dazu SMEP aktivieren, falls verfügbar.
-6. `kernel/drivers/rtc.cpp`: `Rtc::init`, `Rtc::now` (§5.7).
-7. `kernel/drivers/keyboard.cpp`: E0-Tasten, F3–F12, AltGr (DE), Strg-Semantik, Release-Events (§5.6).
-8. `scripts/build_iso.py`: Userspace-Build (§2.2, §2.4), `initrd.tar`, Initrd im ISO auf beiden Pfaden, `ttfs.img`, die Optionen `--run`, `--test`, `--stealth` und `--build-dir`, Test-ISO und Marker-Prüfung (§3.2, §11.2, §11.3). Das `Makefile` delegiert nur noch. `boot/limine.conf` nach §3.2.
-9. `userspace/libttos/`: `user.ld` (§10.2), `src/crt0.S`, Syscall-Stubs und alle Funktionen aus `ttos.h` (§10.3).
+### 13.1 `kernel_core`: Boot-SSE, libc, Build
 
-**Symbole:**
-- `ttos::mm::as_create`, `as_destroy`, `as_map_anon`, `as_map_phys`, `as_unmap`, `as_write`, `as_is_user_range`, `as_activate`, `as_current`, `as_cr3`, `as_owned_bytes`
-- `Rtc::init`, `Rtc::now`
-- `ttos_k_log`, `ttos_k_uptime_ms`, `__cxa_pure_virtual`
-- alle 64 Funktionen aus `ttos.h`: `ttos_syscall0..5`, Prozess-, Datei- und Fenster-Wrapper, `ttos_strerror` sowie die Mini-libc inklusive `printf`-Familie und `malloc`-Familie
-
-**Eigene Prüfung zusätzlich:** `python scripts/build_iso.py --build-dir <TEMP>/ttos_kc` darf erst nach der Welle laufen. Während der Welle reicht ein Testlauf der reinen Userspace- und Initrd-Funktionen mit `--build-dir`.
-
-### 13.2 `sched_abi`: Interrupts, Prozesse, Scheduler, Syscalls, Initrd
-
-1. `interrupts.asm`: Frame-Swap (`mov rsp, rax`) und `isr_stub_128`, strikt im NASM-Subset (§2.3, §4.2).
-2. `idt.hpp`/`idt.cpp`:
-   - `isr_dispatch` gibt `InterruptFrame*` zurück.
-   - Gate 0x80 mit 0xEE.
-   - Ring-3-Exceptions → Fault-Pfad, Ring-0-Exceptions → `TTOS_PANIC`.
-   - Scheduler-Hook nach IRQs und Syscalls.
-   - `register_irq_handler` und das Verhalten bei Spurious-IRQs bleiben erhalten.
-3. `kernel/proc/`:
-   - alles aus `proc.hpp`
-   - Ausführungsmodell und Scheduler (§4.3 E1–E11)
-   - Consoles (je 4 KiB pro Richtung, Refcount)
-   - ELF-Loader (§9.5) und Prozess-Startzustand (§10.1)
-   - Manifest-Laden (`<pfad>.elf` → `<pfad>.manifest`) und `ttsb_proc_register`
-   - pids streng aufsteigend ab 1, nie wiederverwendet, `MAX_PROCS` 32 inklusive Zombies
-   - `boot_selftest` mit Vorab-Freigabe (§9.4.4) und den Markern `TTOS_USER_OK`/`TTOS_USER_FAIL code=<c>`
-   - alle `TTOS_PROC_*`-Marker
-4. `kernel/syscall/`:
-   - Dispatcher und alle 27 Syscalls (§4.4)
-   - User-Copy (§4.5)
-   - FD-Tabelle mit Datei-Puffern
-   - Fenster-Syscalls mit Surface-Slots (§6.5)
-   - Prompt-Ablauf (§9.4)
-   - Neustart-Kontext (E7)
-5. `kernel/fs/initrd.cpp` (§5.2), Marker `TTOS_INITRD_OK files=<n>` bzw. `TTOS_INITRD_MISSING`.
+1. `kernel/main.cpp`: In Schritt 3 nach der Heap-Prüfung `arch_enable_sse()` genau einmal aufrufen (§3.4). Sonst keine Änderung der Boot-Reihenfolge.
+2. `userspace/libttos/`:
+   - die Standard-Header aus §10.5 (ohne `math.h`) mit Implementierungen in `src/`
+   - `src/setjmp.S`
+   - `printf`-Gleitkomma (§10.3), `strtod`/`strtof`/`atof`
+   - `qsort`, `bsearch`, `abort`, `exit`/`atexit`, `__ttos_assert_fail`, `errno`
+   - `time`/`clock`, `ttos_time` (Syscall 27)
+   - Der veraltete Header-Kommentar in `crt0.S` und den Quellen („no floating point“) entfällt.
+3. `scripts/build_iso.py`:
+   - Userspace-Flags und Link nach §2.2: ohne `-mno-*`, mit `-Iuserspace/tt_ui/include`, mit `src/math/*.c` und `tt_ui/src/*.c`
+   - `bin/python.elf` über `build_micropython.build_objects` (§2.6) plus `bin/python.manifest`. Eine `RuntimeError` bricht den Build mit ihrer Meldung ab (Exit ≠ 0).
+   - `share/python/**` in die Initrd
+   - Marker-Liste und Pflichtzeilen nach §11.3, Test-Timeout 150 s
+   - Das `Makefile` delegiert weiterhin nur.
+4. **Eigene Prüfung:** ein kleines Testprogramm in `<TEMP>`, das die neuen libc-Funktionen nutzt, mit §2.2 kompilieren und linken (nicht in die Initrd). `python scripts/build_iso.py --build-dir <TEMP>/kc` erst nach der Welle.
 
 **Symbole:**
-- `isr_dispatch`, `isr_stub_128`
-- `ttos::proc::{console_create, console_retain, console_release, console_write_out, console_read_out, console_write_in, console_read_in, console_close_in, console_in_closed, init, spawn, kill, poll_exit, is_alive, current_pid, list, name_of, total_ticks, idle_ticks, boot_selftest, idle}`
-- `ttos::fs::Initrd::{init, ready, count, at, find}`
+- alle Funktionen aus §10.5: `string.h`, `stdlib.h`, `stdio.h`, `ctype.h`, `assert.h` (`__ttos_assert_fail`), `errno.h` (`errno`), `setjmp.h`, `time.h`
+- `ttos_time`
+- Gleitkommaformate in `vsnprintf`
 
-### 13.3 `rust_drivers`: Rust-Subsysteme & VFS-Brücke
+### 13.2 `sched_abi`: FPU-Kontext, Syscall 27, Selftest-Baum, MicroPython
 
-1. `rust_modules/abi.rs` (§8.3), `klog.rs`, Panic-Handler (R8).
-2. `rust_modules/crypto/`: ChaCha20 und Poly1305 (verschoben), SHA-256 (prüfen gegen die Testvektoren `""`, `"abc"` und die 448-Bit-Nachricht), HMAC-SHA256 (RFC 4231 Fall 1), PBKDF2-HMAC-SHA256 und der Export `ttcrypto_sha256`.
-3. `rust_modules/ttfs/`:
-   - Format v2 (§5.5): Nonce mit Generation, PBKDF2, Superblock-Digest, Tag-Tabelle in 7–8, Daten ab 9
-   - Mount-Semantik
-   - alle A.1-Exporte mit der Semantik aus §8.2
-   - alle A.2-Exporte (`stat`, `lookup_child`, `overwrite`, `unlink` mit sicherem Löschen, `rename` mit Prüfung auf den eigenen Teilbaum, `change_password` mit neuer `master_nonce`, `was_formatted`)
-   - die Marker `TTOS_TTFS_FORMAT` und `TTOS_TTFS_CORRUPT` über `ttos_k_log`
-4. `rust_modules/sandbox/`: alle `ttsb_*` (§9.1–§9.3). Die Texte von `ttsb_cap_describe` sind deutsches ASCII:
-
-| Keyword | Text |
-|---|---|
-| `console` | `Konsole verwenden (Ein-/Ausgabe)` |
-| `gui` | `Fenster auf dem Desktop oeffnen` |
-| `fs_read` | `Dateien lesen` |
-| `fs_write` | `Dateien in /home und /tmp aendern` |
-| `fs_system` | `Systembereiche aendern (/system, /apps, /models)` |
-| `proc` | `Programme starten und beenden` |
-| `sysinfo` | `Systeminformationen und Prozessliste lesen` |
-| `net` | `Netzwerkzugriff (ab Phase 6)` |
-| `vault` | `Auf den Tresor /home/vault zugreifen` |
-
-5. `lib.rs` bindet `abi`, `klog`, `crypto`, `ttfs` und `sandbox` ein. Das Crate erzeugt außer `c_block_read/write`, `ttos_k_log` und `ttos_k_uptime_ms` **keine** weiteren undefinierten externen Symbole.
-6. `kernel/fs/vfs.cpp`: die vollständige Pfad-API (§5.4) und die unveränderte alte API. Einzige Stelle, die `ttfs_rust_*` aufruft.
+1. **E12 komplett:**
+   - FPU-Seite pro Task (Allokation beim Spawn, Nullen und Freigabe beim Abräumen)
+   - Template in `proc::init()` mit Marker `TTOS_FPU_OK mode=fxsave` vor `TTOS_SCHED_OK`
+   - `fpu_owner`-Wechsel in `schedule()`
+   - Teardown-Schritt 3 aus E8
+2. `idt.cpp`: Ring-3-Vektoren 16/19 → −8, Vektor 7 → −11 bzw. Panic (§4.2).
+3. `kernel/syscall/`: `TIME` (27) über `Rtc::now()` mit eigener Gregor-Umrechnung, ≥ 28 → `NOSYS`.
+4. **Selftest-Baum** (§9.4.4): vererbtes Task-Flag, Vorab-Freigabe direkt nach der Registrierung, Log `TTOS_PROC_PREGRANT`.
+5. **MicroPython:**
+   - `scripts/fetch_runtimes.py` ausführen und das Ergebnis einchecken (`upstream/`, `runtimes.lock`)
+   - `scripts/build_micropython.py` mit der FROZEN-Signatur
+   - `userspace/runtimes/micropython/port/**` und `app.manifest` nach §7.7, inklusive der Module `ttos`, `time`, `tt_ui`, `open()`, REPL, Import und Exit-Codes
+   - Ohne Netzwerk: CR in `cr_sched_abi.md`, alle übrigen Punkte trotzdem fertigstellen.
+6. **Eigene Prüfung:**
+   - `python scripts/build_micropython.py --build-dir <TEMP>/mp` grün
+   - Testlink von `python.elf` in `<TEMP>` mit den libttos-, libm- und TT-UI-Objekten, soweit diese schon existieren. Fehlende fremde Symbole notiert der Bericht, Stubs gibt es nicht.
 
 **Symbole:**
-- A.1: alle 9 Funktionen
-- A.2: alle 7 Funktionen
-- A.3: `ttsb_init`, `ttsb_proc_register`, `ttsb_proc_unregister`, `ttsb_check`, `ttsb_resolve`, `ttsb_granted`, `ttsb_declared`, `ttsb_cap_for_path`, `ttsb_cap_describe`, `ttsb_cap_keyword`
-- `ttcrypto_sha256`
-- alle statischen Methoden von `ttos::fs::Vfs`
+- `build_objects`
+- `main` (Port), `mp_hal_stdout_tx_strn`, `mp_hal_ticks_ms`, `mp_hal_delay_ms`, `gc_collect`, `mp_import_stat`, `mp_lexer_new_from_file`, `mp_builtin_open_obj`
+- die Modul-Objekte `ttos`, `time` und `tt_ui`
+- intern: FPU-Wechsel, `TIME`-Handler
 
-### 13.4 `wm`: Window-Server, TT-UI-Toolkit, Popups
+### 13.3 `rust_drivers`: libm & mathtest
 
-1. Den Compositor zum allgemeinen Window-Server umbauen (§6.1–§6.3). Die hart kodierten App-Inhalte und `AppId` entfernen. Top-Bar, Dock und Overlays nach §6.7, Dock und Registry über `apps::app_count/app_at`.
-2. `kernel/gui/ui.cpp`:
-   - alle Elemente von `ui.hpp`: virtuelle Destruktoren, Standard-Hooks von `App` (leer bzw. `on_close_request → true`), alle `draw_*`, `tabs_hit`, `scrollbar_first_for`, `LineEdit`, `draw_line_edit`, `line_edit_click`, `TextBuffer`, `draw_text_area`, `text_area_hit`, `text_area_visible_lines`
-   - die `Canvas`- und `Window`-Implementierungen des Servers
-3. `kernel/gui/wm.cpp`: alle `Wm`-Methoden, inklusive User-Fenster (§6.5), Popups (§6.6), Toasts, `open_path`-Regeln (aus `wm.hpp`), Unlock-Dialog, Spotlight-Overlay und Theme.
-4. Eingabe-Routing und globale Shortcuts (§6.4). Maus: Doppelklick und Wheel (IntelliMouse) in `cursor.*`.
-5. Marker `TTOS_WM_OK windows=16 apps=<n>` am Ende von `Compositor::init`, `TTOS_APP_OPEN id=<id>` bei `launch`, `TTOS_PROMPT …`.
-6. Die öffentliche API für `main.cpp` bleibt stabil (§6.1).
+1. `userspace/libttos/include/math.h` und `src/math/*.c` nach §10.6, dazu `COPYRIGHT.musl`, falls portiert wird.
+2. `userspace/apps/mathtest/main.c` und `app.manifest` (`caps=console`) nach §10.6.
+3. Rust-Crate: **keine Änderung** (R12). `rustc`-Selbstprüfung als Regressionstest.
+4. **Eigene Prüfung:** Jede Datei mit den Userspace-Flags kompilieren. `mathtest` in `<TEMP>` gegen libttos linken, soweit vorhanden.
 
 **Symbole:**
-- `ttos::gui::Wm::{launch, open_path, notify, is_dark, set_dark, show_unlock_dialog, open_spotlight, list_windows, close_window, prompt_open, prompt_state, uwin_create, uwin_present, uwin_poll, uwin_set_title, uwin_destroy, uwin_surface, proc_exited}`
-- `ttos::ui::{rect_contains, Canvas::~Canvas, Window::~Window, App::~App, App::on_create, App::on_mouse, App::on_key, App::on_tick, App::on_resize, App::on_focus, App::on_open_path, App::on_close_request, draw_panel, draw_separator, draw_button, draw_label, draw_badge, draw_list_row, draw_progress, draw_toggle, draw_checkbox, draw_sparkline, draw_tabs, tabs_hit, draw_scrollbar, scrollbar_first_for, LineEdit::*, draw_line_edit, line_edit_click, TextBuffer::*, draw_text_area, text_area_hit, text_area_visible_lines}`
+- alle Funktionen aus §10.6
+- `main` in `mathtest`
 
-### 13.5 `shell_ui`: Dock-Apps, Launcher, Ring-3-Programme
+### 13.4 `wm`: TT-UI-Bibliothek & uidemo
 
-1. `kernel/apps/registry.cpp`: 7 `AppInfo`-Einträge nach §7.1, `app_find`, `app_for_path` (Endung ohne Groß-/Kleinschreibung, erster Treffer).
-2. `kernel/apps/launcher.cpp`: `launcher_query` und `launcher_activate`.
-   - Rangfolge: Apps (Präfix vor Teilstring), `/bin`-Programme, Dateien unter `/home` (rekursiv, höchstens 200 Knoten geprüft), `> cmd` als COMMAND, am Ende immer ein ASSISTANT-Eintrag.
-   - `activate` je Art:
+1. `userspace/tt_ui/src/*.c`: alle Funktionen aus `tt_ui.h` mit dem Verhalten aus §7.6:
+   - Font-Kopie, Theme-Farben, Widgets, Fokus, UTF-8-Umschreibung
+   - Dirty-Rendering, Timer, `pump`/`run`
+2. `userspace/apps/uidemo/main.c` und `app.manifest` (`caps=gui`) nach §7.4.
+3. Kernel: keine Pflichtänderung. Kernel-Korrekturen im eigenen Bereich nur, wenn TT-UI sie braucht, und nur ohne Änderung von FROZEN-Headern.
+4. **Eigene Prüfung:** alle Dateien kompilieren. `uidemo` in `<TEMP>` gegen libttos linken, soweit vorhanden.
 
-| Art | Wirkung |
-|---|---|
-| APP | `Wm::launch(id)` |
-| FILE | `Wm::open_path` |
-| PROGRAM | `Wm::launch("term", path)` |
-| COMMAND/ASSISTANT | interne Warteschlange von shell_ui an TT-Term bzw. TT-AI, danach `launch` |
+**Symbole:** alle 37 Funktionen aus `tt_ui.h`, `main` in `uidemo`.
 
-3. Die 7 Apps nach §7.2, je in einem eigenen Unterordner (`kernel/apps/{term,code,files,sec,ai,monitor,settings}/`), ausschließlich über FROZEN-APIs. TT-Shell nach §7.3.
-4. `userspace/apps/{selftest,hello,sysinfo,spin,crash,writer,paint}/` mit `main.c` und `app.manifest` (§7.4, §9.2). `selftest` prüft genau §11.4.
-5. `userspace/share/README.txt` und `userspace/share/examples/hello.ttsh`.
+### 13.5 `shell_ui`: Run, Shell, Selftest, Beispiele
 
-**Symbole:**
-- `ttos::apps::{app_count, app_at, app_find, app_for_path, launcher_query, launcher_activate}`
-- 7 `App`-Unterklassen
-- `main` in 7 Programmen
+1. TT-Code `[ > Run ]` nach §7.5, TT-Term-Regeln nach §7.2 und §7.3, TT-Settings „Ueber“ um die Python-Zeile ergänzen.
+2. `userspace/apps/selftest/main.c`: Prüfungen 16–21 (§11.4). Die Prüfungen 1–15 bleiben unverändert.
+3. `userspace/apps/fpustress/` (§11.5) mit `app.manifest` (`caps=console`).
+4. `userspace/share/python/**` (selftest.py, lib/mathutil.py, examples/*) und die Ergänzung von `README.txt` (§7.4).
+5. **Eigene Prüfung:** C++-Syntaxprüfung der Apps. User-C kompilieren. `selftest.py` mit dem Host-Python auf Syntax prüfen (`python -m py_compile`), aber ohne Ausführung.
+
+**Symbole:** `main` in `selftest` und `fpustress`, die geänderten `App`-Methoden von TT-Code, TT-Term und TT-Settings.
 
 ### 13.6 Integrationsreihenfolge
 
-Alle Pakete laufen parallel. Die Schnittstellen sind vollständig über FROZEN-Header festgelegt, deshalb gibt es kein M0 mehr. Nach der Welle gilt §11.1. Bei Fehlern startet eine **Reparaturwelle**: Sie bekommt nur die betroffenen Owner und ein Build-Log als Aufgabe.
+Alle Pakete laufen parallel. Die Schnittstellen sind über `ttos.h`, `tt_ui.h`, `syscall.h`, §10.5/§10.6 und die `build_objects`-Signatur festgelegt. Nach der Welle gilt §11.1. Bei Fehlern startet eine **Reparaturwelle** nur mit den betroffenen Ownern und dem Build- bzw. Serial-Log.
 
-### 13.7 Folge-Meilensteine (Vorschau; diese Schnittstellen sind **noch nicht** eingefroren und dürfen in M5a nicht implementiert werden)
+### 13.7 Folge-Meilensteine (Vorschau, **nicht** eingefroren, in M5b nicht implementieren)
 
 | Meilenstein | Inhalt | Geplante Schnittstellen |
 |---|---|---|
-| **M5b Runtimes** | FPU/SSE-Kontext pro Task (eager `FXSAVE`/`FXRSTOR`, 512 B, 16-aligned, `arch_enable_sse` beim Boot; der Kernel bleibt `-mno-sse`). Userspace dürfen dann `-msse2` nutzen. `userspace/tt_ui` (C-API über `win.h` mit eigenem Font). MicroPython als `/bin/python.elf` mit dem Modul `tt_ui`. „Run“ in TT-Code für `.py`. Danach QuickJS als `/bin/qjs.elf`. | Feld `fpu_state` im Task (intern). Neue Syscalls ab Nr. 27 nur über eine Spec-Revision (Kandidaten: `CLOCK_RTC`, `CLIPBOARD`). |
-| **M6 Netz & Security** | E1000-Treiber (C++, `kernel/drivers/e1000.*`). Rust-Build auf einen Cargo-Workspace mit vendored `smoltcp` umstellen. `net_sec` mit Firewall (Default-Deny eingehend, Bindung an Prozesse) und Kill-Switch. TT-Sec-Tabs Verbindungen, Scanner, Sniffer. Top-Bar-Widget. TT-AI-Host-Bridge über COM2. | `ttnet_init/rx/poll/socket/connect/send/recv/close/proc_exit/fw_rule/set_killswitch/get_stats`, Section B `c_net_tx(frame,len)`, Socket-Syscalls ab Nr. 27+, `TTOS_CAP_NET` wird aktiv (ASK). |
-| **M7 Release** | Dauerhafte Berechtigungen (`/system/sandbox.db`), Tresor-Passwort, SMAP (`stac`/`clac` in User-Copy), ACPI-Shutdown mit Zero-Trace in Stealth, UTF-8-Font (äöüß), Built-in-Apps schrittweise nach Ring 3, Feinschliff für 60 FPS, Release-ISO. | Section B `ttos_k_unix_time`, `power.hpp` |
+| **M5c JavaScript** | QuickJS (gepinnt, vendored wie §2.6) als `/bin/qjs.elf` mit `tt_ui` (gleiche API, `new tt_ui.Window(...)`) und `ttos`. TypeScript per Typ-Stripping (Subset) vor der Ausführung. Run in TT-Code für `.js/.ts`. Python-Module `json` und `re` aus `extmod`. | eventuell `CLIPBOARD`-Syscall (Nr. 28), `fopen` in libttos |
+| **M6 Netz & Security** | E1000 (C++), Cargo-Workspace mit vendored `smoltcp`, `net_sec`-Firewall (Default-Deny eingehend, Prozessbindung), Kill-Switch, TT-Sec-Tabs Verbindungen/Scanner/Sniffer, Top-Bar-Widget, TT-AI-Host-Bridge über COM2 | `ttnet_*`, Section B `c_net_tx`, Socket-Syscalls ab Nr. 29+, `TTOS_CAP_NET` wird ASK, Python-Modul `socket` |
+| **M7 Release** | dauerhafte Berechtigungen (`/system/sandbox.db`), Tresor-Passwort, SMAP, ACPI-Shutdown mit Zero-Trace, UTF-8-Font, Built-in-Apps nach Ring 3, 60-FPS-Feinschliff, Release-ISO | Section B `ttos_k_unix_time`, `power.hpp` |
 
 ---
 
@@ -1294,13 +1493,14 @@ Alle Pakete laufen parallel. Die Schnittstellen sind vollständig über FROZEN-H
 
 | ID | Betrifft | Festlegung |
 |---|---|---|
-| A1 | `kernel_rust.h` (Kommentar zu `ttsb_cap_for_path`), `caps.h` (Policy) | Präzisierung nach §9.3: Schreibzugriffe außerhalb von `/home` und `/tmp` brauchen `FS_SYSTEM`. `FS_SYSTEM` und `NET` sind für Ring 3 in M5a immer DENY. Das entspricht SECURITY.md („Blockiert“). |
-| A2 | `ttos.h` (Owner-Kommentar „sched_abi“) | libttos implementiert **kernel_core** (Toolchain und Build liegen dort). Die Signaturen bleiben unverändert. |
-| A3 | `proc.hpp` `boot_selftest` | Wird nur bei `selftest=1` auf der Cmdline aufgerufen (§3.3). Der Selftest bekommt seine deklarierten Caps vorab (§9.4.4). |
-| A4 | `PLAN.md` §4 (die 7 Apps unter `userspace/apps/`) | In M5a sind die Dock-Apps Kernel-Apps (`kernel/apps/`, Ring 0). `userspace/apps/` enthält Ring-3-Programme für `/bin`. Die Migration folgt ab M7. |
-| A5 | `docs/ARCHITECTURE.md` §4 (SYSCALL, `rust_check_syscall_permission`) | Ersetzt durch `int 0x80` (§4.4) und `ttsb_check` (§9). SYSCALL/SYSRET ist frühestens ab M7 eine Option. |
-| A6 | `docs/TTFS_SPEC.md` (Nonce aus Blocknummer und Generation, Argon2id/PBKDF2) | Konkretisiert als TTFS v2 (§5.5): Nonce = Block ‖ Volume-Generation, KDF = PBKDF2-HMAC-SHA256 mit 20 000 Iterationen. |
-| A7 | `wm.hpp` (Prompt-Text „möchte“) | Gerendert wird ASCII: „moechte“ (§0.4.5). |
-| A8 | bisheriges Verhalten bei F1 (Vollbild neu zeichnen) | Entfällt. F1 gehört den Apps (§6.4). |
-| A9 | `tasks.json` vom 18.11. | Ungültig, durch §13 ersetzt. |
-| A10 | `Makefile` (QEMU mit `-M q35`) | Kanonisch ist `-M pc` mit IDE-Image (§11.2). Nur so funktioniert der ATA-PIO-Treiber, und TTFS bleibt erhalten. |
+| A1–A10 | wie Rev 3 | gelten weiter (u. a. `int 0x80` statt SYSCALL, TTFS v2, `-M pc`, libttos-Owner kernel_core, Dock-Apps in Ring 0) |
+| A11 | `abi/syscall.h` | **Neu:** `TTOS_SYS_TIME` = 27, `TTOS_SYS_COUNT` = 28 (§4.4). Bereits im Header umgesetzt. |
+| A12 | `ttos.h` | Der Satz „No floating point … compile with -mno-sse“ ist ersetzt durch den FPU-Vermerk (E12, §2.2). Neu: `ttos_time`, `printf`-Gleitkommaformate. Owner-Kommentar korrigiert (kernel_core, libm rust_drivers). Bereits im Header umgesetzt. |
+| A13 | `userspace/tt_ui/include/tt_ui.h` | **Neu und FROZEN** (§7.6). Bereits angelegt. |
+| A14 | `docs/GUI_AND_APPS.md` §2 (TT-UI-Beispiel) | Bleibt gültig. Die Python-API §7.7 ist eine Obermenge. Gerendert wird ASCII (Umlaute werden umschrieben). |
+| A15 | `docs/ROADMAP.md` Phase 5 („MicroPython & QuickJS“) | aufgeteilt: MicroPython + TT-UI = **M5b**, QuickJS = **M5c** |
+| A16 | `PLAN.md` §4 (`userspace/runtimes/`, `userspace/tt_ui/`) | Umgesetzt wie geplant. `tt_ui` ist eine C-Bibliothek mit Python-Bindung in der Runtime. |
+| A17 | Rev 3 §4.2 („`arch_enable_sse` darf nicht aufgerufen werden“) | aufgehoben: Aufruf in Schritt 3 (§3.4) |
+| A18 | Rev 3 §9.4.4 (Vorab-Freigabe nur für den Selftest) | erweitert auf den Selftest-Baum, nur bei `selftest=1` |
+| A19 | Rev 3 §12.2 (`userspace/apps/**` komplett shell_ui) | Ausnahmen: `mathtest/` (rust_drivers) und `uidemo/` (wm) |
+| A20 | Rev 3 §11.2 Timeout 90 s | jetzt 150 s |

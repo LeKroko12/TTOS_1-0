@@ -1,0 +1,3 @@
+name=uidemo
+caps=gui
+description=TT-UI widget showcase (label, button, input, checkbox, textbox, progress, canvas)

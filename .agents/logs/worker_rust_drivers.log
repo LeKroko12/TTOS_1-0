@@ -1,29 +1,46 @@
-Paket **§13.3 (`rust_drivers`)** wurde vollständig und ohne Änderungen an FROZEN-Dateien oder `build/` umgesetzt.
+Die vollständige Selbstprüfung (§2.5 & §13.3) läuft gerade im Hintergrund; ich warte auf das Ergebnis.
+Paket **§13.3 (`rust_drivers`: libm & mathtest)** gemäß [architecture_spec.md](file:///C:/Users/bened/Documents/GitHub/TTOS_1-0/.agents/state/architecture_spec.md) (Revision 4) wurde vollständig umgesetzt.
 
-### Geänderte / neu erstellte Dateien
-- [abi.rs](file:///C:/Users/bened/Documents/GitHub/TTOS_1-0/rust_modules/abi.rs) – Einzige Rust-ABI-Quelle (`TTOS_ERR_*`, `TTOS_PATH_MAX`/`NAME_MAX`/`FILE_MAX`, `TTOS_CAP_*`, `TTOS_CAP_AUTO_GRANT`, `TTSB_*`, `TTOS_PROMPT_TIMEOUT_MS`, `TTOS_FT_*`, `TTOS_PERM_*`), `#[repr(C)]` `TtfsStats` (64 B) & `TtfsNode` (96 B) mit Compile-Time-Checks (`size_of` + `offset_of!`), `SyncCell` und `zero_bytes` (volatile Writes + `SeqCst`-Fence).
-- [klog.rs](file:///C:/Users/bened/Documents/GitHub/TTOS_1-0/rust_modules/klog.rs) – Wrapper um `ttos_k_log` und `ttos_k_uptime_ms` sowie allokationsfreier `LogBuf`.
-- [crypto/mod.rs](file:///C:/Users/bened/Documents/GitHub/TTOS_1-0/rust_modules/crypto/mod.rs) – RFC-8439 ChaCha20 & Poly1305 AEAD (aus `ttfs` verschoben), FIPS-180-4 SHA-256, RFC-4231 HMAC-SHA256 (mit vorberechneten `ipad`/`opad`-States), RFC-8018 PBKDF2-HMAC-SHA256 und Export `ttcrypto_sha256`.
-- [ttfs/mod.rs](file:///C:/Users/bened/Documents/GitHub/TTOS_1-0/rust_modules/ttfs/mod.rs) – TTFS v2 nach §5.5 (Superblock v2 mit `version=2`, `0x88..0xC8` + SHA-256-`sb_digest`, Tag-Tabelle in Blöcken 7–8 à 256×32 B, Datenblöcke 9–255, Nonce `block_idx u32 LE || gen u64 LE`, AAD `block_idx u64 LE`, `gen = max(gen)+1024` beim Mount, PBKDF2-KEK, VMK-Wrap mit RDRAND/ChaCha20-DRBG, Mount-Semantik inkl. `TTOS_TTFS_FORMAT reason=empty` und `TTOS_TTFS_CORRUPT`, alle 9 A.1- und 7 A.2-Exporte inkl. sicherem Löschen in `unlink`, Teilbaum-Prüfung in `rename`, frischer `master_nonce` in `change_password` und volatilem VMK-Zeroing in `lock`; alle 4-KiB-Scratch-Puffer im `.bss`).
-- [sandbox/mod.rs](file:///C:/Users/bened/Documents/GitHub/TTOS_1-0/rust_modules/sandbox/mod.rs) – Policy-Engine nach §9.1–§9.3 (`MAX_PROCS=32`, Prüfungsreihenfolge 1–8 inkl. M5a-DENY für `NET`/`FS_SYSTEM`, Manifest-Parser, komponentenbasierte `ttsb_cap_for_path` nach A1, alle 10 `ttsb_*`-Exporte inkl. exakter deutscher ASCII-Texte nach §13.3.4).
-- [lib.rs](file:///C:/Users/bened/Documents/GitHub/TTOS_1-0/rust_modules/lib.rs) – Bindet `abi`, `klog`, `crypto`, `ttfs`, `sandbox` ein (`net_sec/` bleibt leer); Panic-Handler nach R8 (`TTOS_PANIC rust: <datei>:<zeile>` über `ttos_k_log`, dann `cli; hlt`).
-- [vfs.cpp](file:///C:/Users/bened/Documents/GitHub/TTOS_1-0/kernel/fs/vfs.cpp) – Vollständige Pfad-API (§5.4: `normalize`, `stat`, `list`, `read_all`, `write_all` inkl. `VAULT_ENC`, `append`, `mkdir`, `remove`, `rename`, `copy`, `initrd_file`, `change_password`, ASCII-deutsche `strerror`) sowie die unveränderte alte Inode-API; einzige C++-Datei mit `ttfs_rust_*`-Aufrufen.
-- [cr_rust_drivers.md](file:///C:/Users/bened/Documents/GitHub/TTOS_1-0/.agents/state/cr_rust_drivers.md) – Change Request / Hinweise.
+### 1. Geänderte / neu erstellte Dateien (exklusive Ownership §12.2)
 
-### Selbstprüfung (§2.5) & Verifikation
-- **Rust (`rustc --emit=metadata` nach `<TEMP>`):** `exit=0`, **0 Warnungen**.
-- **C++ (`clang++ -fsyntax-only -Wall -Wextra -fno-threadsafe-statics -fcheck-new` auf `kernel/fs/vfs.cpp`):** `exit=0`, **0 Warnungen** (zusätzlich mit `-Wframe-larger-than=2048` und `llvm-objdump -h` geprüft: alle Stackframes < 2 KiB, keine `.init_array`/`.ctors`/`.fini_array`).
-- **Symbol-Checkliste (`llvm-nm` auf temporäres Staticlib / `vfs.o`):**
-  - Alle **27/27** Rust-Exporte definiert (`A.1`: 9, `A.2`: 7, `A.3`: 10, `ttcrypto_sha256`: 1).
-  - Einzige externe undefinierte Symbole in `ttos_rust`: `c_block_read`, `c_block_write`, `ttos_k_log`, `ttos_k_uptime_ms`.
-  - Alle **22/22** statischen Methoden von `ttos::fs::Vfs` definiert.
-- **Funktionstests (Host-Testlauf im `<TEMP>`, danach bereinigt):**
-  - `[PASS] crypto`: SHA-256 (`""`, `"abc"`, 448-Bit-, 896-Bit-Vektor, `ttcrypto_sha256`), HMAC-SHA256 (RFC 4231 Fall 1, 2, 6), PBKDF2-HMAC-SHA256 (RFC 6070 Iterationen 1/2/4096), ChaCha20-Poly1305 (RFC 8439 §2.8.2 + Tamper-Check).
-  - `[PASS] sandbox`: alle 8 `ttsb_check`-Regeln, Manifest-Parser, `MAX_PROCS=32`, komponentenbasierte `ttsb_cap_for_path`, alle 9 Keywords & Beschreibungen.
-  - `[PASS] ttfs v2`: Mount-Semantik (Stealth, Empty-Format, Persistenz-Remount + `gen`-Erhöhung ≥ +1024, Corrupt/v1 → `TTOS_TTFS_CORRUPT` + `IO`), `overwrite`, sicheres `unlink`, Teilbaum-`rename`, `change_password` mit neuer `master_nonce`, `lock`.
-  - `[PASS] vfs.cpp + Rust TTFS v2` End-to-End (inkl. Initrd-Routing/ROFS, Locked-Verhalten, Sortierung & `/`-Vereinigung, geschützte Pfade, 0 Heap-Leaks).
+- **Header (§10.6, ohne `ttos.h`, ohne `long double`):**
+  - [math.h](file:///C:/Users/bened/Documents/GitHub/TTOS_1-0/userspace/libttos/include/math.h) – alle Pflichtmakros (`HUGE_VAL`, `INFINITY`, `NAN`, `FP_*`, `M_*`, `isnan`, `isinf`, `isfinite`, `signbit`, `fpclassify`, `isnormal`), alle 48 `double`- und 4 `float`-Deklarationen.
+- **libm-Implementierung (eigenständiges C11 mit SSE2 + Dekker-Double-Double, ohne externe Abhängigkeiten):**
+  - [libm_internal.h](file:///C:/Users/bened/Documents/GitHub/TTOS_1-0/userspace/libttos/src/math/libm_internal.h) – IEEE-754 Bit-Helfer und Double-Double-Arithmetik
+  - [basic.c](file:///C:/Users/bened/Documents/GitHub/TTOS_1-0/userspace/libttos/src/math/basic.c) – `fabs`, `fabsf`, `copysign`, `nan`, `fmin`, `fmax`, `fdim`, `sqrt` (`sqrtsd`), `sqrtf` (`sqrtss`), `frexp`, `scalbn`, `ldexp`, `modf`
+  - [round.c](file:///C:/Users/bened/Documents/GitHub/TTOS_1-0/userspace/libttos/src/math/round.c) – `floor`, `floorf`, `ceil`, `ceilf`, `trunc`, `round`, `lround`, `rint`, `lrint` (`cvtsd2si`), `nearbyint`
+  - [rem.c](file:///C:/Users/bened/Documents/GitHub/TTOS_1-0/userspace/libttos/src/math/rem.c) – `fmod`, `remainder`
+  - [exp.c](file:///C:/Users/bened/Documents/GitHub/TTOS_1-0/userspace/libttos/src/math/exp.c) – `exp`, `exp2`, `expm1`
+  - [log.c](file:///C:/Users/bened/Documents/GitHub/TTOS_1-0/userspace/libttos/src/math/log.c) – `log`, `log2`, `log10`, `log1p`
+  - [pow.c](file:///C:/Users/bened/Documents/GitHub/TTOS_1-0/userspace/libttos/src/math/pow.c) – `pow`, `cbrt`, `hypot`
+  - [rem_pio2.c](file:///C:/Users/bened/Documents/GitHub/TTOS_1-0/userspace/libttos/src/math/rem_pio2.c) – Cody-Waite- und Payne-Hanek-Bereichsreduktion (`1408`-Bit `2/pi`)
+  - [trig.c](file:///C:/Users/bened/Documents/GitHub/TTOS_1-0/userspace/libttos/src/math/trig.c) – `sin`, `cos`, `tan`
+  - [invtrig.c](file:///C:/Users/bened/Documents/GitHub/TTOS_1-0/userspace/libttos/src/math/invtrig.c) – `asin`, `acos`, `atan`, `atan2`
+  - [hyper.c](file:///C:/Users/bened/Documents/GitHub/TTOS_1-0/userspace/libttos/src/math/hyper.c) – `sinh`, `cosh`, `tanh`, `asinh`, `acosh`, `atanh`
+  - [special.c](file:///C:/Users/bened/Documents/GitHub/TTOS_1-0/userspace/libttos/src/math/special.c) – `erf`, `erfc`, `lgamma`, `tgamma`
+- **Referenztest `/bin/mathtest` (§10.6):**
+  - [app.manifest](file:///C:/Users/bened/Documents/GitHub/TTOS_1-0/userspace/apps/mathtest/app.manifest) (`name=mathtest`, `caps=console`)
+  - [main.c](file:///C:/Users/bened/Documents/GitHub/TTOS_1-0/userspace/apps/mathtest/main.c) – 147 fest einkompilierte Referenzfälle (bitgenaue Prüfung für alle exakten Funktionen & C99-Annex-F-Sonderwerte, relative Toleranz `1e-15` für alle übrigen; `volatile`-Schranken gegen Compilezeit-Faltung)
+- **`rust_modules/**`:** unverändert (R12).
 
-### Offene CRs
-Siehe [cr_rust_drivers.md](file:///C:/Users/bened/Documents/GitHub/TTOS_1-0/.agents/state/cr_rust_drivers.md):
-- **CR-1 (Hinweis für `kernel_core` / `kernel/drivers/ata.cpp`):** `Ata::init` / `Ata::read_block` liest derzeit nicht per `ATA_CMD_READ` (`0x20`) vom ATA-Primary-Master in `ram_disk_`. Für echte Neustart-Persistenz (§11.5) muss `ata.cpp` beim Normal-Boot die 256 Blöcke von Disk in `ram_disk_` vorladen.
-- Dokumentation der konservativen Design-Entscheidungen (§0.4.6) für `ttfs_rust_change_password`, `ttfs_rust_lock` im Stealth-Modus, `ttsb_resolve` und Superblock-Validierung.
+### 2. Ausgabe der Selbstprüfung (§2.5, ausschließlich in `<TEMP>`, nichts nach `build/`)
+
+```text
+[1] math.h standalone C11 (-Wall -Wextra -Werror): OK
+[2] Compiled 11 libm C11 objects (-Wall -Wextra -Werror): OK
+[3] Compiled userspace/apps/mathtest/main.c (-Wall -Wextra -Werror): OK
+[4] Symbol audit: all 52 libm symbols defined, 0 external deps, sqrt uses sqrtsd: OK
+[5] Linked <TEMP>\mathtest.elf (310760 bytes): OK
+[6] Executed mathtest/main.c on x86-64 SSE2 host: mathtest ok 147 (exit=0): OK
+[7] rustc --emit=metadata regression check: OK
+```
+
+Zusätzliche Host-ULP-Verifikation gegen Python `math` / 100-stellige `Decimal`-Referenz über Tausende Stützstellen + alle C99-Annex-F-Sonderwerte:
+- `fabs`, `fabsf`, `floor`, `floorf`, `ceil`, `ceilf`, `trunc`, `round`, `rint`, `nearbyint`, `sqrt`, `sqrtf`, `fmod`, `remainder`, `frexp`, `ldexp`, `scalbn`, `modf`, `copysign`, `log10`, `hypot`, `pow`: **max. 0 ULP**
+- `exp`, `exp2`, `log`, `log2`, `log1p`, `cbrt`, `sin`, `cos`, `tan`, `asin`, `acos`, `atan`, `atan2`, `sinh`, `tanh`, `asinh`, `acosh`, `atanh`, `erf`, `lgamma`, `tgamma`: **max. 1 ULP**
+- `expm1`, `cosh`, `erfc`: **max. 2 ULP**
+- Gesamtergebnis: **0 Fehler**.
+
+### 3. Offene CRs
+
+- Keine neuen Change Requests für M5b ([cr_rust_drivers.md](file:///C:/Users/bened/Documents/GitHub/TTOS_1-0/.agents/state/cr_rust_drivers.md) unverändert; der M5a-CR-1 wurde bereits behoben).

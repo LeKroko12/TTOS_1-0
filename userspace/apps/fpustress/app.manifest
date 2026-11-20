@@ -1,0 +1,3 @@
+name=fpustress
+caps=console
+description=FPU/SSE register and MXCSR isolation stress test

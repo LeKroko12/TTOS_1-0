@@ -3,35 +3,26 @@ Bearbeite AUSSCHLIESSLICH Dateien in deinem zugewiesenen Arbeitsordner und lies 
 
 Dein Zuständigkeitsbereich (NUR HIER SCHREIBEN): userspace (Shell/UI)
 Gemeinsame ABI-Header: kernel/include/ttos/abi/
-Aufgabe: Lies `.agents/state/architecture_spec.md` vollständig, insbesondere §0.4, §12 und §13.0. Setze Paket §13.5 vollständig um. Keine Rückfragen.
+Aufgabe: Lies `.agents/state/architecture_spec.md` (Revision 4) vollständig, insbesondere §0.4, §12 und §13.0. Setze Paket §13.5 vollständig um. Keine Rückfragen.
 
 Kernpunkte (§13.5):
-1. `kernel/apps/registry.cpp`: Exakt die 7 `AppInfo`-Einträge nach §7.1 in Dock-Reihenfolge (`term` `>_` 720x440 `ttsh`; `code` `{}` 820x540 `txt py js ts c h cpp hpp rs md cfg conf ttsh`; `files` `[]` 760x480; `sec` `#` 780x500; `ai` `AI` 600x460; `monitor` `%` 760x480; `settings` `*` 640x460) sowie `app_count`, `app_at`, `app_find` und `app_for_path` (Endung ohne Groß-/Kleinschreibung, erster Treffer in Registry-Reihenfolge -> `.ttsh` liefert `term`).
-2. `kernel/apps/launcher.cpp`: `launcher_query` und `launcher_activate` (§13.5.2). Rangfolge: Apps (Präfix vor Teilstring), `/bin`-Programme, Dateien unter `/home` (rekursiv, max. 200 Knoten geprüft), `> cmd` als `COMMAND`, am Ende immer ein `ASSISTANT`-Eintrag. `launcher_activate`: `APP` -> `Wm::launch(id)`, `FILE` -> `Wm::open_path`, `PROGRAM` -> `Wm::launch("term", path)`, `COMMAND`/`ASSISTANT` -> interne Warteschlange von `shell_ui` an TT-Term bzw. TT-AI, danach `Wm::launch`.
-3. Die 7 Built-in-Apps nach §7.2 jeweils in einem eigenen Unterordner (`kernel/apps/{term,code,files,sec,ai,monitor,settings}/`), ausschließlich über FROZEN-APIs (`ui.hpp`, `wm.hpp`, `vfs.hpp`, `proc.hpp`, `kernel_rust.h`, `rtc.hpp`, `keyboard.hpp`, `pmm.hpp`, `heap.hpp`, `timer.hpp`), alle angezeigten Texte in reinem ASCII (§0.4.5):
-   - **TT-Term & TT-Shell** (§7.2, §7.3): 500 Zeilen Scrollback, Verlauf (Pfeil hoch/runter), Tab-Vervollständigung, Vordergrundprozess mit Console (`console_write_in`/`console_read_out`, Ctrl+C `proc::kill`, Ctrl+D `console_close_in`, Ctrl+L leeren), `on_open_path` (Dir -> `cd`, `*.elf` -> ausführen, `*.ttsh` -> Skript), alle Built-in-Befehle (`help`, `clear`, `echo` mit `>`/`>>`, `history`, `pwd`, `cd`, `ls [-l]`, `mkdir`, `rm`, `mv`, `cp`, `touch`, `cat`, `stat`, `ps`, `kill`, `run`, `open`, `theme`, `sysinfo`, `date`, `lock`, `sha256`, `caps`, `exit`), implizites Ausführen `/bin/<wort>.elf`, `.ttsh`-Skripte mit `#`-Kommentaren, `cwd` ab `/home`, Prompt `ttos:<cwd>$ `.
-   - **TT-Code**: `TextBuffer`-Editor mit Zeilennummern, Syntax-Hervorhebung (`py`, `js/ts`, `c/h/cpp/hpp`, `rs`, `ttsh`), `Ctrl+S` (`Vfs::write_all`), `Ctrl+N`, Pfad-`LineEdit`, Rückfrage beim Schließen mit ungesicherten Änderungen, `[ > Run ]` (`.ttsh` in TT-Term, `.py/.js/.ts` per `notify(WARN)` `Python/JS-Runtime folgt in M5b`).
-   - **TT-Files**: Seitenleiste (Home, Projects, Documents, Vault, Apps, System, Programme `/bin`, Share, Tmp), Listenansicht (Name, Typ, Größe, `RO`-Badge für Initrd), Doppelklick (Verzeichnis / `*.elf` -> `Wm::launch("term", path)` / sonst `Wm::open_path`), Neuer Ordner/Datei, Umbenennen (Inline-`LineEdit`), Löschen mit Bestätigung, Kopieren/Einfügen, bei gesperrtem TTFS Hinweis mit Button `Entsperren` (`Wm::show_unlock_dialog`).
-   - **TT-Sec**: Tabs Sandbox (deklarierte/erteilte Caps als Keywords, Widerruf per `ttsb_resolve(pid,cap,false)`), Hash (`ttcrypto_sha256` für Text/Datei, Hex), Hex (nur lesend, <=48 KiB, 16 B/Zeile + ASCII, ELF-/TTFS-Magic farbig), Firewall (Platzhalter mit deaktivierten Controls und Text `Netzwerk-Stack folgt in Phase 6`).
-   - **TT-AI**: Chat-Ansicht im Offline-Regelmodus (`oeffne <app>`, `dunkel`/`hell`, `starte <prog>`, `zeige prozesse`, `suche <text>` via `launcher_query`, `hilfe`, freundliche Erklärung bei Unbekanntem), Banner `Offline-Regelmodus - LLM folgt in Phase 6`, verarbeitet `ASSISTANT`-Texte aus Spotlight.
-   - **TT-Monitor**: Prozesstabelle (`proc::list`), CPU-Last-Sparkline (60 Werte à 1 s aus `total_ticks`/`idle_ticks`), RAM (`Pmm`), Heap, Fensterliste (`Wm::list_windows`), Button `Beenden` (`proc::kill`, nicht für pid 0).
-   - **TT-Settings**: Darstellung (`Wm::set_dark`), Tastatur (`Keyboard::set_layout`), TTFS (Status, Sperren, Passwort ändern mit drei Passwort-`LineEdit`s über `Vfs::change_password` und anschließendem Nullen aller Puffer), Ueber (Version, Boot-Modus, RAM, Uptime, Bildschirm).
-4. Die 7 Ring-3-Programme in `userspace/apps/{selftest,hello,sysinfo,spin,crash,writer,paint}/` jeweils mit `main.c` (C11 + `ttos.h`) und `app.manifest` nach §7.4 und §9.2:
-   - `selftest` (Caps `console gui fs_read fs_write proc sysinfo`): alle 15 Prüfungen exakt nach §11.4, Logging per `ttos_log` als `[selftest] <n> <name> ok|skip|FAIL`, Exit-Code 0 oder Nummer der ersten fehlgeschlagenen Prüfung.
-   - `hello` (`console`): `Hallo von Ring 3! pid=N` und alle `argv`, Exit 0.
-   - `sysinfo` (`console sysinfo`): formatierte Ausgabe von `ttos_sysinfo_t` und Prozessliste.
-   - `spin` (`console`): Endlosschleife, gibt ca. alle 500 ms einen Punkt aus.
-   - `crash` (`console`): schreibt nach Adresse 0 (Exit -11).
-   - `writer` (`console fs_write`): hängt eine Zeile an `/home/documents/log.txt` an.
-   - `paint` (`gui`): 480x320-User-Fenster, Klick malt farbige Quadrate, `C` leert, Exit bei `TTOS_EV_CLOSE`.
-5. `userspace/share/README.txt` (Einführung, ASCII) und `userspace/share/examples/hello.ttsh` (Shell-Demo).
+1. Built-in-Apps (`kernel/apps/**`, alle gerenderten Texte reines ASCII):
+   - TT-Code `[ > Run ]` nach §7.5: `.ttsh` wie bisher; `.py` speichert ungespeicherte Änderungen via `Vfs::write_all` (bei neuer Datei ohne Pfad Pfadleiste wie `Ctrl+S` öffnen; bei Schreibfehler `notify(ERROR, Vfs::strerror(rc))`), lehnt Pfade mit Leerzeichen ab (`notify(ERROR, "Pfad mit Leerzeichen wird nicht unterstuetzt")`), sonst `enqueue_term_command("python <pfad>")` und `Wm::launch("term")`; `.js`/`.ts` -> `notify(WARN, "JavaScript-Runtime folgt in M5c")`; sonst `notify(INFO, "Ausfuehren nur fuer .ttsh und .py")`. Alte M5a-Hinweistexte entfernen.
+   - TT-Term (§7.2, §7.3): `on_open_path` startet bei `*.py` `python <pfad>`; Shell-Ausführungsregel 2 ergänzen (endet erstes Wort ohne Groß-/Kleinschreibung auf `.py` und existiert die Datei relativ zu `cwd`, starte `/bin/python.elf <normalisierter Pfad> <restliche Argumente>`); `help` nennt `python`.
+   - TT-AI (§7.2): Regel „starte <prog>“ funktioniert auch mit `python`; Banner („LLM folgt in Phase 6“) bleibt.
+   - TT-Settings/Ueber (§7.2): Zeile `Python: MicroPython 1.24.1` ergänzen.
+2. `userspace/apps/selftest/main.c`: Bestehende Prüfungen 1–15 unverändert erhalten; Prüfungen 16–21 nach §11.4 ergänzen (`16 fpu_basic`, `17 fpu_isolation`, `18 time`, `19 tt_ui`, `20 libm`, `21 python` mit `WAIT_NOHANG` + `sleep_ms(50)` bis max. 40 s, bei Timeout `kill` und FAIL). Exaktes Logformat `[selftest] <n> <name> ok|skip|FAIL` (Pflichtzeilen §11.3 beachten), Exit 0 oder Nummer des ersten Fehlers.
+3. `userspace/apps/fpustress/main.c` und `userspace/apps/fpustress/app.manifest` (`caps=console`) nach §11.5: Parameter `s` in 1..9 (sonst Exit 2), MXCSR-RC = `s mod 4`, xmm0–xmm15 in einem `asm volatile`-Block mit `s*1000 + i + 0.5` laden, ~2 ms Zählschleife ohne Funktionsaufrufe, alle 16 Register und MXCSR-RC prüfen, 150 ms wiederholen, Ausgabe `fpustress <s> ok` (Exit 0) bzw. `fpustress <s> FAIL` (Exit 1).
+4. `userspace/share/` (alle Dateien reines ASCII, §7.4, §11.4): `README.txt` um Python ergänzen; `python/selftest.py` (Prüfungen 1–13 mit `[py] <n> <name> ok|skip`, `PY_SELFTEST OK` + Exit 0 bzw. `PY_SELFTEST FAIL <n>` + Exit n); `python/lib/mathutil.py` (`add(a,b)`, `mean(seq)`, `clamp(x,lo,hi)`); `python/examples/hallo.py`; `python/examples/ui_hello.py` (Beispiel aus `docs/GUI_AND_APPS.md` §2 in ASCII); `python/examples/rechner.py` (0–9, +, -, *, /, =, C, Anzeige-Label); `python/examples/uhr.py` (Canvas-Analoguhr, 1-s-Timer, `time.localtime()`).
+5. Selbstprüfung (§2.5, nichts nach `build/` schreiben): C++-Syntaxprüfung aller geänderten Apps, `selftest/main.c` und `fpustress/main.c` mit Userspace-Flags (§2.2) nach `<TEMP>` warnungsfrei kompilieren, alle `.py`-Dateien unter `userspace/share/python/` mit `python -m py_compile` auf Syntax prüfen (ohne Ausführung). Keine Regresse gegenüber M5a.
 
-Ownership (§12.2 - exklusiv beschreibbar):
-- `kernel/apps/**` (außer FROZEN `registry.hpp`)
-- `userspace/apps/**`, `userspace/share/**`
-Keine FROZEN-Dateien (§12.1) ändern; Änderungsbedarf in `.agents/state/cr_shell_ui.md` notieren. Selbstprüfung nach §2.5 (Kernel-C++ mit `clang++ -fsyntax-only` und Userspace-C11 mit `clang -fsyntax-only`, nichts nach `build/` schreiben).
+Ownership (§12.2, exklusiv):
+- `kernel/apps/**` (außer `registry.hpp`)
+- `userspace/apps/**` (außer `mathtest/` und `uidemo/`)
+- `userspace/share/**`
+FROZEN-Dateien (§12.1) nicht ändern; nötige Änderungen nur in `.agents/state/cr_shell_ui.md` vermerken.
 
 Symbol-Checkliste:
-- `ttos::apps::{app_count, app_at, app_find, app_for_path, launcher_query, launcher_activate}`
-- 7 `ttos::ui::App`-Unterklassen (`term`, `code`, `files`, `sec`, `ai`, `monitor`, `settings`)
-- `main` in allen 7 Ring-3-Programmen (`selftest`, `hello`, `sysinfo`, `spin`, `crash`, `writer`, `paint`)
+- `main` in `userspace/apps/selftest/main.c`
+- `main` in `userspace/apps/fpustress/main.c`
+- Geänderte `ui::App`-Methoden von TT-Code, TT-Term, TT-AI und TT-Settings

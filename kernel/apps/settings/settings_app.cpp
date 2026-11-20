@@ -370,6 +370,7 @@ void SettingsApp::paint_about(Canvas& c, const Rect& b) {
     vp = util::str_append_uint(val, vp, sizeof(val), Framebuffer::bpp());
     util::str_append(val, vp, sizeof(val), " bpp");
     draw_kv("Bildschirm:", val);
+    draw_kv("Python:", "MicroPython 1.24.1");
 }
 
 void SettingsApp::on_mouse(const MouseEvent& ev) {

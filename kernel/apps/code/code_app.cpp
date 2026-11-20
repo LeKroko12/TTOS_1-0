@@ -500,6 +500,11 @@ void CodeApp::new_file() {
 
 void CodeApp::run_current() {
     const char* path = path_edit_.text();
+    if (!path || path[0] == '\0') {
+        save_file();
+        return;
+    }
+
     const char* ext = util::extname_ptr(path);
     if (ext && util::str_eq_ci(ext, "ttsh")) {
         char norm[Vfs::PATH_MAX];
@@ -517,11 +522,48 @@ void CodeApp::run_current() {
         Wm::launch("term", norm);
         return;
     }
-    if (ext && (util::str_eq_ci(ext, "py") || util::str_eq_ci(ext, "js") || util::str_eq_ci(ext, "ts"))) {
-        Wm::notify(NotifyLevel::WARN, "Python/JS-Runtime folgt in M5b");
+
+    if (ext && util::str_eq_ci(ext, "py")) {
+        char norm[Vfs::PATH_MAX];
+        int rc = Vfs::normalize("/home", path, norm, sizeof(norm));
+        if (rc != TTOS_OK) {
+            Wm::notify(NotifyLevel::ERROR, Vfs::strerror(rc));
+            return;
+        }
+        VfsStat st{};
+        bool need_save = buf_.modified() || (Vfs::stat(norm, &st) != TTOS_OK);
+        if (need_save) {
+            rc = Vfs::write_all(norm, buf_.data(), buf_.size());
+            if (rc != TTOS_OK) {
+                Wm::notify(NotifyLevel::ERROR, Vfs::strerror(rc));
+                return;
+            }
+            path_edit_.set_text(norm);
+            buf_.set_modified(false);
+            update_title();
+            if (win_) {
+                win_->invalidate();
+            }
+        }
+        for (size_t i = 0; norm[i] != '\0'; ++i) {
+            if (norm[i] == ' ' || norm[i] == '\t') {
+                Wm::notify(NotifyLevel::ERROR, "Pfad mit Leerzeichen wird nicht unterstuetzt");
+                return;
+            }
+        }
+        char cmd[Vfs::PATH_MAX + 16];
+        size_t cp = util::str_copy(cmd, sizeof(cmd), "python ");
+        util::str_append(cmd, cp, sizeof(cmd), norm);
+        util::enqueue_term_command(cmd);
+        Wm::launch("term", nullptr);
         return;
     }
-    Wm::notify(NotifyLevel::INFO, "Ausfuehren nur fuer .ttsh in M5a");
+
+    if (ext && (util::str_eq_ci(ext, "js") || util::str_eq_ci(ext, "ts"))) {
+        Wm::notify(NotifyLevel::WARN, "JavaScript-Runtime folgt in M5c");
+        return;
+    }
+    Wm::notify(NotifyLevel::INFO, "Ausfuehren nur fuer .ttsh und .py");
 }
 
 void CodeApp::paint(Canvas& c) {

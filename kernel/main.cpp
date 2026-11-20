@@ -21,6 +21,7 @@
 #include "ttos/abi/kernel_rust.h"
 
 extern "C" [[noreturn]] void arch_halt();
+extern "C" void arch_enable_sse();
 
 // ---------------------------------------------------------------------------
 // Limine boot protocol requests (base revision 2, protocol v8, spec §3.1)
@@ -274,6 +275,11 @@ extern "C" void kmain() {
     } else {
         Serial::warn("Kernel Heap verification failed!");
     }
+
+    // Enable x87/SSE (CR0.MP, CR4.OSFXSR/OSXMMEXCPT) for ring 3 (spec §3.4, E12).
+    // Kernel code itself stays free of FPU/SSE instructions.
+    arch_enable_sse();
+    Serial::ok("CPU: x87/SSE enabled for user mode (FXSAVE).");
 
     // ---- 4. RTC --------------------------------------------------------------
     if (Rtc::init()) {

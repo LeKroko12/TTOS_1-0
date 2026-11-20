@@ -211,7 +211,7 @@ def build_kernel(build_dir: Path) -> Path:
 
 
 def build_userspace(build_dir: Path) -> list[tuple[str, Path, Path | None]]:
-    """Build libttos and every C11 ring-3 program in userspace/apps/<name>/ (spec §2.2, §2.4)."""
+    """Build libttos, libm, TT-UI, all C11 apps and MicroPython (spec rev 4 §2.2, §2.4, §2.6)."""
     cc = find_tool(["clang"], LLVM_DIRS)
     ld = find_tool(["ld.lld"], LLVM_DIRS)
     if not cc or not ld:
@@ -229,14 +229,11 @@ def build_userspace(build_dir: Path) -> list[tuple[str, Path, Path | None]]:
         "-fno-pic",
         "-fno-pie",
         "-mcmodel=small",
-        "-mno-80387",
-        "-mno-mmx",
-        "-mno-sse",
-        "-mno-sse2",
         "-ffunction-sections",
         "-fdata-sections",
         f"-I{ROOT_DIR / 'kernel' / 'include'}",
         f"-I{ROOT_DIR / 'userspace' / 'libttos' / 'include'}",
+        f"-I{ROOT_DIR / 'userspace' / 'tt_ui' / 'include'}",
     ]
 
     libttos_src_dir = ROOT_DIR / "userspace" / "libttos" / "src"
@@ -256,9 +253,48 @@ def build_userspace(build_dir: Path) -> list[tuple[str, Path, Path | None]]:
             run_cmd([cc, *user_cflags, "-c", str(src), "-o", str(obj)])
             libttos_objs.append(obj)
 
+    libm_src_dir = libttos_src_dir / "math"
+    libm_objs: list[Path] = []
+    if libm_src_dir.is_dir():
+        for src in sorted(libm_src_dir.glob("*.c")):
+            obj = build_dir / "user_obj" / "libm" / f"{src.name}.o"
+            obj.parent.mkdir(parents=True, exist_ok=True)
+            run_cmd([cc, *user_cflags, "-c", str(src), "-o", str(obj)])
+            libm_objs.append(obj)
+
+    ttui_src_dir = ROOT_DIR / "userspace" / "tt_ui" / "src"
+    ttui_objs: list[Path] = []
+    if ttui_src_dir.is_dir():
+        for src in sorted(ttui_src_dir.glob("*.c")):
+            obj = build_dir / "user_obj" / "tt_ui" / f"{src.name}.o"
+            obj.parent.mkdir(parents=True, exist_ok=True)
+            run_cmd([cc, *user_cflags, "-c", str(src), "-o", str(obj)])
+            ttui_objs.append(obj)
+
+    shared_lib_objs = [*ttui_objs, *libm_objs, *libttos_objs]
+
     user_ld = ROOT_DIR / "userspace" / "libttos" / "user.ld"
     user_out_dir = build_dir / "user"
     user_out_dir.mkdir(parents=True, exist_ok=True)
+
+    def link_user_elf(name: str, prog_objs: list[Path]) -> Path:
+        elf_out = user_out_dir / f"{name}.elf"
+        run_cmd([
+            ld,
+            "-m", "elf_x86_64",
+            "-nostdlib",
+            "-static",
+            "-z", "max-page-size=0x1000",
+            "--gc-sections",
+            "--strip-debug",
+            "-T", str(user_ld),
+            "-e", "_start",
+            *[str(o) for o in prog_objs],
+            *[str(o) for o in shared_lib_objs],
+            "-o", str(elf_out),
+        ])
+        print(f"[TTOS] Built user program: {elf_out}")
+        return elf_out
 
     apps_dir = ROOT_DIR / "userspace" / "apps"
     built_apps: list[tuple[str, Path, Path | None]] = []
@@ -281,24 +317,20 @@ def build_userspace(build_dir: Path) -> list[tuple[str, Path, Path | None]]:
                 run_cmd([cc, *user_cflags, "-c", str(c_src), "-o", str(obj)])
                 app_objs.append(obj)
 
-            elf_out = user_out_dir / f"{name}.elf"
-            run_cmd([
-                ld,
-                "-m", "elf_x86_64",
-                "-nostdlib",
-                "-static",
-                "-z", "max-page-size=0x1000",
-                "--gc-sections",
-                "--strip-debug",
-                "-T", str(user_ld),
-                "-e", "_start",
-                *[str(o) for o in libttos_objs],
-                *[str(o) for o in app_objs],
-                "-o", str(elf_out),
-            ])
+            elf_out = link_user_elf(name, app_objs)
             manifest = app_dir / "app.manifest"
             built_apps.append((name, elf_out, manifest if manifest.is_file() else None))
-            print(f"[TTOS] Built user program: {elf_out}")
+
+    # Build MicroPython runtime /bin/python.elf (spec §2.6, §7.7)
+    scripts_dir = str(Path(__file__).resolve().parent)
+    if scripts_dir not in sys.path:
+        sys.path.insert(0, scripts_dir)
+    import build_micropython  # noqa: PLC0415
+
+    mp_objs = build_micropython.build_objects(build_dir, cc, user_cflags)
+    python_elf = link_user_elf("python", mp_objs)
+    mp_manifest = ROOT_DIR / "userspace" / "runtimes" / "micropython" / "app.manifest"
+    built_apps.append(("python", python_elf, mp_manifest if mp_manifest.is_file() else None))
 
     return built_apps
 
@@ -332,7 +364,7 @@ def build_initrd(build_dir: Path, built_apps: list[tuple[str, Path, Path | None]
     if share_dir.is_dir():
         add_dir("share")
         for item in sorted(share_dir.rglob("*")):
-            if item.name.startswith("."):
+            if item.name.startswith(".") or "__pycache__" in item.parts or item.suffix == ".pyc":
                 continue
             rel = item.relative_to(share_dir).as_posix()
             if item.is_dir():
@@ -344,6 +376,8 @@ def build_initrd(build_dir: Path, built_apps: list[tuple[str, Path, Path | None]
                 entries.append((f"share/{rel}", False, item.read_bytes(), 0o644))
 
     entries.sort(key=lambda e: e[0])
+    if len(entries) > 256:
+        raise RuntimeError(f"initrd.tar exceeds 256 entries ({len(entries)} entries, spec §2.4)")
 
     with tarfile.open(initrd_path, "w", format=tarfile.USTAR_FORMAT) as tf:
         for arcname, is_dir, data, mode in entries:
@@ -908,7 +942,7 @@ def run_qemu_test(
     print(f"[TTOS]   {' '.join(cmd)}")
 
     proc = subprocess.Popen(cmd, cwd=str(ROOT_DIR))
-    timeout_s = 90.0
+    timeout_s = 150.0
     deadline = time.monotonic() + timeout_s
     stop_markers = ("TTOS_USER_OK", "TTOS_USER_FAIL", "TTOS_PANIC")
     log_text = ""
@@ -939,17 +973,27 @@ def run_qemu_test(
     print(log_text.rstrip())
     print("[TTOS] --- End Serial Log ---")
 
-    forbidden = ["TTOS_PANIC", "CPU EXCEPTION", "TTOS_USER_FAIL", "TTOS_TTFS_CORRUPT"]
+    forbidden = [
+        "TTOS_PANIC",
+        "CPU EXCEPTION",
+        "TTOS_USER_FAIL",
+        "TTOS_TTFS_CORRUPT",
+        "PY_SELFTEST FAIL",
+    ]
     for bad in forbidden:
         if bad in log_text:
             print(f"[TTOS][FAIL] Forbidden marker found in serial log: {bad}")
             return 1
+    if re.search(r"mathtest[^\r\n]*FAIL", log_text):
+        print("[TTOS][FAIL] Forbidden mathtest FAIL found in serial log")
+        return 1
 
     if stealth:
         required = [
             "TTOS_INITRD_OK files=",
             "TTOS_TTFS_OK mode=stealth disk=0 unlocked=1",
             "TTOS_SANDBOX_OK",
+            "TTOS_FPU_OK mode=fxsave",
             "TTOS_SCHED_OK",
             "TTOS_WM_OK",
             "TTOS_BOOT_OK",
@@ -962,6 +1006,7 @@ def run_qemu_test(
             "TTOS_TTFS_FORMAT reason=empty",
             "TTOS_TTFS_OK mode=normal disk=1 unlocked=0",
             "TTOS_SANDBOX_OK",
+            "TTOS_FPU_OK mode=fxsave",
             "TTOS_SCHED_OK",
             "TTOS_WM_OK",
             "TTOS_BOOT_OK",
@@ -980,8 +1025,23 @@ def run_qemu_test(
             return 1
         cursor = idx + len(marker)
 
+    user_ok_pos = log_text.find("TTOS_USER_OK")
+    before_ok = log_text[:user_ok_pos] if user_ok_pos >= 0 else ""
+    mandatory_lines = [
+        "[selftest] 16 fpu_basic ok",
+        "[selftest] 17 fpu_isolation ok",
+        "[selftest] 19 tt_ui ok",
+        "[selftest] 20 libm ok",
+        "[selftest] 21 python ok",
+        "PY_SELFTEST OK",
+    ]
+    for req_line in mandatory_lines:
+        if req_line not in before_ok:
+            print(f"[TTOS][FAIL] Missing mandatory line before TTOS_USER_OK: {req_line}")
+            return 1
+
     mode_str = "stealth" if stealth else "normal"
-    print(f"[TTOS][PASS] All {len(required)} markers verified in order ({mode_str}).")
+    print(f"[TTOS][PASS] All {len(required)} markers and {len(mandatory_lines)} mandatory lines verified ({mode_str}).")
     return 0
 
 
@@ -1006,20 +1066,24 @@ def main(argv: list[str] | None = None) -> int:
 
     build_dir.mkdir(parents=True, exist_ok=True)
 
-    kernel_elf = build_kernel(build_dir)
-    built_apps = build_userspace(build_dir)
-    initrd_tar = build_initrd(build_dir, built_apps)
-    limine_dir, limine_cli = ensure_limine(build_dir)
-    ttfs_img = ensure_ttfs_img(build_dir / "ttfs.img", overwrite=False)
+    try:
+        kernel_elf = build_kernel(build_dir)
+        built_apps = build_userspace(build_dir)
+        initrd_tar = build_initrd(build_dir, built_apps)
+        limine_dir, limine_cli = ensure_limine(build_dir)
+        ttfs_img = ensure_ttfs_img(build_dir / "ttfs.img", overwrite=False)
 
-    limine_conf_bytes = (ROOT_DIR / "boot" / "limine.conf").read_bytes()
-    build_iso(build_dir, iso_file, kernel_elf, initrd_tar, limine_dir, limine_cli, limine_conf_bytes)
+        limine_conf_bytes = (ROOT_DIR / "boot" / "limine.conf").read_bytes()
+        build_iso(build_dir, iso_file, kernel_elf, initrd_tar, limine_dir, limine_cli, limine_conf_bytes)
 
-    if args.test:
-        return run_qemu_test(build_dir, kernel_elf, initrd_tar, limine_dir, limine_cli, stealth=args.stealth)
-    if args.run:
-        return run_qemu_interactive(iso_file, ttfs_img, stealth=args.stealth)
-    return 0
+        if args.test:
+            return run_qemu_test(build_dir, kernel_elf, initrd_tar, limine_dir, limine_cli, stealth=args.stealth)
+        if args.run:
+            return run_qemu_interactive(iso_file, ttfs_img, stealth=args.stealth)
+        return 0
+    except RuntimeError as exc:
+        print(f"[TTOS][ERROR] {exc}", file=sys.stderr)
+        return 1
 
 
 if __name__ == "__main__":

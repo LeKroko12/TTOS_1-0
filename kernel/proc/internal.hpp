@@ -70,8 +70,8 @@ struct Task {
     uint32_t parent_pid;
     TaskState state;
     bool     yield_requested;
-    bool     is_selftest;
-    uint8_t  _pad0;
+    bool     is_selftest;                   // root of the selftest tree (boot_selftest)
+    bool     selftest_tree;                 // member of the selftest tree (spec §9.4.4)
     char     name[32];
 
     mm::AddressSpace*      as;              // nullptr for pid 0 and after teardown
@@ -79,6 +79,8 @@ struct Task {
     uint64_t               kstack_top;      // HHDM address (exclusive)
     arch::InterruptFrame*  frame;           // saved frame to resume
     Console*               console;
+    uint64_t               fpu_phys;        // FPU page (PMM), 0 for pid 0 / after reap
+    uint8_t*               fpu_area;        // HHDM view, first 512 bytes = FXSAVE area (E12)
 
     uint64_t cpu_ticks;
     uint64_t retry_at;                      // BLOCKED: wake-up time (ms)
@@ -119,6 +121,22 @@ arch::InterruptFrame* schedule(arch::InterruptFrame* frame, int irq);
 void     block_current(uint64_t retry_at);
 uint32_t cpu_load_permille();
 void     sched_reset_task_slice(Task* t);
+
+// ---- FPU/SSE context (fpu.cpp, spec §4.3 E12) -------------------------------
+// The only places in the kernel that execute FPU instructions (fninit, ldmxcsr,
+// fxsave64, fxrstor64). Everything else in ring 0 stays FPU-free.
+constexpr size_t FXSAVE_AREA_SIZE = 512;
+// Builds the FXSAVE template once and logs "TTOS_FPU_OK mode=fxsave".
+void fpu_init();
+// Allocates the per-task FPU page and copies the template into it.
+// Returns TTOS_OK or TTOS_ERR_NOMEM.
+int64_t fpu_alloc(Task* t);
+// Zeroes and frees the FPU page (reap). Never for the FPU owner.
+void fpu_free(Task* t);
+// E12.4: makes `t` the FPU owner before it runs (save old owner, restore t).
+void fpu_switch_to(Task* t);
+// E8 step 3: forget `t` as owner without saving its state.
+void fpu_forget(Task* t);
 
 // ---- ELF loader (elf.cpp) ---------------------------------------------------
 struct LoadedImage {

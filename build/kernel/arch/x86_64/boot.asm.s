@@ -15,7 +15,7 @@ arch_pause:
     ret
 arch_enable_sse:
     mov rax, cr0
-    and ax, 0xFFFB
+    and ax, 0xFFF3
     or  ax, 0x0002
     mov cr0, rax
     mov rax, cr4

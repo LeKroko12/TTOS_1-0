@@ -1,5 +1,6 @@
 #include "syscall/syscall.hpp"
 #include "drivers/framebuffer.hpp"
+#include "drivers/rtc.hpp"
 #include "drivers/serial.hpp"
 #include "drivers/timer.hpp"
 #include "fs/vfs.hpp"
@@ -15,6 +16,8 @@
  * TTOS 1.0 - Syscall dispatcher, sandbox/prompt flow, process & system syscalls
  * (spec §4.3 E7, §4.4, §4.5, §9.4).
  */
+
+static_assert(TTOS_SYS_TIME == 27 && TTOS_SYS_COUNT == 28, "syscall numbering (spec 4.4)");
 
 namespace ttos::sys {
 
@@ -258,6 +261,47 @@ int64_t sys_log(Task* t, uint64_t msg_u, uint64_t len) {
     return TTOS_OK;
 }
 
+// Days since 1970-01-01 of the proleptic Gregorian date y-m-d
+// (H. Hinnant's days_from_civil, exact for every representable year).
+int64_t days_from_civil(int64_t y, uint32_t m, uint32_t d) {
+    y -= (m <= 2) ? 1 : 0;
+    const int64_t era = (y >= 0 ? y : y - 399) / 400;
+    const uint32_t yoe = static_cast<uint32_t>(y - era * 400);                     // [0, 399]
+    const uint32_t mp = (m > 2) ? (m - 3) : (m + 9);                               // [0, 11]
+    const uint32_t doy = (153U * mp + 2U) / 5U + d - 1U;                           // [0, 365]
+    const uint32_t doe = yoe * 365U + yoe / 4U - yoe / 100U + doy;                 // [0, 146096]
+    return era * 146097 + static_cast<int64_t>(doe) - 719468;
+}
+
+bool is_leap_year(uint32_t y) {
+    return (y % 4U == 0U && y % 100U != 0U) || (y % 400U == 0U);
+}
+
+uint32_t days_in_month(uint32_t y, uint32_t m) {
+    static constexpr uint8_t DAYS[12] = {31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31};
+    if (m == 2 && is_leap_year(y)) {
+        return 29;
+    }
+    return DAYS[m - 1];
+}
+
+// TTOS_SYS_TIME (27): local wall clock from the CMOS RTC as seconds since
+// 1970-01-01 00:00:00 (no time zone, Gregorian leap years, spec §4.4).
+int64_t sys_time() {
+    drivers::DateTime dt{};
+    if (!drivers::Rtc::now(&dt)) {
+        return TTOS_ERR_IO;
+    }
+    if (dt.year < 1970 || dt.month < 1 || dt.month > 12 || dt.day < 1 ||
+        dt.day > days_in_month(dt.year, dt.month) || dt.hour > 23 || dt.minute > 59 ||
+        dt.second > 59) {
+        return TTOS_ERR_IO;
+    }
+    const int64_t days = days_from_civil(dt.year, dt.month, dt.day);
+    return days * 86400 + static_cast<int64_t>(dt.hour) * 3600 +
+           static_cast<int64_t>(dt.minute) * 60 + static_cast<int64_t>(dt.second);
+}
+
 } // namespace
 
 namespace detail {
@@ -379,7 +423,8 @@ void dispatch(arch::InterruptFrame* frame) {
         case TTOS_SYS_WIN_SET_TITLE: res = detail::sys_win_set_title(t, a1, a2, a3); break;
         case TTOS_SYS_CAP_REQUEST:   res = sys_cap_request(t, a1); break;
         case TTOS_SYS_LOG:           res = sys_log(t, a1, a2); break;
-        default:                     res = TTOS_ERR_NOSYS; break;
+        case TTOS_SYS_TIME:          res = sys_time(); break;
+        default:                     res = TTOS_ERR_NOSYS; break;   // nr >= TTOS_SYS_COUNT
     }
 
     if (res == SYS_NORETURN) {

@@ -1,6 +1,7 @@
-/* TTOS 1.0 - libttos syscall stubs, wrappers and error strings (spec 10.3) */
+/* TTOS 1.0 - libttos syscall stubs, wrappers and error strings (spec rev 4 §10.3) */
 
 #include "ttos.h"
+#include "libc_internal.h"
 
 int64_t ttos_syscall0(uint64_t nr) {
     int64_t ret = (int64_t)nr;
@@ -62,6 +63,7 @@ int64_t ttos_syscall5(uint64_t nr, uint64_t a1, uint64_t a2, uint64_t a3, uint64
 /* ---- process ------------------------------------------------------------ */
 
 _Noreturn void ttos_exit(int64_t code) {
+    __ttos_stdio_flush();
     (void)ttos_syscall1(TTOS_SYS_EXIT, (uint64_t)code);
     for (;;) {
         __asm__ volatile("pause" ::: "memory");
@@ -116,6 +118,10 @@ void ttos_log(const char* msg) {
         return;
     }
     (void)ttos_syscall2(TTOS_SYS_LOG, (uint64_t)(uintptr_t)msg, strlen(msg));
+}
+
+int64_t ttos_time(void) {
+    return ttos_syscall0(TTOS_SYS_TIME);
 }
 
 void* ttos_mmap_anon(size_t len) {
@@ -177,6 +183,7 @@ int64_t ttos_readline(char* buf, size_t cap) {
     if (!buf || cap == 0) {
         return TTOS_ERR_INVAL;
     }
+    __ttos_stdio_flush();
     size_t pos = 0;
     int got_any = 0;
     for (;;) {

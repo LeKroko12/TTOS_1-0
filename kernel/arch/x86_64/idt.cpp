@@ -173,6 +173,9 @@ int64_t fault_exit_code(uint64_t vector) {
     switch (vector) {
         case 0:  return -8;    // #DE
         case 6:  return -4;    // #UD
+        case 16: return -8;    // #MF (x87 floating-point error)
+        case 19: return -8;    // #XM (SIMD floating-point exception)
+        case 7:  return -11;   // #NM must never happen (CR0.TS stays 0, E12.6)
         default: return -11;   // #PF, #GP, #SS and everything else
     }
 }
@@ -200,6 +203,8 @@ InterruptFrame* handle_exception(InterruptFrame* frame) {
     namespace pd = ttos::proc::detail;
     const bool from_user = (frame->cs & 3U) == 3U;
     // #DF and #MC are aborts: never attributable to a process.
+    // #NM (vector 7) from ring 0 is a kernel bug (the kernel is FPU-free, E12)
+    // and panics through the !from_user branch below.
     const bool abort = frame->vector == 8 || frame->vector == 18;
     pd::Task* task = pd::ready() ? pd::current() : nullptr;
 

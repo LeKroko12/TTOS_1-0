@@ -1,7 +1,7 @@
 /*
  * TTOS 1.0 - Shared ABI: system call numbers & calling convention
  *
- * FROZEN INTERFACE (owner: architect). Kernel side: sched_abi (kernel/syscall/).
+ * FROZEN INTERFACE (owner: architect, spec rev 4 §4.4). Kernel side: sched_abi (kernel/syscall/).
  * User side: userspace/libttos (wrappers declared in userspace/libttos/include/ttos.h).
  *
  * Calling convention (ring 3 -> ring 0):
@@ -53,7 +53,8 @@
 #define TTOS_SYS_WIN_SET_TITLE 24 /* (int64 handle, const char* title, size_t len)             0                */
 #define TTOS_SYS_CAP_REQUEST  25  /* (uint64 cap)  may show permission prompt                  1 granted / ERR_PERM */
 #define TTOS_SYS_LOG          26  /* (const char* msg, size_t len) -> serial debug log         0                */
-#define TTOS_SYS_COUNT        27
+#define TTOS_SYS_TIME         27  /* ()  local wall clock (RTC), seconds since 1970-01-01 00:00  secs / ERR_IO  */
+#define TTOS_SYS_COUNT        28
 
 /* File descriptors */
 #define TTOS_FD_STDIN   0

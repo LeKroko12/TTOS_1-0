@@ -4,7 +4,7 @@
 #include "mm/address_space.hpp"
 
 /*
- * TTOS 1.0 - Cooperative-kernel / preemptive-user scheduler (spec §4.3 E4-E9).
+ * TTOS 1.0 - Cooperative-kernel / preemptive-user scheduler (spec §4.3 E4-E9, E12).
  *
  * - pid 0 is only preempted while parked in proc::idle() (`g_idle_safe`).
  * - User tasks run with 10 ms time slices in round-robin, yielding to pid 0
@@ -81,6 +81,9 @@ arch::InterruptFrame* switch_to_user(detail::Task* next, size_t slot, uint64_t n
         mm::as_activate(next->as);
         arch::Gdt::set_kernel_stack(next->kstack_top);
     }
+    // E9/E12.4: load the task's own FPU/SSE state if another task owns the FPU.
+    // Switching to pid 0 never touches the FPU (switch_to_kernel).
+    detail::fpu_switch_to(next);
     next->slice_start = now;
     next->yield_requested = false;
     return next->frame;

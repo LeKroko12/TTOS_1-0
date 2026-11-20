@@ -92,6 +92,19 @@ void reap_stale_kernel_zombies() {
     }
 }
 
+// Grants every declared capability of `pid` bit by bit (spec §9.4.4).
+// Returns the mask of declared capabilities that were granted.
+uint64_t pregrant_declared(uint32_t pid) {
+    const uint64_t declared = ttsb_declared(pid);
+    for (uint32_t bit = 0; bit < 64; ++bit) {
+        const uint64_t cap = 1ULL << bit;
+        if ((declared & cap) != 0) {
+            ttsb_resolve(pid, cap, true);
+        }
+    }
+    return declared;
+}
+
 size_t count_open_windows(const detail::Task* t) {
     size_t n = 0;
     for (size_t i = 0; i < detail::MAX_SURFACES; ++i) {
@@ -196,30 +209,33 @@ void terminate(Task* t, int64_t code, ExitKind kind) {
         mm::as_activate(nullptr);
     }
 
-    // 3. Flush serial line & close all FDs (writeback on EXIT only).
+    // 3. FPU owner: forget without saving (E12). The page is freed by reap().
+    fpu_forget(t);
+
+    // 4. Flush serial line & close all FDs (writeback on EXIT only).
     sys::flush_serial_line(t);
     sys::close_all_fds(t, kind == ExitKind::EXIT);
 
-    // 4. Drop surface mappings & destroy user address space.
+    // 5. Drop surface mappings & destroy user address space.
     sys::drop_surface_slots(t);
     if (t->as) {
         mm::as_destroy(t->as);
         t->as = nullptr;
     }
 
-    // 5. Release windows, surfaces, and deny pending permission prompts.
+    // 6. Release windows, surfaces, and deny pending permission prompts.
     gui::Wm::proc_exited(t->pid);
 
-    // 6. Unregister from sandbox policy engine.
+    // 7. Unregister from sandbox policy engine.
     ttsb_proc_unregister(t->pid);
 
-    // 7. Release console reference.
+    // 8. Release console reference.
     if (t->console) {
         console_detach_proc(t->console);
         t->console = nullptr;
     }
 
-    // 8. Reparent children to pid 0.
+    // 9. Reparent children to pid 0.
     for (size_t i = 1; i < MAX_PROCS; ++i) {
         Task* child = g_tasks[i];
         if (child && child->parent_pid == t->pid) {
@@ -227,7 +243,7 @@ void terminate(Task* t, int64_t code, ExitKind kind) {
         }
     }
 
-    // 9. Log exit marker.
+    // 10. Log exit marker.
     Serial::info("TTOS_PROC_EXIT pid=%u code=%ld", t->pid, code);
 
     if (t->is_selftest) {
@@ -269,12 +285,17 @@ void reap(Task* t) {
         t->kstack_phys = 0;
         t->kstack_top = 0;
     }
+    // FPU page: zeroed and released together with the kernel stack (E8).
+    fpu_free(t);
     kfree(t);
 }
 
 } // namespace detail
 
 void init() {
+    // E12.3: the FPU template is created first and logged before TTOS_SCHED_OK.
+    detail::fpu_init();
+
     detail::mem_zero(&g_kernel_task, sizeof(g_kernel_task));
     for (size_t i = 0; i < MAX_PROCS; ++i) {
         g_tasks[i] = nullptr;
@@ -403,6 +424,14 @@ int64_t spawn(const char* abs_path, const char* args, Console* console, uint32_t
         return TTOS_ERR_NOMEM;
     }
 
+    // Per-task FPU page initialised from the template (E12.2).
+    if (detail::fpu_alloc(task) != TTOS_OK) {
+        kfree(task);
+        mm::Pmm::free_pages(kstack_phys, kstack_pages);
+        mm::as_destroy(img.as);
+        return TTOS_ERR_NOMEM;
+    }
+
     const uint32_t pid = g_next_pid++;
     task->pid = pid;
     task->parent_pid = parent_pid;
@@ -452,6 +481,18 @@ int64_t spawn(const char* abs_path, const char* args, Console* console, uint32_t
                              reinterpret_cast<const uint8_t*>(task->name),
                              detail::str_len(task->name, sizeof(task->name)),
                              man_ptr, man_len);
+
+    // Selftest tree (spec §9.4.4): children of a tree member inherit the flag
+    // and get their own declared capabilities pre-granted. The tree root is
+    // only ever created by boot_selftest(), i.e. with "selftest=1".
+    if (parent_pid != KERNEL_PID) {
+        const detail::Task* parent = detail::task_by_pid(parent_pid);
+        if (parent && parent->selftest_tree) {
+            task->selftest_tree = true;
+            const uint64_t granted = pregrant_declared(pid);
+            Serial::info("TTOS_PROC_PREGRANT pid=%u caps=0x%lx", pid, granted);
+        }
+    }
 
     if (console) {
         detail::console_attach_proc(console);
@@ -559,16 +600,11 @@ void boot_selftest() {
     detail::Task* t = detail::task_by_pid(static_cast<uint32_t>(pid));
     if (t) {
         t->is_selftest = true;
+        t->selftest_tree = true;   // root of the selftest tree (spec §9.4.4)
     }
 
     // Pre-grant declared capabilities (kernel decision, no GUI popup; spec §9.4.4).
-    const uint64_t declared = ttsb_declared(static_cast<uint32_t>(pid));
-    for (uint32_t bit = 0; bit < 64; ++bit) {
-        const uint64_t cap = 1ULL << bit;
-        if ((declared & cap) != 0) {
-            ttsb_resolve(static_cast<uint32_t>(pid), cap, true);
-        }
-    }
+    (void)pregrant_declared(static_cast<uint32_t>(pid));
 }
 
 } // namespace ttos::proc

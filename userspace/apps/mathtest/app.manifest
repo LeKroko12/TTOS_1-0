@@ -1,0 +1,3 @@
+name=mathtest
+caps=console
+description=libm accuracy and Annex F reference test suite

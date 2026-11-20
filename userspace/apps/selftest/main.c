@@ -1,6 +1,20 @@
 #include "ttos.h"
+#include "tt_ui.h"
+#include <math.h>
+#include <setjmp.h>
+#include <stdlib.h>
 
 static int first_fail = 0;
+
+static uint32_t st_read_mxcsr(void) {
+    uint32_t val = 0;
+    __asm__ volatile("stmxcsr %0" : "=m"(val));
+    return val;
+}
+
+static void st_write_mxcsr(uint32_t val) {
+    __asm__ volatile("ldmxcsr %0" : : "m"(val));
+}
 
 static void report(int num, const char* name, const char* status) {
     char buf[192];
@@ -264,6 +278,168 @@ int main(int argc, char** argv) {
                   si.mem_total > 0 &&
                   strcmp(si.version, TTOS_VERSION_STRING) == 0);
     report_bool(15, "sysinfo", sys_ok);
+
+    /* 16. fpu_basic: double math, float printf, strtod, sqrt, setjmp/longjmp */
+    int fpu_ok = 1;
+    volatile double fa = 1.5;
+    volatile double fb = 2.25;
+    volatile double fc = fa * fb;
+    if (fc != 3.375) {
+        fpu_ok = 0;
+    }
+    char fbuf[64];
+    snprintf(fbuf, sizeof(fbuf), "%.3f", 3.14159);
+    if (strcmp(fbuf, "3.142") != 0) {
+        fpu_ok = 0;
+    }
+    snprintf(fbuf, sizeof(fbuf), "%g", 0.0001);
+    if (strcmp(fbuf, "0.0001") != 0) {
+        fpu_ok = 0;
+    }
+    snprintf(fbuf, sizeof(fbuf), "%e", 12345.678);
+    if (strcmp(fbuf, "1.234568e+04") != 0) {
+        fpu_ok = 0;
+    }
+    const char* snum = "2.5e3";
+    char* send = NULL;
+    double dval = strtod(snum, &send);
+    if (dval != 2500.0 || send != snum + 5) {
+        fpu_ok = 0;
+    }
+    double r2 = sqrt(2.0);
+    if (fabs(r2 * r2 - 2.0) > 4.5e-16) {
+        fpu_ok = 0;
+    }
+    volatile int jmp_val = 0;
+    jmp_buf jb;
+    int jrc = setjmp(jb);
+    if (jrc == 0) {
+        longjmp(jb, 7);
+    } else {
+        jmp_val = jrc;
+    }
+    if (jmp_val != 7) {
+        fpu_ok = 0;
+    }
+    report_bool(16, "fpu_basic", fpu_ok);
+
+    /* 17. fpu_isolation: MXCSR RC=3 preserved across concurrent fpustress */
+    uint32_t orig_mxcsr = st_read_mxcsr();
+    st_write_mxcsr((orig_mxcsr & ~0x6000u) | (3u << 13));
+    int64_t fp1 = ttos_spawn("/bin/fpustress.elf", "1");
+    int64_t fp2 = ttos_spawn("/bin/fpustress.elf", "2");
+    int iso_ok = (fp1 > 0 && fp2 > 0);
+    if (fp1 > 0) {
+        int64_t fst1 = -1;
+        if (ttos_wait((uint32_t)fp1, &fst1, 0) != fp1 || fst1 != 0) {
+            iso_ok = 0;
+        }
+    }
+    if (fp2 > 0) {
+        int64_t fst2 = -1;
+        if (ttos_wait((uint32_t)fp2, &fst2, 0) != fp2 || fst2 != 0) {
+            iso_ok = 0;
+        }
+    }
+    uint32_t cur_mxcsr = st_read_mxcsr();
+    if (((cur_mxcsr >> 13) & 3u) != 3u) {
+        iso_ok = 0;
+    }
+    st_write_mxcsr(0x1F80u);
+    report_bool(17, "fpu_isolation", iso_ok);
+
+    /* 18. time: RTC unix timestamp >= 2024-01-01 and advances after sleep_ms(1100) */
+    int64_t t_a = ttos_time();
+    if (t_a == TTOS_ERR_IO) {
+        report(18, "time", "skip");
+    } else if (t_a < 1704067200LL) {
+        report(18, "time", "FAIL");
+    } else {
+        ttos_sleep_ms(1100);
+        int64_t t_b = ttos_time();
+        report_bool(18, "time", (t_b == t_a + 1) || (t_b == t_a + 2));
+    }
+
+    /* 19. tt_ui: window, widgets, text roundtrip, progress clamp, pump, close -> BADF */
+    int ui_ok = 0;
+    ttui_window_t* uwin = ttui_window_create("st", 200, 120);
+    if (uwin != NULL) {
+        ui_ok = 1;
+        ttui_id_t lbl = ttui_add_label(uwin, "init", 10, 10);
+        ttui_id_t btn = ttui_add_button(uwin, "ok", 10, 34, 0, NULL, NULL);
+        ttui_id_t inp = ttui_add_input(uwin, "ph", 10, 68, 120, NULL, NULL);
+        ttui_id_t prg = ttui_add_progress(uwin, 10, 102, 120);
+        if (lbl < 1 || btn < 1 || inp < 1 || prg < 1 ||
+            lbl == btn || lbl == inp || lbl == prg ||
+            btn == inp || btn == prg || inp == prg) {
+            ui_ok = 0;
+        }
+        char utxt[64];
+        if (ttui_set_text(uwin, lbl, "hello_lbl") < 0 ||
+            ttui_get_text(uwin, lbl, utxt, sizeof(utxt)) != 9 ||
+            strcmp(utxt, "hello_lbl") != 0) {
+            ui_ok = 0;
+        }
+        if (ttui_set_text(uwin, inp, "abc_123") < 0 ||
+            ttui_get_text(uwin, inp, utxt, sizeof(utxt)) != 7 ||
+            strcmp(utxt, "abc_123") != 0) {
+            ui_ok = 0;
+        }
+        if (ttui_set_value(uwin, prg, 150) < 0 ||
+            ttui_get_value(uwin, prg) != 100) {
+            ui_ok = 0;
+        }
+        if (ttui_pump(0) < 0) {
+            ui_ok = 0;
+        }
+        ttui_close(uwin);
+        if (ttui_get_text(uwin, lbl, utxt, sizeof(utxt)) != TTOS_ERR_BADF) {
+            ui_ok = 0;
+        }
+        ttui_window_destroy(uwin);
+    }
+    report_bool(19, "tt_ui", ui_ok);
+
+    /* 20. libm: spawn /bin/mathtest.elf -> status 0 */
+    int libm_ok = 0;
+    int64_t mpid = ttos_spawn("/bin/mathtest.elf", NULL);
+    if (mpid > 0) {
+        int64_t mstatus = -1;
+        if (ttos_wait((uint32_t)mpid, &mstatus, 0) == mpid && mstatus == 0) {
+            libm_ok = 1;
+        }
+    }
+    report_bool(20, "libm", libm_ok);
+
+    /* 21. python: spawn /bin/python.elf /share/python/selftest.py with 40s timeout */
+    int py_ok = 0;
+    int64_t pypid = ttos_spawn("/bin/python.elf", "/share/python/selftest.py");
+    if (pypid > 0) {
+        uint64_t py_start = ttos_uptime_ms();
+        int py_done = 0;
+        int64_t pystatus = -1;
+        for (;;) {
+            int64_t wrc = ttos_wait((uint32_t)pypid, &pystatus, TTOS_WAIT_NOHANG);
+            if (wrc == pypid) {
+                py_done = 1;
+                break;
+            }
+            if (wrc != TTOS_ERR_AGAIN) {
+                break;
+            }
+            if ((ttos_uptime_ms() - py_start) >= 40000ULL) {
+                break;
+            }
+            ttos_sleep_ms(50);
+        }
+        if (!py_done) {
+            ttos_kill((uint32_t)pypid);
+            ttos_wait((uint32_t)pypid, &pystatus, 0);
+        } else if (pystatus == 0) {
+            py_ok = 1;
+        }
+    }
+    report_bool(21, "python", py_ok);
 
     return first_fail;
 }

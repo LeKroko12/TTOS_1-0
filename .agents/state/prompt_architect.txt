@@ -3,4 +3,4 @@ Lies PLAN.md und aktualisiere .agents/state/architecture_spec.md.
 Definiere saubere Schnittstellen zwischen C/Assembly (boot, kernel) und Rust (rust_modules) sowie Userspace. Schreibe keinen Implementierungs-Code.
 
 Gib die komplette Architektur-Spezifikation direkt als Markdown aus.
-Aufgabe: Mache das OS weiter. Sehe PLAN.md.
+Aufgabe: mache den nächsten schritt

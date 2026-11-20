@@ -1,3 +1,5 @@
 TTOS 
 prompt von nun an durch: python agent_pipeline.py "Prompt"
 prompt für weiter machen (nur wenn architekt fertig): python agent_pipeline.py --resume
+Prompt für Frqagen: python agent_pipeline.py --ask ""
+Prompt für Planen: python agent_pipeline.py --plan ""

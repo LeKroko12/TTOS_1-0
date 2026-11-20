@@ -192,7 +192,7 @@ void AiApp::process_query(const char* raw) {
                     "Verfuegbare Befehle im Offline-Regelmodus:\n"
                     "- oeffne <app>      (z.B. oeffne term, code, files)\n"
                     "- dunkel / hell     (Farbschema wechseln)\n"
-                    "- starte <prog>     (z.B. starte hello, sysinfo, paint)\n"
+                    "- starte <prog>     (z.B. starte hello, sysinfo, paint, python)\n"
                     "- zeige prozesse    (laufende Prozesse anzeigen)\n"
                     "- suche <text>      (Apps, /bin und /home durchsuchen)");
         return;
@@ -268,19 +268,70 @@ void AiApp::process_query(const char* raw) {
         const char* arg = trimmed + (util::str_starts_with_ci(trimmed, "starte ") ? 7 : 4);
         while (*arg != '\0' && util::is_space(*arg)) ++arg;
 
+        char prog[Vfs::PATH_MAX];
+        size_t pi = 0;
+        while (arg[pi] != '\0' && !util::is_space(arg[pi]) && pi + 1 < sizeof(prog)) {
+            prog[pi] = arg[pi];
+            ++pi;
+        }
+        prog[pi] = '\0';
+
+        const char* rest_args = arg + pi;
+        while (*rest_args != '\0' && util::is_space(*rest_args)) ++rest_args;
+
         char path[Vfs::PATH_MAX];
-        if (arg[0] == '/') {
-            util::str_copy(path, sizeof(path), arg);
+        if (util::ends_with_ci(prog, ".py")) {
+            if (Vfs::normalize("/home", prog, path, sizeof(path)) != TTOS_OK) {
+                util::str_copy(path, sizeof(path), prog);
+            }
+            VfsStat st{};
+            VfsStat py_st{};
+            if (Vfs::stat(path, &st) == TTOS_OK && st.file_type != fs::VFS_TYPE_DIR &&
+                Vfs::stat("/bin/python.elf", &py_st) == TTOS_OK) {
+                char cmd[Vfs::PATH_MAX + 64];
+                size_t cp = util::str_copy(cmd, sizeof(cmd), "python ");
+                cp = util::str_append(cmd, cp, sizeof(cmd), path);
+                if (rest_args[0] != '\0') {
+                    cp = util::str_append_char(cmd, cp, sizeof(cmd), ' ');
+                    util::str_append(cmd, cp, sizeof(cmd), rest_args);
+                }
+                util::enqueue_term_command(cmd);
+                Wm::launch("term", nullptr);
+                char reply[300];
+                size_t rp = util::str_copy(reply, sizeof(reply), "Starte ");
+                rp = util::str_append(reply, rp, sizeof(reply), path);
+                util::str_append(reply, rp, sizeof(reply), " mit Python in TT-Term.");
+                add_message(false, reply);
+                return;
+            }
+            char reply[300];
+            size_t rp = util::str_copy(reply, sizeof(reply), "Python-Skript oder Runtime nicht gefunden: ");
+            util::str_append(reply, rp, sizeof(reply), path);
+            add_message(false, reply);
+            return;
+        }
+
+        if (prog[0] == '/') {
+            util::str_copy(path, sizeof(path), prog);
         } else {
             size_t pp = util::str_copy(path, sizeof(path), "/bin/");
-            pp = util::str_append(path, pp, sizeof(path), arg);
-            if (!util::ends_with_ci(arg, ".elf")) {
+            pp = util::str_append(path, pp, sizeof(path), prog);
+            if (!util::ends_with_ci(prog, ".elf")) {
                 util::str_append(path, pp, sizeof(path), ".elf");
             }
         }
         VfsStat st{};
         if (Vfs::stat(path, &st) == TTOS_OK && st.file_type != fs::VFS_TYPE_DIR) {
-            Wm::launch("term", path);
+            if (rest_args[0] != '\0') {
+                char cmd[Vfs::PATH_MAX + 64];
+                size_t cp = util::str_copy(cmd, sizeof(cmd), prog);
+                cp = util::str_append_char(cmd, cp, sizeof(cmd), ' ');
+                util::str_append(cmd, cp, sizeof(cmd), rest_args);
+                util::enqueue_term_command(cmd);
+                Wm::launch("term", nullptr);
+            } else {
+                Wm::launch("term", path);
+            }
             char reply[300];
             size_t rp = util::str_copy(reply, sizeof(reply), "Starte ");
             rp = util::str_append(reply, rp, sizeof(reply), path);

@@ -1,14 +1,19 @@
 /*
  * TTOS 1.0 - libttos: user-space system library (C11, freestanding)
  *
- * FROZEN INTERFACE (owner of the implementation: sched_abi, userspace/libttos/src/).
- * Consumers: all user programs under userspace/apps/, userspace/tt_ui (wm).
+ * FROZEN INTERFACE (owner: architect, spec rev 4 §10).
+ * Implementation: kernel_core (userspace/libttos/src/), libm: rust_drivers
+ * (userspace/libttos/src/math/, include/math.h).
+ * Consumers: all user programs under userspace/apps/, userspace/tt_ui (wm),
+ * userspace/runtimes (sched_abi).
  *
  * Program model: static ELF64 linked with userspace/libttos/user.ld at 0x400000.
  * Entry `_start` (crt0) receives argc in rdi and argv in rsi, aligns the stack,
  * calls main(argc, argv) and passes its return value to ttos_exit().
- * No floating point (the kernel does not save FPU/SSE state): compile with
- * -mno-sse -mno-sse2 -mno-mmx -mno-80387.
+ * Floating point (since M5b): the kernel saves the x87/SSE state per task
+ * (FXSAVE). User code is compiled for the x86-64 baseline (SSE2, no AVX).
+ * The standard C headers (string.h, stdlib.h, stdio.h, ctype.h, math.h, ...)
+ * live next to this header; their declarations are compatible with the ones below.
  */
 #pragma once
 
@@ -43,6 +48,7 @@ int64_t  ttos_proc_list(ttos_proc_info_t* out, size_t max);
 int64_t  ttos_sysinfo(ttos_sysinfo_t* out);
 int64_t  ttos_cap_request(uint64_t cap);                            /* 1 or TTOS_ERR_PERM */
 void     ttos_log(const char* msg);                                 /* serial debug */
+int64_t  ttos_time(void);                                          /* local RTC seconds since 1970, or TTOS_ERR_IO */
 void*    ttos_mmap_anon(size_t len);                                /* NULL on error */
 
 /* ---- files (NUL-terminated paths; absolute or relative to "/home") ------ */
@@ -94,7 +100,8 @@ void*  realloc(void* p, size_t n);
 void   free(void* p);
 
 /* printf family: %d %i %u %x %X %c %s %p %% with l/ll/z length, width,
- * '-' and '0' flags. No floating point. Output of printf goes to fd 1. */
+ * '-' and '0' flags; since M5b also %f %F %e %E %g %G with precision (double).
+ * Output of printf goes to fd 1. */
 int    printf(const char* fmt, ...);
 int    snprintf(char* buf, size_t cap, const char* fmt, ...);
 int    vsnprintf(char* buf, size_t cap, const char* fmt, va_list ap);

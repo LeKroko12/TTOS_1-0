@@ -634,6 +634,8 @@ void TermApp::on_open_path(const char* abs_path) {
         spawn_fg(abs_path, nullptr);
     } else if (util::ends_with_ci(abs_path, ".ttsh")) {
         start_script(abs_path);
+    } else if (util::ends_with_ci(abs_path, ".py")) {
+        spawn_fg("/bin/python.elf", abs_path);
     } else {
         char msg[300];
         size_t p = util::str_copy(msg, sizeof(msg), "Pfad: ");
@@ -1050,7 +1052,7 @@ void TermApp::exec_line(const char* raw_line) {
     }
 
     size_t pos = 0;
-    char cmd[64];
+    char cmd[Vfs::PATH_MAX];
     if (next_token(s, pos, cmd, sizeof(cmd)) == 0) {
         return;
     }
@@ -1122,13 +1124,28 @@ void TermApp::exec_line(const char* raw_line) {
             win_->close();
         }
     } else {
-        // Implicit /bin/<word>.elf or script path
+        // Implicit script (.ttsh / .py) or /bin/<word>.elf
         char bin_path[Vfs::PATH_MAX];
         if (util::ends_with_ci(cmd, ".ttsh")) {
             if (Vfs::normalize(cwd_, cmd, bin_path, sizeof(bin_path)) == TTOS_OK) {
                 VfsStat st{};
                 if (Vfs::stat(bin_path, &st) == TTOS_OK && st.file_type != fs::VFS_TYPE_DIR) {
                     start_script(bin_path);
+                    return;
+                }
+            }
+        }
+        if (util::ends_with_ci(cmd, ".py")) {
+            if (Vfs::normalize(cwd_, cmd, bin_path, sizeof(bin_path)) == TTOS_OK) {
+                VfsStat st{};
+                if (Vfs::stat(bin_path, &st) == TTOS_OK && st.file_type != fs::VFS_TYPE_DIR) {
+                    char py_args[Vfs::PATH_MAX + 256];
+                    size_t ap = util::str_copy(py_args, sizeof(py_args), bin_path);
+                    if (rest && rest[0] != '\0') {
+                        ap = util::str_append_char(py_args, ap, sizeof(py_args), ' ');
+                        util::str_append(py_args, ap, sizeof(py_args), rest);
+                    }
+                    spawn_fg("/bin/python.elf", py_args);
                     return;
                 }
             }
@@ -1163,9 +1180,10 @@ void TermApp::cmd_help() {
     append_line("  Dateien   : pwd, cd <p>, ls [-l] [p], mkdir <p>, rm <p>", TERM_COL_DEFAULT);
     append_line("              mv <a> <b>, cp <a> <b>, touch <p>, cat <p>, stat <p>", TERM_COL_DEFAULT);
     append_line("  Prozesse  : ps, kill <pid>, run <prog|pfad> [args], caps <pid>", TERM_COL_DEFAULT);
+    append_line("  Python    : python [datei.py [args]] (REPL ohne Argumente)", TERM_COL_DEFAULT);
     append_line("  System    : open <p>, theme [hell|dunkel], sysinfo, date, lock", TERM_COL_DEFAULT);
     append_line("  Krypto    : sha256 <datei|-t text>", TERM_COL_DEFAULT);
-    append_line("  Hinweise  : /bin/<name>.elf laesst sich direkt als <name> starten.", TERM_COL_MUTED);
+    append_line("  Hinweise  : /bin/<name>.elf und *.py lassen sich direkt starten.", TERM_COL_MUTED);
 }
 
 void TermApp::cmd_echo(const char* rest) {
@@ -1619,6 +1637,14 @@ void TermApp::cmd_run(const char* rest) {
 
     if (util::ends_with_ci(resolved, ".ttsh")) {
         start_script(resolved);
+    } else if (util::ends_with_ci(resolved, ".py")) {
+        char py_args[Vfs::PATH_MAX + 256];
+        size_t ap = util::str_copy(py_args, sizeof(py_args), resolved);
+        if (args && args[0] != '\0') {
+            ap = util::str_append_char(py_args, ap, sizeof(py_args), ' ');
+            util::str_append(py_args, ap, sizeof(py_args), args);
+        }
+        spawn_fg("/bin/python.elf", py_args);
     } else {
         spawn_fg(resolved, args);
     }

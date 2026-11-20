@@ -23,7 +23,7 @@ arch_pause:
 ; Enables x87 FPU and SSE/SSE2 instructions in CR0 and CR4.
 arch_enable_sse:
     mov rax, cr0
-    and ax, 0xFFFB          ; Clear CR0.EM (bit 2)
+    and ax, 0xFFF3          ; Clear CR0.EM (bit 2) and CR0.TS (bit 3)
     or  ax, 0x0002          ; Set CR0.MP (bit 1)
     mov cr0, rax
 

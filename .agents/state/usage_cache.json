@@ -1,0 +1,20 @@
+{
+  "claude": {
+    "5h_pct": 100,
+    "5h_reset": "2026-11-20T19:50:00.466983+00:00",
+    "7d_pct": 7,
+    "7d_reset": "2026-11-26T23:00:00.467010+00:00",
+    "note": null,
+    "updated": 1795189436.362842,
+    "status": null
+  },
+  "gemini": {
+    "5h_pct": null,
+    "5h_reset": null,
+    "7d_pct": 56,
+    "7d_reset": null,
+    "note": null,
+    "updated": 1795189469.5689821,
+    "raw_note": null
+  }
+}
