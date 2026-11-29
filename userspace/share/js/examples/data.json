@@ -1,0 +1,7 @@
+[
+  {"name": "selftest", "kind": "app", "lang": "c", "port": 0},
+  {"name": "qjs", "kind": "runtime", "lang": "js", "port": 8080},
+  {"name": "python", "kind": "runtime", "lang": "py", "port": 8000},
+  {"name": "ui_hello", "kind": "example", "lang": "ts", "port": 443},
+  {"name": "rechner", "kind": "example", "lang": "ts", "port": 80}
+]

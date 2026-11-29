@@ -8,6 +8,7 @@
 #include "mm/pmm.hpp"
 #include "proc/proc.hpp"
 #include "ttos/abi/kernel_rust.h"
+#include "ttos/abi/net.h"
 #include "ttos/abi/proc.h"
 #include "ttos/abi/types.h"
 
@@ -67,9 +68,11 @@ private:
     size_t           win_count_;
     int              sel_win_idx_;
     size_t           win_scroll_;
+    ttos_net_info_t  net_info_;
 
     Rect             cpu_panel_rect() const;
     Rect             mem_panel_rect() const;
+    Rect             net_bar_rect() const;
     Rect             proc_panel_rect() const;
     Rect             win_panel_rect() const;
     Rect             kill_btn_rect(const Rect& pr) const;
@@ -96,6 +99,7 @@ MonitorApp::MonitorApp()
     util::mem_zero(cpu_samples_, sizeof(cpu_samples_));
     util::mem_zero(procs_, sizeof(procs_));
     util::mem_zero(wins_, sizeof(wins_));
+    util::mem_zero(&net_info_, sizeof(net_info_));
 }
 
 Rect MonitorApp::cpu_panel_rect() const {
@@ -110,13 +114,19 @@ Rect MonitorApp::mem_panel_rect() const {
     return Rect{PAD * 2 + half, PAD, w - (PAD * 3 + half), 92};
 }
 
+Rect MonitorApp::net_bar_rect() const {
+    int w = win_ ? win_->content_width() : 760;
+    return Rect{PAD, PAD * 2 + 92, w - PAD * 2, 26};
+}
+
 Rect MonitorApp::proc_panel_rect() const {
     int w = win_ ? win_->content_width() : 760;
     int h = win_ ? win_->content_height() : 480;
-    int rem = h - PAD * 3 - 92;
+    int top = PAD * 3 + 92 + 26;
+    int rem = h - top - PAD * 2;
     int ph = (rem * 58) / 100;
-    if (ph < 120) ph = 120;
-    return Rect{PAD, PAD * 2 + 92, w - PAD * 2, ph};
+    if (ph < 110) ph = 110;
+    return Rect{PAD, top, w - PAD * 2, ph};
 }
 
 Rect MonitorApp::win_panel_rect() const {
@@ -168,6 +178,7 @@ void MonitorApp::refresh_lists() {
             break;
         }
     }
+    ttnet_get_info(&net_info_);
 }
 
 void MonitorApp::sample_cpu(uint64_t now_ms) {
@@ -270,6 +281,27 @@ void MonitorApp::paint(Canvas& c) {
     util::str_append(m1, mp1, sizeof(m1), b2);
     ui::draw_label(c, mp.x + 12, mp.y + 46, m1, false, true);
     ui::draw_progress(c, Rect{mp.x + 12, mp.y + 66, mp.w - 24, 10}, Heap::used_bytes(), Heap::total_bytes(), COLOR_STATUS_OK);
+
+    // Network status line
+    Rect nb = net_bar_rect();
+    ui::draw_panel(c, nb);
+    char nline[128], ip_s[24], tx_s[16], rx_s[16];
+    if (net_info_.present && net_info_.link_up && !net_info_.killswitch && net_info_.configured) {
+        util::format_ipv4(net_info_.ip, ip_s, sizeof(ip_s));
+    } else {
+        util::str_copy(ip_s, sizeof(ip_s), "offline");
+    }
+    util::format_rate(tx_s, sizeof(tx_s), net_info_.tx_rate);
+    util::format_rate(rx_s, sizeof(rx_s), net_info_.rx_rate);
+    size_t np = util::str_copy(nline, sizeof(nline), "Netz: ");
+    np = util::str_append(nline, np, sizeof(nline), ip_s);
+    np = util::str_append(nline, np, sizeof(nline), "  ^");
+    np = util::str_append(nline, np, sizeof(nline), tx_s);
+    np = util::str_append(nline, np, sizeof(nline), "/s v");
+    np = util::str_append(nline, np, sizeof(nline), rx_s);
+    np = util::str_append(nline, np, sizeof(nline), "/s  Verbindungen: ");
+    util::str_append_uint(nline, np, sizeof(nline), net_info_.active_conns);
+    ui::draw_label(c, nb.x + 12, nb.y + 5, nline, false, true);
 
     // Process Table Panel
     Rect pr = proc_panel_rect();

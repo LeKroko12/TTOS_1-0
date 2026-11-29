@@ -5,6 +5,8 @@
 #include "arch/x86_64/gdt.hpp"
 #include "arch/x86_64/idt.hpp"
 #include "drivers/ata.hpp"
+#include "drivers/e1000.hpp"
+#include "drivers/pci.hpp"
 #include "drivers/serial.hpp"
 #include "drivers/framebuffer.hpp"
 #include "drivers/timer.hpp"
@@ -88,9 +90,16 @@ using namespace ttos::mm;
 using namespace ttos::gui;
 
 struct BootOptions {
-    bool stealth;
-    bool selftest;
+    bool     stealth;
+    bool     selftest;
+    bool     net_off;        // "net=off": kill switch engaged from boot
+    bool     aitest;         // "aitest=1" (only forwarded with selftest=1)
+    uint32_t nettest_port;   // "nettest=<1..65535>", 0 = absent/invalid
 };
+
+// Argument string for proc::boot_selftest (spec rev 6 §3.4 step 12):
+// "nettest=<port>" and/or "aitest=1", separated by one space.
+char g_selftest_args[40];
 
 // Compares the token [tok, tok+len) with a NUL-terminated literal.
 bool token_equals(const char* tok, size_t len, const char* lit) {
@@ -103,10 +112,70 @@ bool token_equals(const char* tok, size_t len, const char* lit) {
     return lit[i] == '\0';
 }
 
-// Kernel command line (spec §3.3): space separated tokens,
-// "mode=normal|stealth", "selftest=1"; unknown tokens are ignored.
+// Parses "<prefix><decimal>" with a value in 1..65535. Returns 0 otherwise.
+uint32_t parse_port_token(const char* tok, size_t len, const char* prefix) {
+    size_t plen = 0;
+    while (prefix[plen] != '\0') {
+        if (plen >= len || tok[plen] != prefix[plen]) {
+            return 0;
+        }
+        ++plen;
+    }
+    if (plen == len || len - plen > 5) {
+        return 0;
+    }
+    uint32_t value = 0;
+    for (size_t i = plen; i < len; ++i) {
+        if (tok[i] < '0' || tok[i] > '9') {
+            return 0;
+        }
+        value = value * 10U + static_cast<uint32_t>(tok[i] - '0');
+    }
+    return (value >= 1U && value <= 65535U) ? value : 0U;
+}
+
+// Appends the NUL-terminated `src` to `dst` (capacity `cap`), keeps NUL.
+void append_str(char* dst, size_t cap, size_t* pos, const char* src) {
+    while (*src != '\0' && *pos + 1 < cap) {
+        dst[(*pos)++] = *src++;
+    }
+    dst[*pos] = '\0';
+}
+
+// Builds g_selftest_args from the options; nullptr if no token applies.
+const char* build_selftest_args(const BootOptions& opts) {
+    size_t pos = 0;
+    g_selftest_args[0] = '\0';
+    if (opts.nettest_port != 0) {
+        char digits[6];
+        size_t n = 0;
+        uint32_t v = opts.nettest_port;
+        do {
+            digits[n++] = static_cast<char>('0' + v % 10U);
+            v /= 10U;
+        } while (v != 0 && n < sizeof(digits) - 1);
+        char port_text[6];
+        for (size_t i = 0; i < n; ++i) {
+            port_text[i] = digits[n - 1 - i];
+        }
+        port_text[n] = '\0';
+        append_str(g_selftest_args, sizeof(g_selftest_args), &pos, "nettest=");
+        append_str(g_selftest_args, sizeof(g_selftest_args), &pos, port_text);
+    }
+    if (opts.aitest) {
+        if (pos != 0) {
+            append_str(g_selftest_args, sizeof(g_selftest_args), &pos, " ");
+        }
+        append_str(g_selftest_args, sizeof(g_selftest_args), &pos, "aitest=1");
+    }
+    return pos != 0 ? g_selftest_args : nullptr;
+}
+
+// Kernel command line (spec rev 6 §3.3): space separated tokens,
+// "mode=normal|stealth", "selftest=1", "net=off", "nettest=<port>",
+// "aitest=1"; unknown or invalid tokens are ignored.
 BootOptions parse_cmdline(const char* cmdline) {
-    BootOptions opts{false, false};
+    BootOptions opts{false, false, false, false, 0};
     if (!cmdline) {
         return opts;
     }
@@ -130,6 +199,15 @@ BootOptions parse_cmdline(const char* cmdline) {
             opts.stealth = false;
         } else if (token_equals(tok, len, "selftest=1")) {
             opts.selftest = true;
+        } else if (token_equals(tok, len, "net=off")) {
+            opts.net_off = true;
+        } else if (token_equals(tok, len, "aitest=1")) {
+            opts.aitest = true;
+        } else {
+            const uint32_t port = parse_port_token(tok, len, "nettest=");
+            if (port != 0) {
+                opts.nettest_port = port;
+            }
         }
     }
     return opts;
@@ -212,7 +290,7 @@ extern "C" void kmain() {
     // ---- 1. Serial, Limine revision, command line --------------------------
     Serial::init();
     Serial::info("============================================================");
-    Serial::info("TTOS 1.0 Kernel Booting (M5a: Ring 3, Scheduler, Sandbox)");
+    Serial::info("TTOS 1.0 Kernel Booting (M6: Network & Security)");
     Serial::info("============================================================");
 
     if (!LIMINE_BASE_REVISION_SUPPORTED) {
@@ -234,9 +312,10 @@ extern "C" void kmain() {
     Serial::info("Kernel cmdline: %s", cmdline ? cmdline : "(none)");
     const BootOptions opts = parse_cmdline(cmdline);
     const bool stealth_mode = opts.stealth;
-    Serial::info("Boot Mode: %s%s",
+    Serial::info("Boot Mode: %s%s%s",
                  stealth_mode ? "STEALTH (RAM-Only Privacy)" : "NORMAL (Persistent TTFS)",
-                 opts.selftest ? " + selftest" : "");
+                 opts.selftest ? " + selftest" : "",
+                 opts.net_off ? " + net=off (kill switch)" : "");
 
     // ---- 2. Descriptor tables ----------------------------------------------
     Gdt::init();
@@ -321,6 +400,11 @@ extern "C" void kmain() {
     ttsb_init();
     Serial::ok("TTOS_SANDBOX_OK");
 
+    // ---- 7b. Crypto known-answer tests (logs TTOS_CRYPTO_OK / _FAIL itself) ----
+    if (!ttcrypto_selftest()) {
+        Serial::warn("Crypto self-test failed; continuing (see TTOS_CRYPTO_FAIL).");
+    }
+
     // ---- 8. Framebuffer, timer, input -------------------------------------------
     if (!framebuffer_request.response || framebuffer_request.response->framebuffer_count == 0) {
         Serial::error("No Limine framebuffer available. Halting.");
@@ -344,6 +428,24 @@ extern "C" void kmain() {
     Cursor::init(Framebuffer::width() / 2 + 80, Framebuffer::height() / 2 + 40);
     Serial::ok("PS/2 Mouse & Graphical Cursor initialized.");
 
+    // ---- 8b. PCI, E1000 NIC, network stack (spec rev 6 §5.8) --------------------
+    // E1000::init logs TTOS_NET_OK ... or TTOS_NET_NONE (warning, boot continues).
+    if (Pci::init()) {
+        Serial::info("PCI: %u functions, e1000 found.", Pci::device_count());
+    } else {
+        Serial::info("PCI: %u functions, no e1000.", Pci::device_count());
+    }
+    const bool nic_present = E1000::init();
+    uint8_t nic_mac[6] = {0, 0, 0, 0, 0, 0};
+    if (nic_present) {
+        E1000::mac(nic_mac);
+    }
+    ttnet_init(nic_present, nic_mac, opts.net_off);
+
+    // ---- 8c. COM2 UART + AI host bridge (spec rev 6 §5.9) -----------------------
+    const bool com2_present = Serial::init_com2();
+    ttai_init(com2_present);
+
     // ---- 9. Processes / scheduler (logs TTOS_SCHED_OK) ----------------------------
     ttos::proc::init();
 
@@ -356,7 +458,7 @@ extern "C" void kmain() {
 
     // ---- 12. Optional automated ring-3 selftest -----------------------------------
     if (opts.selftest) {
-        ttos::proc::boot_selftest();
+        ttos::proc::boot_selftest(build_selftest_args(opts));
     }
 
     // ---- 13. pid 0 main loop (spec §3.5) ------------------------------------------
@@ -367,6 +469,9 @@ extern "C" void kmain() {
         while (Keyboard::poll_event(ev)) {
             Compositor::handle_key_event(ev);
         }
+
+        ttnet_poll();
+        ttai_poll();
 
         Compositor::tick_and_render();
         ttos::proc::idle();

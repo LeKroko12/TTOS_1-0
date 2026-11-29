@@ -1,5 +1,7 @@
 Q(ACCENT)
 
+Q(AF_INET)
+
 Q(ArithmeticError)
 
 Q(ArithmeticError)
@@ -22,6 +24,10 @@ Q(BaseException)
 
 Q(BaseException)
 
+Q(BytesIO)
+
+Q(BytesIO)
+
 Q(Canvas)
 
 Q(Canvas)
@@ -42,9 +48,15 @@ Q(Exception)
 
 Q(FG)
 
+Q(FileIO)
+
 Q(GeneratorExit)
 
 Q(GeneratorExit)
+
+Q(IPPROTO_TCP)
+
+Q(IPPROTO_UDP)
 
 Q(ImportError)
 
@@ -124,6 +136,14 @@ Q(RuntimeError)
 
 Q(RuntimeError)
 
+Q(SOCK_DGRAM)
+
+Q(SOCK_STREAM)
+
+Q(SOL_SOCKET)
+
+Q(SO_REUSEADDR)
+
 Q(StdFile)
 
 Q(StopAsyncIteration)
@@ -135,6 +155,10 @@ Q(StopAsyncIteration)
 Q(StopIteration)
 
 Q(StopIteration)
+
+Q(StringIO)
+
+Q(StringIO)
 
 Q(SyntaxError)
 
@@ -258,9 +282,17 @@ Q(__enter__)
 
 Q(__enter__)
 
+Q(__enter__)
+
+Q(__enter__)
+
 Q(__eq__)
 
 Q(__eq__)
+
+Q(__exit__)
+
+Q(__exit__)
 
 Q(__exit__)
 
@@ -333,6 +365,14 @@ Q(__mod__)
 Q(__module__)
 
 Q(__mul__)
+
+Q(__name__)
+
+Q(__name__)
+
+Q(__name__)
+
+Q(__name__)
 
 Q(__name__)
 
@@ -486,9 +526,13 @@ Q(abs)
 
 Q(abs_tol)
 
+Q(accept)
+
 Q(acos)
 
 Q(acosh)
+
+Q(active_conns)
 
 Q(add)
 
@@ -506,9 +550,13 @@ Q(add_progress)
 
 Q(add_textbox)
 
+Q(ai_ask)
+
 Q(all)
 
 Q(any)
+
+Q(app)
 
 Q(app)
 
@@ -541,6 +589,8 @@ Q(atan2)
 Q(atanh)
 
 Q(bin)
+
+Q(bind)
 
 Q(bool)
 
@@ -600,6 +650,10 @@ Q(close)
 
 Q(close)
 
+Q(close)
+
+Q(close)
+
 Q(closure)
 
 Q(collect)
@@ -614,9 +668,17 @@ Q(color)
 
 Q(color)
 
+Q(compile)
+
 Q(complex)
 
 Q(complex)
+
+Q(configured)
+
+Q(connect)
+
+Q(connections)
 
 Q(const)
 
@@ -656,6 +718,8 @@ Q(delattr)
 
 Q(deleter)
 
+Q(dhcp_state)
+
 Q(dict)
 
 Q(dict)
@@ -680,9 +744,15 @@ Q(discard)
 
 Q(divmod)
 
+Q(dns)
+
 Q(doc)
 
 Q(down)
+
+Q(dump)
+
+Q(dumps)
 
 Q(e)
 
@@ -691,6 +761,8 @@ Q(enable)
 Q(enable)
 
 Q(encode)
+
+Q(end)
 
 Q(end)
 
@@ -724,9 +796,17 @@ Q(extend)
 
 Q(fabs)
 
+Q(family)
+
+Q(family)
+
 Q(file)
 
 Q(file)
+
+Q(file)
+
+Q(fileno)
 
 Q(filter)
 
@@ -734,11 +814,17 @@ Q(filter)
 
 Q(find)
 
+Q(flags)
+
 Q(float)
 
 Q(float)
 
 Q(floor)
+
+Q(flush)
+
+Q(flush)
 
 Q(flush)
 
@@ -776,6 +862,8 @@ Q(function)
 
 Q(gamma)
 
+Q(gateway)
+
 Q(gc)
 
 Q(gc)
@@ -790,13 +878,29 @@ Q(get_text)
 
 Q(get_value)
 
+Q(getaddrinfo)
+
 Q(getattr)
+
+Q(gethostbyname)
+
+Q(getpeername)
 
 Q(getpid)
 
+Q(getsockname)
+
 Q(getter)
 
+Q(gettimeout)
+
+Q(getvalue)
+
 Q(globals)
+
+Q(group)
+
+Q(groups)
 
 Q(hasattr)
 
@@ -822,11 +926,17 @@ Q(hex)
 
 Q(hide)
 
+Q(host)
+
+Q(id)
+
 Q(id)
 
 Q(imag)
 
 Q(implementation)
+
+Q(in_blocked)
 
 Q(index)
 
@@ -847,6 +957,12 @@ Q(intersection)
 Q(intersection)
 
 Q(intersection_update)
+
+Q(io)
+
+Q(io)
+
+Q(ip)
 
 Q(is_dark)
 
@@ -906,6 +1022,10 @@ Q(iterator)
 
 Q(join)
 
+Q(json)
+
+Q(json)
+
 Q(key)
 
 Q(key)
@@ -913,6 +1033,12 @@ Q(key)
 Q(keys)
 
 Q(keys)
+
+Q(killswitch)
+
+Q(killswitch)
+
+Q(last_block_ms)
 
 Q(ldexp)
 
@@ -924,17 +1050,27 @@ Q(line)
 
 Q(link)
 
+Q(link_up)
+
 Q(list)
 
 Q(list)
 
 Q(listdir)
 
-Q(little)
+Q(listen)
 
 Q(little)
 
 Q(little)
+
+Q(little)
+
+Q(load)
+
+Q(loads)
+
+Q(local_port)
 
 Q(locals)
 
@@ -952,9 +1088,17 @@ Q(lower)
 
 Q(lstrip)
 
+Q(mac)
+
 Q(map)
 
 Q(map)
+
+Q(match)
+
+Q(match)
+
+Q(match)
 
 Q(math)
 
@@ -1006,7 +1150,11 @@ Q(name)
 
 Q(namedtuple)
 
+Q(net_info)
+
 Q(next)
+
+Q(nic)
 
 Q(none)
 
@@ -1030,9 +1178,13 @@ Q(on_submit)
 
 Q(open)
 
+Q(open)
+
 Q(opt_level)
 
 Q(ord)
+
+Q(out_blocked)
 
 Q(pack)
 
@@ -1048,6 +1200,10 @@ Q(pi)
 
 Q(pid)
 
+Q(pid)
+
+Q(ping)
+
 Q(pixel)
 
 Q(placeholder)
@@ -1062,9 +1218,15 @@ Q(pop)
 
 Q(popitem)
 
+Q(port)
+
 Q(pow)
 
 Q(pow)
+
+Q(prefix_len)
+
+Q(present)
 
 Q(print)
 
@@ -1078,6 +1240,12 @@ Q(property)
 
 Q(property)
 
+Q(proto)
+
+Q(proto)
+
+Q(proto)
+
 Q(pump)
 
 Q(r)
@@ -1090,9 +1258,23 @@ Q(range)
 
 Q(range)
 
+Q(re)
+
+Q(re)
+
+Q(re)
+
+Q(read)
+
+Q(read)
+
 Q(read)
 
 Q(read_only)
+
+Q(readinto)
+
+Q(readline)
 
 Q(readline)
 
@@ -1104,7 +1286,15 @@ Q(real)
 
 Q(rect)
 
+Q(recv)
+
+Q(recvfrom)
+
 Q(rel_tol)
+
+Q(remote)
+
+Q(remote_port)
 
 Q(remove)
 
@@ -1138,12 +1328,26 @@ Q(rstrip)
 
 Q(run)
 
+Q(rx_bytes)
+
+Q(rx_bytes)
+
+Q(rx_packets)
+
+Q(rx_rate)
+
 Q(s)
 
 Q(screen_h)
 
 Q(screen_w)
 
+Q(search)
+
+Q(search)
+
+Q(seek)
+
 Q(self)
 
 Q(self)
@@ -1165,8 +1369,16 @@ Q(self)
 Q(send)
 
 Q(send)
+
+Q(send)
+
+Q(sendall)
+
+Q(sendto)
 
 Q(sep)
+
+Q(separators)
 
 Q(set)
 
@@ -1180,9 +1392,15 @@ Q(set_value)
 
 Q(setattr)
 
+Q(setblocking)
+
 Q(setdefault)
 
+Q(setsockopt)
+
 Q(setter)
+
+Q(settimeout)
 
 Q(show)
 
@@ -1200,9 +1418,21 @@ Q(slice)
 
 Q(slice)
 
+Q(socket)
+
+Q(socket)
+
+Q(socket)
+
+Q(socket)
+
 Q(sort)
 
 Q(sorted)
+
+Q(span)
+
+Q(split)
 
 Q(split)
 
@@ -1212,9 +1442,13 @@ Q(start)
 
 Q(start)
 
+Q(start)
+
 Q(startswith)
 
 Q(stat)
+
+Q(state)
 
 Q(state)
 
@@ -1248,6 +1482,10 @@ Q(struct)
 
 Q(struct)
 
+Q(sub)
+
+Q(sub)
+
 Q(sum)
 
 Q(super)
@@ -1271,6 +1509,10 @@ Q(sysinfo)
 Q(tan)
 
 Q(tanh)
+
+Q(tcp)
+
+Q(tell)
 
 Q(text)
 
@@ -1298,6 +1540,8 @@ Q(time)
 
 Q(time)
 
+Q(timeout)
+
 Q(timeout_ms)
 
 Q(title)
@@ -1322,11 +1566,25 @@ Q(tuple)
 
 Q(tuple)
 
+Q(tx_bytes)
+
+Q(tx_bytes)
+
+Q(tx_packets)
+
+Q(tx_rate)
+
+Q(type)
+
 Q(type)
 
 Q(type)
 
 Q(type)
+
+Q(type)
+
+Q(udp)
 
 Q(union)
 
@@ -1379,6 +1637,8 @@ Q(width)
 Q(width)
 
 Q(width)
+
+Q(write)
 
 Q(write)
 

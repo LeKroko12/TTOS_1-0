@@ -20,8 +20,8 @@ use crate::abi::{
     TTOS_PERM_SYSTEM_ONLY, TTOS_PERM_USER_READ, TTOS_PERM_USER_WRITE, TTOS_PERM_VAULT_ENC,
 };
 use crate::crypto::{
-    aead_decrypt_inplace, aead_encrypt_inplace, chacha20_block, ct_eq, pbkdf2_hmac_sha256, sha256,
-    Sha256,
+    aead_decrypt_inplace, aead_encrypt_inplace, ct_eq, fill_random, mix_entropy,
+    pbkdf2_hmac_sha256, sha256,
 };
 use crate::klog;
 
@@ -121,145 +121,6 @@ const _: () = {
 };
 
 // =========================================================================
-// Entropy & ChaCha20-DRBG (RDRAND if available, else TSC + Salt + Uptime)
-// =========================================================================
-
-#[cfg(target_arch = "x86_64")]
-fn rdtsc() -> u64 {
-    let lo: u32;
-    let hi: u32;
-    unsafe {
-        core::arch::asm!("rdtsc", out("eax") lo, out("edx") hi, options(nomem, nostack));
-    }
-    ((hi as u64) << 32) | (lo as u64)
-}
-
-#[cfg(target_arch = "x86_64")]
-fn cpu_has_rdrand() -> bool {
-    let ecx: u32;
-    unsafe {
-        core::arch::asm!(
-            "mov {tmp}, rbx",
-            "mov eax, 1",
-            "cpuid",
-            "mov rbx, {tmp}",
-            tmp = out(reg) _,
-            out("eax") _,
-            out("ecx") ecx,
-            out("edx") _,
-            options(nomem, nostack),
-        );
-    }
-    (ecx & (1u32 << 30)) != 0
-}
-
-#[cfg(target_arch = "x86_64")]
-fn try_rdrand_u64() -> Option<u64> {
-    if !cpu_has_rdrand() {
-        return None;
-    }
-    for _ in 0..10 {
-        let val: u64;
-        let ok: u8;
-        unsafe {
-            core::arch::asm!(
-                "rdrand {v}",
-                "setc {ok}",
-                v = out(reg) val,
-                ok = out(reg_byte) ok,
-                options(nomem, nostack),
-            );
-        }
-        if ok != 0 {
-            return Some(val);
-        }
-    }
-    None
-}
-
-struct Drbg {
-    key: [u8; 32],
-    counter: u64,
-}
-
-impl Drbg {
-    const fn new() -> Self {
-        Self {
-            key: [0u8; 32],
-            counter: 1,
-        }
-    }
-
-    fn mix_entropy(&mut self, extra_salt: &[u8]) {
-        self.counter = self.counter.wrapping_add(1);
-        let mut h = Sha256::new();
-        h.update(&self.key);
-        h.update(&self.counter.to_le_bytes());
-        h.update(&klog::uptime_ms().to_le_bytes());
-        h.update(extra_salt);
-
-        // Collect TSC jitter samples and RDRAND (if supported)
-        let mut acc: u64 = 0x9E37_79B9_7F4A_7C15;
-        for i in 0..32u64 {
-            let t0 = rdtsc();
-            acc = acc.wrapping_mul(6364136223846793005).wrapping_add(t0 ^ i);
-            let t1 = rdtsc();
-            h.update(&t0.to_le_bytes());
-            h.update(&(t1.wrapping_sub(t0)).to_le_bytes());
-            h.update(&acc.to_le_bytes());
-            if let Some(hw) = try_rdrand_u64() {
-                h.update(&hw.to_le_bytes());
-            }
-        }
-
-        self.key = h.finalize();
-    }
-
-    fn fill_bytes(&mut self, out: &mut [u8], extra_salt: &[u8]) {
-        self.mix_entropy(extra_salt);
-
-        let mut nonce = [0u8; 12];
-        nonce[0..8].copy_from_slice(&self.counter.to_le_bytes());
-        nonce[8..12].copy_from_slice(&(rdtsc() as u32).to_le_bytes());
-
-        // Block 0 ratchets the DRBG key for forward secrecy
-        let mut ratchet = chacha20_block(&self.key, 0, &nonce);
-        let mut next_key = [0u8; 32];
-        next_key.copy_from_slice(&ratchet[0..32]);
-        zero_bytes(&mut ratchet);
-
-        let mut offset = 0usize;
-        let mut blk_ctr = 1u32;
-        while offset < out.len() {
-            let mut ks = chacha20_block(&self.key, blk_ctr, &nonce);
-            let take = (out.len() - offset).min(64);
-            out[offset..offset + take].copy_from_slice(&ks[..take]);
-            zero_bytes(&mut ks);
-            offset += take;
-            blk_ctr = blk_ctr.wrapping_add(1);
-        }
-
-        // Mix hardware RDRAND directly into output if available
-        if cpu_has_rdrand() {
-            let mut pos = 0usize;
-            while pos < out.len() {
-                if let Some(hw) = try_rdrand_u64() {
-                    let bytes = hw.to_le_bytes();
-                    let take = (out.len() - pos).min(8);
-                    for i in 0..take {
-                        out[pos + i] ^= bytes[i];
-                    }
-                }
-                pos += 8;
-            }
-        }
-
-        self.key = next_key;
-        zero_bytes(&mut next_key);
-    }
-}
-
-// =========================================================================
 // Runtime State (all 4 KiB scratch buffers in .bss to stay < 2 KiB stack)
 // =========================================================================
 
@@ -283,7 +144,6 @@ struct TtfsRuntime {
     vmk: [u8; 32],
     verified_reads: u64,
     encrypted_writes: u64,
-    drbg: Drbg,
     sb_buf: AlignedBlock,
     tag_buf: AlignedBlock,
     bitmap_buf: AlignedBlock,
@@ -303,7 +163,6 @@ static STATE: SyncCell<TtfsRuntime> = SyncCell::new(TtfsRuntime {
     vmk: [0u8; 32],
     verified_reads: 0,
     encrypted_writes: 0,
-    drbg: Drbg::new(),
     sb_buf: AlignedBlock::zeroed(),
     tag_buf: AlignedBlock::zeroed(),
     bitmap_buf: AlignedBlock::zeroed(),
@@ -929,7 +788,7 @@ impl TtfsRuntime {
 
     fn format_volume(&mut self, stealth_mode: bool) -> bool {
         let salt_tag = self.total_blocks.to_le_bytes();
-        self.drbg.fill_bytes(&mut self.vmk, &salt_tag);
+        fill_random(&mut self.vmk, &salt_tag);
         self.gen = 0;
         self.corrupt = false;
         self.unlocked = true;
@@ -973,8 +832,8 @@ impl TtfsRuntime {
         // Build Superblock v2 in self.sb_buf
         let mut kdf_salt = [0u8; 32];
         let mut master_nonce = [0u8; 24];
-        self.drbg.fill_bytes(&mut kdf_salt, b"ttfs_salt");
-        self.drbg.fill_bytes(&mut master_nonce, &kdf_salt);
+        fill_random(&mut kdf_salt, b"ttfs_salt");
+        fill_random(&mut master_nonce, &kdf_salt);
 
         let mut encrypted_vmk = [0u8; 48];
         if !stealth_mode {
@@ -1091,7 +950,7 @@ pub extern "C" fn ttfs_rust_init(stealth_mode: bool, total_blocks: u64) -> bool 
         if let Some(max_gen) = st.scan_max_gen() {
             st.total_blocks = sb.total_blocks;
             st.gen = max_gen.saturating_add(MOUNT_GEN_BUMP);
-            st.drbg.mix_entropy(&sb.kdf_salt);
+            mix_entropy(&sb.kdf_salt);
             st.initialized = true;
             st.corrupt = false;
             st.unlocked = false;
@@ -1803,10 +1662,10 @@ pub extern "C" fn ttfs_rust_change_password(
     // Generate fresh random salt and fresh random master_nonce for re-wrapping
     let mut new_salt = [0u8; 32];
     let mut new_master_nonce = [0u8; 24];
-    st.drbg.fill_bytes(&mut new_salt, &sb.kdf_salt);
-    st.drbg.fill_bytes(&mut new_master_nonce, &new_salt);
+    fill_random(&mut new_salt, &sb.kdf_salt);
+    fill_random(&mut new_master_nonce, &new_salt);
     if ct_eq(&new_master_nonce[0..12], &old_nonce12) {
-        st.drbg.fill_bytes(&mut new_master_nonce, b"reseed_nonce");
+        fill_random(&mut new_master_nonce, b"reseed_nonce");
     }
     zero_bytes(&mut old_nonce12);
 

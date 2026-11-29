@@ -68,11 +68,13 @@ const char* const PY_KEYWORDS[] = {
 };
 
 const char* const JS_KEYWORDS[] = {
-    "async", "await", "break", "case", "catch", "class", "const",
-    "continue", "default", "else", "export", "extends", "false",
-    "finally", "for", "from", "function", "if", "import", "interface",
-    "let", "new", "null", "return", "switch", "this", "throw", "true",
-    "try", "type", "typeof", "undefined", "var", "while",
+    "abstract", "as", "async", "await", "break", "case", "catch", "class",
+    "const", "continue", "declare", "default", "else", "enum", "export",
+    "extends", "false", "finally", "for", "from", "function", "if",
+    "implements", "import", "interface", "keyof", "let", "namespace",
+    "new", "null", "private", "protected", "public", "readonly", "return",
+    "satisfies", "switch", "this", "throw", "true", "try", "type",
+    "typeof", "undefined", "var", "while",
 };
 
 const char* const C_KEYWORDS[] = {
@@ -278,6 +280,7 @@ private:
     bool       open_file(const char* path);
     bool       save_file();
     void       new_file();
+    void       run_with_runtime(const char* runtime_name);
     void       run_current();
 };
 
@@ -498,6 +501,43 @@ void CodeApp::new_file() {
     }
 }
 
+void CodeApp::run_with_runtime(const char* runtime_name) {
+    const char* path = path_edit_.text();
+    char norm[Vfs::PATH_MAX];
+    int rc = Vfs::normalize("/home", path, norm, sizeof(norm));
+    if (rc != TTOS_OK) {
+        Wm::notify(NotifyLevel::ERROR, Vfs::strerror(rc));
+        return;
+    }
+    VfsStat st{};
+    bool need_save = buf_.modified() || (Vfs::stat(norm, &st) != TTOS_OK);
+    if (need_save) {
+        rc = Vfs::write_all(norm, buf_.data(), buf_.size());
+        if (rc != TTOS_OK) {
+            Wm::notify(NotifyLevel::ERROR, Vfs::strerror(rc));
+            return;
+        }
+        path_edit_.set_text(norm);
+        buf_.set_modified(false);
+        update_title();
+        if (win_) {
+            win_->invalidate();
+        }
+    }
+    for (size_t i = 0; norm[i] != '\0'; ++i) {
+        if (norm[i] == ' ' || norm[i] == '\t') {
+            Wm::notify(NotifyLevel::ERROR, "Pfad mit Leerzeichen wird nicht unterstuetzt");
+            return;
+        }
+    }
+    char cmd[Vfs::PATH_MAX + 16];
+    size_t cp = util::str_copy(cmd, sizeof(cmd), runtime_name);
+    cp = util::str_append_char(cmd, cp, sizeof(cmd), ' ');
+    util::str_append(cmd, cp, sizeof(cmd), norm);
+    util::enqueue_term_command(cmd);
+    Wm::launch("term", nullptr);
+}
+
 void CodeApp::run_current() {
     const char* path = path_edit_.text();
     if (!path || path[0] == '\0') {
@@ -524,46 +564,15 @@ void CodeApp::run_current() {
     }
 
     if (ext && util::str_eq_ci(ext, "py")) {
-        char norm[Vfs::PATH_MAX];
-        int rc = Vfs::normalize("/home", path, norm, sizeof(norm));
-        if (rc != TTOS_OK) {
-            Wm::notify(NotifyLevel::ERROR, Vfs::strerror(rc));
-            return;
-        }
-        VfsStat st{};
-        bool need_save = buf_.modified() || (Vfs::stat(norm, &st) != TTOS_OK);
-        if (need_save) {
-            rc = Vfs::write_all(norm, buf_.data(), buf_.size());
-            if (rc != TTOS_OK) {
-                Wm::notify(NotifyLevel::ERROR, Vfs::strerror(rc));
-                return;
-            }
-            path_edit_.set_text(norm);
-            buf_.set_modified(false);
-            update_title();
-            if (win_) {
-                win_->invalidate();
-            }
-        }
-        for (size_t i = 0; norm[i] != '\0'; ++i) {
-            if (norm[i] == ' ' || norm[i] == '\t') {
-                Wm::notify(NotifyLevel::ERROR, "Pfad mit Leerzeichen wird nicht unterstuetzt");
-                return;
-            }
-        }
-        char cmd[Vfs::PATH_MAX + 16];
-        size_t cp = util::str_copy(cmd, sizeof(cmd), "python ");
-        util::str_append(cmd, cp, sizeof(cmd), norm);
-        util::enqueue_term_command(cmd);
-        Wm::launch("term", nullptr);
+        run_with_runtime("python");
         return;
     }
 
     if (ext && (util::str_eq_ci(ext, "js") || util::str_eq_ci(ext, "ts"))) {
-        Wm::notify(NotifyLevel::WARN, "JavaScript-Runtime folgt in M5c");
+        run_with_runtime("qjs");
         return;
     }
-    Wm::notify(NotifyLevel::INFO, "Ausfuehren nur fuer .ttsh und .py");
+    Wm::notify(NotifyLevel::INFO, "Ausfuehren nur fuer .ttsh, .py, .js und .ts");
 }
 
 void CodeApp::paint(Canvas& c) {

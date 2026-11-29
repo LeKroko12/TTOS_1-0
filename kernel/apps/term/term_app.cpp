@@ -11,6 +11,7 @@
 #include "proc/proc.hpp"
 #include "ttos/abi/caps.h"
 #include "ttos/abi/kernel_rust.h"
+#include "ttos/abi/net.h"
 #include "ttos/abi/proc.h"
 #include "ttos/abi/types.h"
 
@@ -63,6 +64,7 @@ const char* const BUILTIN_CMDS[] = {
     "cat", "stat",
     "ps", "kill", "run",
     "open", "theme",
+    "net", "ping",
     "sysinfo", "date", "lock", "sha256", "caps", "exit",
 };
 constexpr size_t BUILTIN_CMD_COUNT = sizeof(BUILTIN_CMDS) / sizeof(BUILTIN_CMDS[0]);
@@ -116,6 +118,21 @@ private:
     size_t           script_pos_;
     size_t           script_len_;
 
+    enum class PingPhase : uint8_t {
+        IDLE = 0,
+        RESOLVING,
+        PINGING,
+        WAIT_NEXT,
+    };
+    PingPhase        ping_phase_;
+    char             ping_host_[256];
+    uint8_t          ping_addr_[4];
+    uint32_t         ping_count_;
+    uint32_t         ping_sent_;
+    uint32_t         ping_recv_;
+    uint64_t         ping_step_start_ms_;
+    uint64_t         ping_last_send_ms_;
+
     bool             blink_on_;
     uint64_t         last_blink_ms_;
     bool             dragging_scroll_;
@@ -136,6 +153,8 @@ private:
     void             step_script();
     void             start_script(const char* abs_path);
     void             spawn_fg(const char* abs_path, const char* args);
+    void             spawn_with_script(const char* runtime_elf, const char* script_path, const char* rest);
+    void             normalize_runtime_args(const char* runtime_elf, const char* args, char* out, size_t cap) const;
 
     void             exec_line(const char* raw_line);
     void             handle_tab_complete();
@@ -157,6 +176,11 @@ private:
     void             cmd_run(const char* rest);
     void             cmd_open(const char* arg);
     void             cmd_theme(const char* arg);
+    void             cmd_net();
+    void             cmd_ping(const char* rest);
+    void             poll_ping(uint64_t now_ms);
+    void             send_next_ping(uint64_t now_ms);
+    void             finish_ping();
     void             cmd_sysinfo();
     void             cmd_date();
     void             cmd_lock();
@@ -181,14 +205,26 @@ TermApp::TermApp()
       script_active_(false),
       script_pos_(0),
       script_len_(0),
+      ping_phase_(PingPhase::IDLE),
+      ping_count_(0),
+      ping_sent_(0),
+      ping_recv_(0),
+      ping_step_start_ms_(0),
+      ping_last_send_ms_(0),
       blink_on_(true),
       last_blink_ms_(0),
       dragging_scroll_(false) {
     util::str_copy(cwd_, sizeof(cwd_), "/home");
     draft_input_[0] = '\0';
+    ping_host_[0] = '\0';
+    util::mem_zero(ping_addr_, sizeof(ping_addr_));
 }
 
 TermApp::~TermApp() {
+    if (ping_phase_ != PingPhase::IDLE) {
+        ttnet_cancel(TTNET_OWNER_TERM);
+        ping_phase_ = PingPhase::IDLE;
+    }
     if (fg_console_) {
         proc::console_release(fg_console_);
         fg_console_ = nullptr;
@@ -341,6 +377,8 @@ void TermApp::paint(Canvas& c) {
         bp = util::str_append(pbadge, bp, sizeof(pbadge), pname);
         util::str_append(pbadge, bp, sizeof(pbadge), ")");
         ui::draw_badge(c, cw - PAD - 220, 8, pbadge, COLOR_STATUS_WARN);
+    } else if (ping_phase_ != PingPhase::IDLE) {
+        ui::draw_badge(c, cw - PAD - 120, 8, "PING", COLOR_STATUS_WARN);
     } else {
         ui::draw_label(c, cw - PAD - 240, 10, "Ctrl+L Clear | Tab Complete", true, false);
     }
@@ -565,11 +603,12 @@ void TermApp::poll_foreground() {
 }
 
 void TermApp::drain_pending_commands() {
-    if (fg_pid_ != 0 || script_active_) {
+    if (fg_pid_ != 0 || script_active_ || ping_phase_ != PingPhase::IDLE) {
         return;
     }
     char cmd[256];
-    while (fg_pid_ == 0 && !script_active_ && util::dequeue_term_command(cmd, sizeof(cmd))) {
+    while (fg_pid_ == 0 && !script_active_ && ping_phase_ == PingPhase::IDLE &&
+           util::dequeue_term_command(cmd, sizeof(cmd))) {
         char pbuf[560];
         format_prompt(pbuf, sizeof(pbuf));
         util::str_append(pbuf, util::str_len(pbuf), sizeof(pbuf), cmd);
@@ -584,7 +623,8 @@ void TermApp::drain_pending_commands() {
 
 void TermApp::on_tick(uint64_t now_ms) {
     poll_foreground();
-    if (fg_pid_ == 0 && !script_active_) {
+    poll_ping(now_ms);
+    if (fg_pid_ == 0 && !script_active_ && ping_phase_ == PingPhase::IDLE) {
         drain_pending_commands();
     }
     if (now_ms - last_blink_ms_ >= 500ULL) {
@@ -636,6 +676,10 @@ void TermApp::on_open_path(const char* abs_path) {
         start_script(abs_path);
     } else if (util::ends_with_ci(abs_path, ".py")) {
         spawn_fg("/bin/python.elf", abs_path);
+    } else if (util::ends_with_ci(abs_path, ".js") ||
+               util::ends_with_ci(abs_path, ".mjs") ||
+               util::ends_with_ci(abs_path, ".ts")) {
+        spawn_fg("/bin/qjs.elf", abs_path);
     } else {
         char msg[300];
         size_t p = util::str_copy(msg, sizeof(msg), "Pfad: ");
@@ -658,6 +702,17 @@ void TermApp::on_key(const KeyEvent& ev) {
     if (ev.ctrl && (ev.ch == 'l' || ev.ch == 'L')) {
         clear_scrollback();
         if (win_) win_->invalidate();
+        return;
+    }
+
+    if (ping_phase_ != PingPhase::IDLE) {
+        if (ev.ctrl && (ev.ch == 'c' || ev.ch == 'C')) {
+            script_active_ = false;
+            ttnet_cancel(TTNET_OWNER_TERM);
+            append_line("^C", TERM_COL_WARN);
+            finish_ping();
+            if (win_) win_->invalidate();
+        }
         return;
     }
 
@@ -986,6 +1041,76 @@ void TermApp::spawn_fg(const char* abs_path, const char* args) {
     fg_console_ = con;
 }
 
+void TermApp::spawn_with_script(const char* runtime_elf, const char* script_path, const char* rest) {
+    char spawn_args[Vfs::PATH_MAX + 256];
+    size_t ap = util::str_copy(spawn_args, sizeof(spawn_args), script_path);
+    if (rest && rest[0] != '\0') {
+        ap = util::str_append_char(spawn_args, ap, sizeof(spawn_args), ' ');
+        util::str_append(spawn_args, ap, sizeof(spawn_args), rest);
+    }
+    spawn_fg(runtime_elf, spawn_args);
+}
+
+void TermApp::normalize_runtime_args(const char* runtime_elf, const char* args, char* out, size_t cap) const {
+    if (!out || cap == 0) {
+        return;
+    }
+    out[0] = '\0';
+    if (!args || args[0] == '\0') {
+        return;
+    }
+
+    size_t pos = 0;
+    char tok1[Vfs::PATH_MAX];
+    if (next_token(args, pos, tok1, sizeof(tok1)) == 0) {
+        return;
+    }
+
+    size_t op = 0;
+    if (tok1[0] == '-') {
+        if (util::str_eq(runtime_elf, "/bin/qjs.elf") &&
+            (util::str_eq(tok1, "--strip") || util::str_eq(tok1, "--strip-check"))) {
+            op = util::str_copy(out, cap, tok1);
+            int path_cnt = util::str_eq(tok1, "--strip-check") ? 2 : 1;
+            for (int i = 0; i < path_cnt; ++i) {
+                char path_tok[Vfs::PATH_MAX];
+                if (next_token(args, pos, path_tok, sizeof(path_tok)) == 0) {
+                    break;
+                }
+                char norm[Vfs::PATH_MAX];
+                if (Vfs::normalize(cwd_, path_tok, norm, sizeof(norm)) != TTOS_OK) {
+                    util::str_copy(norm, sizeof(norm), path_tok);
+                }
+                op = util::str_append_char(out, op, cap, ' ');
+                op = util::str_append(out, op, cap, norm);
+            }
+            while (args[pos] != '\0' && util::is_space(args[pos])) {
+                ++pos;
+            }
+            if (args[pos] != '\0') {
+                op = util::str_append_char(out, op, cap, ' ');
+                util::str_append(out, op, cap, args + pos);
+            }
+            return;
+        }
+        util::str_copy(out, cap, args);
+        return;
+    }
+
+    char norm1[Vfs::PATH_MAX];
+    if (Vfs::normalize(cwd_, tok1, norm1, sizeof(norm1)) != TTOS_OK) {
+        util::str_copy(norm1, sizeof(norm1), tok1);
+    }
+    op = util::str_copy(out, cap, norm1);
+    while (args[pos] != '\0' && util::is_space(args[pos])) {
+        ++pos;
+    }
+    if (args[pos] != '\0') {
+        op = util::str_append_char(out, op, cap, ' ');
+        util::str_append(out, op, cap, args + pos);
+    }
+}
+
 void TermApp::start_script(const char* abs_path) {
     if (!st_) {
         return;
@@ -1007,7 +1132,7 @@ void TermApp::step_script() {
         script_active_ = false;
         return;
     }
-    while (script_active_ && fg_pid_ == 0) {
+    while (script_active_ && fg_pid_ == 0 && ping_phase_ == PingPhase::IDLE) {
         if (script_pos_ >= script_len_) {
             script_active_ = false;
             break;
@@ -1108,6 +1233,10 @@ void TermApp::exec_line(const char* raw_line) {
         cmd_open(rest);
     } else if (util::str_eq(cmd, "theme")) {
         cmd_theme(rest);
+    } else if (util::str_eq(cmd, "net")) {
+        cmd_net();
+    } else if (util::str_eq(cmd, "ping")) {
+        cmd_ping(rest);
     } else if (util::str_eq(cmd, "sysinfo")) {
         cmd_sysinfo();
     } else if (util::str_eq(cmd, "date")) {
@@ -1124,7 +1253,7 @@ void TermApp::exec_line(const char* raw_line) {
             win_->close();
         }
     } else {
-        // Implicit script (.ttsh / .py) or /bin/<word>.elf
+        // Implicit script (.ttsh / .py / .js / .mjs / .ts) or /bin/<word>.elf
         char bin_path[Vfs::PATH_MAX];
         if (util::ends_with_ci(cmd, ".ttsh")) {
             if (Vfs::normalize(cwd_, cmd, bin_path, sizeof(bin_path)) == TTOS_OK) {
@@ -1135,17 +1264,15 @@ void TermApp::exec_line(const char* raw_line) {
                 }
             }
         }
-        if (util::ends_with_ci(cmd, ".py")) {
+        bool is_py = util::ends_with_ci(cmd, ".py");
+        bool is_js = util::ends_with_ci(cmd, ".js") ||
+                     util::ends_with_ci(cmd, ".mjs") ||
+                     util::ends_with_ci(cmd, ".ts");
+        if (is_py || is_js) {
             if (Vfs::normalize(cwd_, cmd, bin_path, sizeof(bin_path)) == TTOS_OK) {
                 VfsStat st{};
                 if (Vfs::stat(bin_path, &st) == TTOS_OK && st.file_type != fs::VFS_TYPE_DIR) {
-                    char py_args[Vfs::PATH_MAX + 256];
-                    size_t ap = util::str_copy(py_args, sizeof(py_args), bin_path);
-                    if (rest && rest[0] != '\0') {
-                        ap = util::str_append_char(py_args, ap, sizeof(py_args), ' ');
-                        util::str_append(py_args, ap, sizeof(py_args), rest);
-                    }
-                    spawn_fg("/bin/python.elf", py_args);
+                    spawn_with_script(is_py ? "/bin/python.elf" : "/bin/qjs.elf", bin_path, rest);
                     return;
                 }
             }
@@ -1162,7 +1289,13 @@ void TermApp::exec_line(const char* raw_line) {
 
         VfsStat st{};
         if (Vfs::stat(bin_path, &st) == TTOS_OK && st.file_type != fs::VFS_TYPE_DIR) {
-            spawn_fg(bin_path, rest);
+            if (util::str_eq(bin_path, "/bin/python.elf") || util::str_eq(bin_path, "/bin/qjs.elf")) {
+                char norm_args[Vfs::PATH_MAX + 256];
+                normalize_runtime_args(bin_path, rest, norm_args, sizeof(norm_args));
+                spawn_fg(bin_path, norm_args);
+            } else {
+                spawn_fg(bin_path, rest);
+            }
             return;
         }
 
@@ -1181,9 +1314,11 @@ void TermApp::cmd_help() {
     append_line("              mv <a> <b>, cp <a> <b>, touch <p>, cat <p>, stat <p>", TERM_COL_DEFAULT);
     append_line("  Prozesse  : ps, kill <pid>, run <prog|pfad> [args], caps <pid>", TERM_COL_DEFAULT);
     append_line("  Python    : python [datei.py [args]] (REPL ohne Argumente)", TERM_COL_DEFAULT);
+    append_line("  JavaScript: qjs [datei.js|datei.ts [args]] (REPL ohne Argumente)", TERM_COL_DEFAULT);
+    append_line("  Netzwerk  : net, ping <ip|name> [anzahl]", TERM_COL_DEFAULT);
     append_line("  System    : open <p>, theme [hell|dunkel], sysinfo, date, lock", TERM_COL_DEFAULT);
     append_line("  Krypto    : sha256 <datei|-t text>", TERM_COL_DEFAULT);
-    append_line("  Hinweise  : /bin/<name>.elf und *.py lassen sich direkt starten.", TERM_COL_MUTED);
+    append_line("  Hinweise  : /bin/<name>.elf, *.py, *.js und *.ts lassen sich direkt starten.", TERM_COL_MUTED);
 }
 
 void TermApp::cmd_echo(const char* rest) {
@@ -1638,13 +1773,15 @@ void TermApp::cmd_run(const char* rest) {
     if (util::ends_with_ci(resolved, ".ttsh")) {
         start_script(resolved);
     } else if (util::ends_with_ci(resolved, ".py")) {
-        char py_args[Vfs::PATH_MAX + 256];
-        size_t ap = util::str_copy(py_args, sizeof(py_args), resolved);
-        if (args && args[0] != '\0') {
-            ap = util::str_append_char(py_args, ap, sizeof(py_args), ' ');
-            util::str_append(py_args, ap, sizeof(py_args), args);
-        }
-        spawn_fg("/bin/python.elf", py_args);
+        spawn_with_script("/bin/python.elf", resolved, args);
+    } else if (util::ends_with_ci(resolved, ".js") ||
+               util::ends_with_ci(resolved, ".mjs") ||
+               util::ends_with_ci(resolved, ".ts")) {
+        spawn_with_script("/bin/qjs.elf", resolved, args);
+    } else if (util::str_eq(resolved, "/bin/python.elf") || util::str_eq(resolved, "/bin/qjs.elf")) {
+        char norm_args[Vfs::PATH_MAX + 256];
+        normalize_runtime_args(resolved, args, norm_args, sizeof(norm_args));
+        spawn_fg(resolved, norm_args);
     } else {
         spawn_fg(resolved, args);
     }
@@ -1682,6 +1819,246 @@ void TermApp::cmd_theme(const char* arg) {
         return;
     }
     append_line(Wm::is_dark() ? "Theme: Clean Dark" : "Theme: Clean Light", TERM_COL_INFO);
+}
+
+void TermApp::cmd_net() {
+    ttos_net_info_t info{};
+    ttnet_get_info(&info);
+    if (!info.present) {
+        append_line("Keine Netzwerkkarte", TERM_COL_WARN);
+        return;
+    }
+
+    char line[160], mac_s[24], ip_s[20], gw_s[20], dns_s[20];
+    util::format_mac(info.mac, mac_s, sizeof(mac_s));
+    util::format_ipv4(info.ip, ip_s, sizeof(ip_s));
+    util::format_ipv4(info.gateway, gw_s, sizeof(gw_s));
+    util::format_ipv4(info.dns, dns_s, sizeof(dns_s));
+
+    size_t p = util::str_copy(line, sizeof(line), "Karte      : ");
+    p = util::str_append(line, p, sizeof(line), info.nic[0] ? info.nic : "e1000");
+    util::str_append(line, p, sizeof(line), info.link_up ? " (Link aktiv)" : " (kein Link)");
+    append_line(line, TERM_COL_INFO);
+
+    p = util::str_copy(line, sizeof(line), "MAC        : ");
+    util::str_append(line, p, sizeof(line), mac_s);
+    append_line(line, TERM_COL_DEFAULT);
+
+    p = util::str_copy(line, sizeof(line), "IP         : ");
+    if (info.configured) {
+        p = util::str_append(line, p, sizeof(line), ip_s);
+        p = util::str_append_char(line, p, sizeof(line), '/');
+        util::str_append_uint(line, p, sizeof(line), info.prefix_len);
+    } else {
+        util::str_append(line, p, sizeof(line), "nicht konfiguriert");
+    }
+    append_line(line, TERM_COL_DEFAULT);
+
+    p = util::str_copy(line, sizeof(line), "Gateway    : ");
+    util::str_append(line, p, sizeof(line), gw_s);
+    append_line(line, TERM_COL_DEFAULT);
+
+    p = util::str_copy(line, sizeof(line), "DNS        : ");
+    util::str_append(line, p, sizeof(line), dns_s);
+    append_line(line, TERM_COL_DEFAULT);
+
+    const char* dhcp_s = "aus";
+    if (info.dhcp_state == TTOS_NET_DHCP_RUNNING) dhcp_s = "laeuft";
+    else if (info.dhcp_state == TTOS_NET_DHCP_BOUND) dhcp_s = "gebunden";
+    p = util::str_copy(line, sizeof(line), "DHCP       : ");
+    util::str_append(line, p, sizeof(line), dhcp_s);
+    append_line(line, TERM_COL_DEFAULT);
+
+    p = util::str_copy(line, sizeof(line), "Kill-Switch: ");
+    util::str_append(line, p, sizeof(line), info.killswitch ? "AN" : "AUS");
+    append_line(line, info.killswitch ? TERM_COL_ERR : TERM_COL_DEFAULT);
+
+    p = util::str_copy(line, sizeof(line), "RX/TX      : RX ");
+    p = util::str_append_uint(line, p, sizeof(line), info.rx_packets);
+    p = util::str_append(line, p, sizeof(line), " Pkt (");
+    p = util::str_append_uint(line, p, sizeof(line), info.rx_bytes);
+    p = util::str_append(line, p, sizeof(line), " B) | TX ");
+    p = util::str_append_uint(line, p, sizeof(line), info.tx_packets);
+    p = util::str_append(line, p, sizeof(line), " Pkt (");
+    p = util::str_append_uint(line, p, sizeof(line), info.tx_bytes);
+    util::str_append(line, p, sizeof(line), " B)");
+    append_line(line, TERM_COL_DEFAULT);
+
+    p = util::str_copy(line, sizeof(line), "Blockiert  : ein=");
+    p = util::str_append_uint(line, p, sizeof(line), info.in_blocked);
+    p = util::str_append(line, p, sizeof(line), " aus=");
+    util::str_append_uint(line, p, sizeof(line), info.out_blocked);
+    append_line(line, TERM_COL_DEFAULT);
+}
+
+void TermApp::finish_ping() {
+    char sum[96];
+    size_t p = util::str_append_uint(sum, 0, sizeof(sum), ping_sent_);
+    p = util::str_append(sum, p, sizeof(sum), " gesendet, ");
+    p = util::str_append_uint(sum, p, sizeof(sum), ping_recv_);
+    util::str_append(sum, p, sizeof(sum), " empfangen");
+    append_line(sum, TERM_COL_INFO);
+    ping_phase_ = PingPhase::IDLE;
+    step_script();
+    if (fg_pid_ == 0 && ping_phase_ == PingPhase::IDLE) {
+        drain_pending_commands();
+    }
+}
+
+void TermApp::send_next_ping(uint64_t now_ms) {
+    ++ping_sent_;
+    ping_last_send_ms_ = now_ms;
+    ping_step_start_ms_ = now_ms;
+    int32_t rc = ttnet_ping(TTNET_OWNER_TERM, ping_addr_, true);
+    if (rc >= 0) {
+        ++ping_recv_;
+        char ip_s[20], msg[96];
+        util::format_ipv4(ping_addr_, ip_s, sizeof(ip_s));
+        size_t p = util::str_copy(msg, sizeof(msg), "Antwort von ");
+        p = util::str_append(msg, p, sizeof(msg), ip_s);
+        p = util::str_append(msg, p, sizeof(msg), ": Zeit=");
+        p = util::str_append_uint(msg, p, sizeof(msg), static_cast<uint64_t>(rc));
+        util::str_append(msg, p, sizeof(msg), " ms");
+        append_line(msg, TERM_COL_DEFAULT);
+        if (ping_sent_ >= ping_count_) {
+            finish_ping();
+        } else {
+            ping_phase_ = PingPhase::WAIT_NEXT;
+        }
+    } else if (rc == TTOS_ERR_AGAIN) {
+        ping_phase_ = PingPhase::PINGING;
+    } else {
+        char msg[128];
+        size_t p = util::str_copy(msg, sizeof(msg), "ping: ");
+        util::str_append(msg, p, sizeof(msg), Vfs::strerror(rc));
+        append_line(msg, TERM_COL_ERR);
+        finish_ping();
+    }
+}
+
+void TermApp::cmd_ping(const char* rest) {
+    if (ping_phase_ != PingPhase::IDLE) {
+        append_line("ping laeuft bereits.", TERM_COL_WARN);
+        return;
+    }
+    size_t pos = 0;
+    char host[256];
+    if (!rest || next_token(rest, pos, host, sizeof(host)) == 0) {
+        append_line("Verwendung: ping <ip|name> [anzahl]", TERM_COL_WARN);
+        return;
+    }
+    uint32_t count = 4;
+    char cnt_tok[32];
+    if (next_token(rest, pos, cnt_tok, sizeof(cnt_tok)) > 0) {
+        uint64_t cv = 0;
+        if (!util::parse_uint(cnt_tok, &cv) || cv < 1 || cv > 20) {
+            append_line("ping: Anzahl muss 1..20 sein", TERM_COL_ERR);
+            return;
+        }
+        count = static_cast<uint32_t>(cv);
+    }
+
+    util::str_copy(ping_host_, sizeof(ping_host_), host);
+    ping_count_ = count;
+    ping_sent_ = 0;
+    ping_recv_ = 0;
+
+    uint64_t now_ms = Timer::uptime_ms();
+    size_t hlen = util::str_len(ping_host_);
+    int32_t rrc = ttnet_resolve(TTNET_OWNER_TERM,
+                                reinterpret_cast<const uint8_t*>(ping_host_),
+                                hlen, true, ping_addr_);
+    if (rrc == TTOS_OK) {
+        send_next_ping(now_ms);
+    } else if (rrc == TTOS_ERR_AGAIN) {
+        ping_step_start_ms_ = now_ms;
+        ping_phase_ = PingPhase::RESOLVING;
+    } else {
+        char msg[128];
+        size_t p = util::str_copy(msg, sizeof(msg), "ping: ");
+        util::str_append(msg, p, sizeof(msg), Vfs::strerror(rrc));
+        append_line(msg, TERM_COL_ERR);
+    }
+}
+
+void TermApp::poll_ping(uint64_t now_ms) {
+    if (ping_phase_ == PingPhase::IDLE) {
+        return;
+    }
+    if (ping_phase_ == PingPhase::RESOLVING) {
+        size_t hlen = util::str_len(ping_host_);
+        int32_t rrc = ttnet_resolve(TTNET_OWNER_TERM,
+                                    reinterpret_cast<const uint8_t*>(ping_host_),
+                                    hlen, false, ping_addr_);
+        if (rrc == TTOS_OK) {
+            send_next_ping(now_ms);
+            if (win_) win_->invalidate();
+        } else if (rrc == TTOS_ERR_AGAIN) {
+            if (now_ms - ping_step_start_ms_ >= 5000ULL) {
+                ttnet_cancel(TTNET_OWNER_TERM);
+                append_line("ping: Zeitueberschreitung", TERM_COL_ERR);
+                ping_phase_ = PingPhase::IDLE;
+                step_script();
+                if (win_) win_->invalidate();
+            }
+        } else {
+            char msg[128];
+            size_t p = util::str_copy(msg, sizeof(msg), "ping: ");
+            util::str_append(msg, p, sizeof(msg), Vfs::strerror(rrc));
+            append_line(msg, TERM_COL_ERR);
+            ping_phase_ = PingPhase::IDLE;
+            step_script();
+            if (win_) win_->invalidate();
+        }
+        return;
+    }
+
+    if (ping_phase_ == PingPhase::PINGING) {
+        int32_t rc = ttnet_ping(TTNET_OWNER_TERM, ping_addr_, false);
+        if (rc >= 0) {
+            ++ping_recv_;
+            char ip_s[20], msg[96];
+            util::format_ipv4(ping_addr_, ip_s, sizeof(ip_s));
+            size_t p = util::str_copy(msg, sizeof(msg), "Antwort von ");
+            p = util::str_append(msg, p, sizeof(msg), ip_s);
+            p = util::str_append(msg, p, sizeof(msg), ": Zeit=");
+            p = util::str_append_uint(msg, p, sizeof(msg), static_cast<uint64_t>(rc));
+            util::str_append(msg, p, sizeof(msg), " ms");
+            append_line(msg, TERM_COL_DEFAULT);
+            if (ping_sent_ >= ping_count_) {
+                finish_ping();
+            } else {
+                ping_phase_ = PingPhase::WAIT_NEXT;
+            }
+            if (win_) win_->invalidate();
+        } else if (rc == TTOS_ERR_AGAIN) {
+            if (now_ms - ping_step_start_ms_ >= 2000ULL) {
+                ttnet_cancel(TTNET_OWNER_TERM);
+                append_line("Zeitueberschreitung", TERM_COL_WARN);
+                if (ping_sent_ >= ping_count_) {
+                    finish_ping();
+                } else {
+                    ping_phase_ = PingPhase::WAIT_NEXT;
+                }
+                if (win_) win_->invalidate();
+            }
+        } else {
+            char msg[128];
+            size_t p = util::str_copy(msg, sizeof(msg), "ping: ");
+            util::str_append(msg, p, sizeof(msg), Vfs::strerror(rc));
+            append_line(msg, TERM_COL_ERR);
+            finish_ping();
+            if (win_) win_->invalidate();
+        }
+        return;
+    }
+
+    if (ping_phase_ == PingPhase::WAIT_NEXT) {
+        if (now_ms - ping_last_send_ms_ >= 1000ULL) {
+            send_next_ping(now_ms);
+            if (win_) win_->invalidate();
+        }
+    }
 }
 
 void TermApp::cmd_sysinfo() {

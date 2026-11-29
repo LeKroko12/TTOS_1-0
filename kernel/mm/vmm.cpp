@@ -6,6 +6,7 @@ namespace ttos::mm {
 uint64_t Vmm::kernel_pml4_phys_ = 0;
 bool Vmm::nx_enabled_ = false;
 bool Vmm::ready_ = false;
+uint64_t Vmm::mmio_next_ = Vmm::MMIO_BASE;
 
 namespace {
 
@@ -175,6 +176,40 @@ bool Vmm::unmap_page(uint64_t virt) {
     pt[pt_idx] = 0;
     invlpg(virt);
     return true;
+}
+
+uint64_t Vmm::map_mmio(uint64_t phys, size_t size) {
+    if (!ready_ || size == 0) {
+        return 0;
+    }
+    const uint64_t offset = phys & 0xFFFULL;
+    const uint64_t phys_base = phys & ~0xFFFULL;
+    if (size > MMIO_SIZE) {
+        return 0;
+    }
+    const uint64_t span = (offset + static_cast<uint64_t>(size) + 0xFFFULL) & ~0xFFFULL;
+    const uint64_t window_end = MMIO_BASE + MMIO_SIZE;
+    if (span > window_end - mmio_next_) {
+        return 0;
+    }
+    if ((phys_base & ~ADDR_MASK) != 0 || phys_base + span < phys_base) {
+        return 0;   // beyond the 52-bit physical address space
+    }
+
+    // Kernel-only (no PAGE_USER), uncached device memory, never executable.
+    const uint64_t flags = PAGE_PRESENT | PAGE_WRITABLE | PAGE_PCD | PAGE_PWT | PAGE_NX;
+    const uint64_t virt_base = mmio_next_;
+    for (uint64_t off = 0; off < span; off += Pmm::PAGE_SIZE) {
+        if (!map_page(virt_base + off, phys_base + off, flags)) {
+            // Roll back the pages mapped so far; the window range is not reused.
+            for (uint64_t undo = 0; undo < off; undo += Pmm::PAGE_SIZE) {
+                unmap_page(virt_base + undo);
+            }
+            return 0;
+        }
+    }
+    mmio_next_ = virt_base + span;
+    return virt_base + offset;
 }
 
 uint64_t Vmm::virt_to_phys(uint64_t virt) {

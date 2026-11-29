@@ -3,26 +3,28 @@ Bearbeite AUSSCHLIESSLICH Dateien in deinem zugewiesenen Arbeitsordner und lies 
 
 Dein Zuständigkeitsbereich (NUR HIER SCHREIBEN): userspace (Shell/UI)
 Gemeinsame ABI-Header: kernel/include/ttos/abi/
-Aufgabe: Lies `.agents/state/architecture_spec.md` (Revision 4) vollständig, insbesondere §0.4, §12 und §13.0. Setze Paket §13.5 vollständig um. Keine Rückfragen.
+Aufgabe: Lies `.agents/state/architecture_spec.md` (Revision 6) vollständig, insbesondere §0.4, §12 und §13.0. Für Abschnitte mit dem Vermerk ‚unverändert (Rev 5 §x)‘ gilt `.agents/state/architecture_spec_rev5.md`. Setze Paket §13.5 vollständig um. Keine Rückfragen.
 
-Kernpunkte (§13.5):
-1. Built-in-Apps (`kernel/apps/**`, alle gerenderten Texte reines ASCII):
-   - TT-Code `[ > Run ]` nach §7.5: `.ttsh` wie bisher; `.py` speichert ungespeicherte Änderungen via `Vfs::write_all` (bei neuer Datei ohne Pfad Pfadleiste wie `Ctrl+S` öffnen; bei Schreibfehler `notify(ERROR, Vfs::strerror(rc))`), lehnt Pfade mit Leerzeichen ab (`notify(ERROR, "Pfad mit Leerzeichen wird nicht unterstuetzt")`), sonst `enqueue_term_command("python <pfad>")` und `Wm::launch("term")`; `.js`/`.ts` -> `notify(WARN, "JavaScript-Runtime folgt in M5c")`; sonst `notify(INFO, "Ausfuehren nur fuer .ttsh und .py")`. Alte M5a-Hinweistexte entfernen.
-   - TT-Term (§7.2, §7.3): `on_open_path` startet bei `*.py` `python <pfad>`; Shell-Ausführungsregel 2 ergänzen (endet erstes Wort ohne Groß-/Kleinschreibung auf `.py` und existiert die Datei relativ zu `cwd`, starte `/bin/python.elf <normalisierter Pfad> <restliche Argumente>`); `help` nennt `python`.
-   - TT-AI (§7.2): Regel „starte <prog>“ funktioniert auch mit `python`; Banner („LLM folgt in Phase 6“) bleibt.
-   - TT-Settings/Ueber (§7.2): Zeile `Python: MicroPython 1.24.1` ergänzen.
-2. `userspace/apps/selftest/main.c`: Bestehende Prüfungen 1–15 unverändert erhalten; Prüfungen 16–21 nach §11.4 ergänzen (`16 fpu_basic`, `17 fpu_isolation`, `18 time`, `19 tt_ui`, `20 libm`, `21 python` mit `WAIT_NOHANG` + `sleep_ms(50)` bis max. 40 s, bei Timeout `kill` und FAIL). Exaktes Logformat `[selftest] <n> <name> ok|skip|FAIL` (Pflichtzeilen §11.3 beachten), Exit 0 oder Nummer des ersten Fehlers.
-3. `userspace/apps/fpustress/main.c` und `userspace/apps/fpustress/app.manifest` (`caps=console`) nach §11.5: Parameter `s` in 1..9 (sonst Exit 2), MXCSR-RC = `s mod 4`, xmm0–xmm15 in einem `asm volatile`-Block mit `s*1000 + i + 0.5` laden, ~2 ms Zählschleife ohne Funktionsaufrufe, alle 16 Register und MXCSR-RC prüfen, 150 ms wiederholen, Ausgabe `fpustress <s> ok` (Exit 0) bzw. `fpustress <s> FAIL` (Exit 1).
-4. `userspace/share/` (alle Dateien reines ASCII, §7.4, §11.4): `README.txt` um Python ergänzen; `python/selftest.py` (Prüfungen 1–13 mit `[py] <n> <name> ok|skip`, `PY_SELFTEST OK` + Exit 0 bzw. `PY_SELFTEST FAIL <n>` + Exit n); `python/lib/mathutil.py` (`add(a,b)`, `mean(seq)`, `clamp(x,lo,hi)`); `python/examples/hallo.py`; `python/examples/ui_hello.py` (Beispiel aus `docs/GUI_AND_APPS.md` §2 in ASCII); `python/examples/rechner.py` (0–9, +, -, *, /, =, C, Anzeige-Label); `python/examples/uhr.py` (Canvas-Analoguhr, 1-s-Timer, `time.localtime()`).
-5. Selbstprüfung (§2.5, nichts nach `build/` schreiben): C++-Syntaxprüfung aller geänderten Apps, `selftest/main.c` und `fpustress/main.c` mit Userspace-Flags (§2.2) nach `<TEMP>` warnungsfrei kompilieren, alle `.py`-Dateien unter `userspace/share/python/` mit `python -m py_compile` auf Syntax prüfen (ohne Ausführung). Keine Regresse gegenüber M5a.
+Kernpunkte (Paket §13.5):
+1. TT-Sec (§7.14): 780x500, Seitenleiste (120 px) mit 7 Bereichen (`Sandbox`, `Verbindungen`, `Firewall`, `Scanner`, `Sniffer`, `Hex`, `Crypto`; Tabellen mit `ui::`-Primitiven, Zeilen 18 px, Auswahl per Klick, Scrollen per Mausrad/Pfeilen, alle Texte ASCII):
+   - `Sandbox`: wie bisher (`net` erscheint als fragbar).
+   - `Verbindungen`: `ttnet_conn_list(..., 32)` alle 500 ms, `[ Trennen ]` (`ttnet_conn_abort`), `[ App blockieren ]` (`ttnet_fw_add` OUT/BLOCK + `ttnet_conn_abort` aller Verbindungen dieser App; bei `pid = 0` deaktiviert), Fußzeile.
+   - `Firewall`: Kill-Switch-Schalter (ein/aus), Policy-Zeilen, Regeltabelle (`ttnet_fw_list`, `[ Entfernen ]`), Formular (`ttnet_fw_add`, Fehler als Toast via `Vfs::strerror`), Ereignisliste (`ttnet_fw_events`, neueste zuerst).
+   - `Scanner`: Ziel (`a.b.c.d` oder `/p` mit p 24-32), Ports (bis 8 Einträge/Bereiche), Modus `TCP`/`Ping`, Timeout (Standard 300 ms), `[ Start ]`/`[ Stopp ]`, Fortschrittsbalken, Ergebnistabelle inkl. Banner, `[ Export ]` nach `/home/security_reports/scan-YYYYMMDD-HHMMSS.txt` (`Rtc::now`), Hinweiszeile.
+   - `Sniffer`: Filter (Proto/IP/Port), `[ Start ]`/`[ Stopp ]`/`[ Leeren ]`, Paketliste alle 250 ms (`ttnet_cap_list(..., 64)`), untere Hälfte 16-B-Hex/ASCII-Dump (`ttnet_cap_data`), Hinweiszeile, beim Schließen `ttnet_cap_stop`.
+   - `Hex`: vollständiger Hex-Editor (`Vfs::read_all`/`write_all` ≤ 48 KiB, `Ctrl+S`, Cursor/Tab Hex<->ASCII, Nibble-/ASCII-Überschreiben, geänderte Bytes `ACCENT`, ELF-Header 16 B in `WARN`, Schutz vor ungespeichertem Schließen per Toast).
+   - `Crypto`: Text (≤ 255 B) oder Datei (≤ 48 KiB), `SHA-256` (`ttcrypto_sha256`), `BLAKE3` (`ttcrypto_blake3`), ChaCha20 (`ttcrypto_chacha20`, Schlüssel 64 Hex, Nonce 24 Hex, Zähler Standard 1, `[ Zufall ]` via `ttcrypto_random`, `[ Verschluesseln ]`, `[ Entschluesseln ]`).
+2. TT-AI (§7.15.4) & Spotlight-Launcher (`launcher.cpp`, §7.15.5): TT-AI ohne altes Phase-6-Banner, mit Zustandszeile (`Host-KI: <model>`, wartet, kein COM2, gesperrt), lokalen Systemregeln zuerst (bisherige + `scanne <ip>[/<p>] [ports]` via interne Warteschlange an TT-Sec Scanner, `netz aus`/`kill-switch`/`offline`, `netz an` bewusst wirkungslos, `netz status`/`ip`, `ping <ip>` an TT-Term), sonst `ttai_submit` + Streaming in `on_tick` (100 ms, `ttai_read`), `[ Abbrechen ]`/`Esc` (`ttai_cancel`), sonst Offline-Regeln; UTF-8->ASCII-Anzeige; `[ In TT-Code oeffnen ]` schreibt ersten Markdown-Codeblock nach `/tmp/ai_snippet.<ext>` + `Wm::launch("code", pfad)`. In `launcher.cpp`: `ASSISTANT` = `TT-AI fragen` mit Untertitel `Host-KI: <model>` bzw. `Offline-Assistent`, Präfix `?` liefert nur `ASSISTANT`.
+3. TT-Term (§7.3), TT-Monitor & TT-Settings (§7.2): TT-Term mit Builtins `net` (`ttnet_get_info`) und `ping <ip|name> [anzahl]` (1-20, Standard 4, nicht blockierend in `on_tick` mit `TTNET_OWNER_TERM`, Intervall 1 s, Timeout 2 s, Ctrl+C -> `ttnet_cancel`), beide in `help`; TT-Monitor mit Zeile `Netz: <ip|offline>  ^<tx>/s v<rx>/s  Verbindungen: <n>` (1 s); TT-Settings mit Bereich `Netzwerk` (MAC, IP/Prefix, Gateway, DNS, DHCP, Zähler, Kill-Switch-Schalter, Host-KI-Zustand) und `Ueber`-Zusatz (`Netz: smoltcp 0.12.0, E1000`, `TT-AI Host-Bridge: COM2, Protokoll 1`).
+4. Neu `userspace/apps/nettest/` (`main.c`, `app.manifest`) nach §11.4: Manifest `name=nettest`, `caps=console,sysinfo,net`, `description=TTOS network self-test`; Unterprüfungen `up`, `ping`, `tcp <p>`, `udp <p>`, `inbound` (loggt `TTOS_NET_PROBE_IN port=7777` und prüft Blockierung), `ai`, `kill [ai]`; exakte Ausgabe `[nettest] <name> ok` / `[nettest] FAIL <name>: <detail>`, Exit 0/1/2.
+5. Selftest (`userspace/apps/selftest/`, §11.4): Prüfungen 1-25 und Manifest (weiterhin ohne `net`!) unverändert lassen; `argv` für `nettest=<port>` und `aitest=1` auswerten; neue Prüfungen 26-34 (`net_up`, `net_ping`, `net_tcp`, `net_udp`, `fw_inbound`, `py_socket`, `js_socket`, `ai_bridge`, `killswitch` immer zuletzt) über `spawn_wait_timeout` mit exakten Zeilen `[selftest] 26..34 <name> ok` bzw. `skip`.
+6. Share (§7.4, §11.4): `userspace/share/python/net_selftest.py` (1-7, `PY_NET_OK`/`PY_NET_FAIL`), `userspace/share/js/net_selftest.js` (ES-Modul, 1-6, `JS_NET_OK`/`JS_NET_FAIL`), `userspace/share/python/examples/{portscan,http_get,tcp_server,ai_frage}.py`, `userspace/share/js/examples/{portscan,ai_frage}.js`, sowie `userspace/share/README.txt` um Netzwerk- und KI-Bridge-Abschnitt ergänzen.
+7. Selbstprüfung (§2.5, §13.5.7, nichts nach `build/` schreiben): C++-Syntaxprüfung der Apps (`registry.hpp` unverändert), User-C kompilieren (`selftest`, `nettest`) nach `<TEMP>`, `python -m py_compile` für neue `.py`-Dateien, JS-Dateien auf reines ASCII und Kompatibilität ohne Konstrukte aus Rev 5 §7.10.5 prüfen. Kein Regress gegenüber M5c, Texte rein ASCII.
 
-Ownership (§12.2, exklusiv):
+Ownership (§12.2):
 - `kernel/apps/**` (außer `registry.hpp`)
-- `userspace/apps/**` (außer `mathtest/` und `uidemo/`)
-- `userspace/share/**`
-FROZEN-Dateien (§12.1) nicht ändern; nötige Änderungen nur in `.agents/state/cr_shell_ui.md` vermerken.
+- `userspace/apps/**` (außer `mathtest/` und `uidemo/`), neu `userspace/apps/nettest/**`
+- `userspace/share/**` (außer `share/js/tests/**`)
 
 Symbol-Checkliste:
-- `main` in `userspace/apps/selftest/main.c`
-- `main` in `userspace/apps/fpustress/main.c`
-- Geänderte `ui::App`-Methoden von TT-Code, TT-Term, TT-AI und TT-Settings
+`main` in `selftest` und `nettest`, geänderte `App`-Methoden von TT-Sec, TT-AI, TT-Term, TT-Monitor und TT-Settings, angepasstes Verhalten von `launcher_query`/`launcher_activate`.

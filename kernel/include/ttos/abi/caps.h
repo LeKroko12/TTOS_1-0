@@ -15,7 +15,7 @@
  *   - capability NOT declared in manifest          -> DENY
  *   - declared and in TTOS_CAP_AUTO_GRANT          -> ALLOW (granted at register)
  *   - declared, not auto-granted, not yet decided  -> ASK (kernel shows prompt)
- *   - TTOS_CAP_NET                                  -> DENY (no network stack yet)
+ *   - TTOS_CAP_NET -> ASK like other non-auto caps (spec rev 6 §9.1)
  *   - user decision is remembered for the lifetime of the process
  */
 #pragma once
@@ -29,7 +29,7 @@
 #define TTOS_CAP_FS_SYSTEM  (1ull << 4)  /* any access below /system /models       */
 #define TTOS_CAP_PROC       (1ull << 5)  /* spawn programs, kill own children      */
 #define TTOS_CAP_SYSINFO    (1ull << 6)  /* sysinfo, process list                  */
-#define TTOS_CAP_NET        (1ull << 7)  /* reserved for Phase 6 (always denied)   */
+#define TTOS_CAP_NET        (1ull << 7)  /* sockets, ping, DNS, AI host bridge (ASK) */
 #define TTOS_CAP_VAULT      (1ull << 8)  /* any access below /home/vault           */
 
 #define TTOS_CAP_ALL_DEFINED (0x1FFull)

@@ -153,8 +153,28 @@ void Idt::init() {
 }
 
 void Idt::register_irq_handler(uint8_t irq, IrqHandlerFn handler) {
-    if (irq < 16) {
-        irq_handlers[irq] = handler;
+    // Spec rev 6 §4.2: install the handler and unmask the line in the PIC.
+    // IRQs >= 16 do not exist on the legacy PIC pair and are ignored.
+    if (irq >= 16) {
+        return;
+    }
+    uint64_t rflags;
+    asm volatile("pushfq; pop %0; cli" : "=r"(rflags) :: "memory");
+
+    irq_handlers[irq] = handler;
+    if (irq >= 8) {
+        const uint8_t slave = inb(PIC2_DATA);
+        outb(PIC2_DATA, static_cast<uint8_t>(slave & ~(1U << (irq - 8U))));
+        // Keep the cascade line (master IRQ 2) open for every slave IRQ.
+        const uint8_t master = inb(PIC1_DATA);
+        outb(PIC1_DATA, static_cast<uint8_t>(master & ~(1U << 2U)));
+    } else {
+        const uint8_t master = inb(PIC1_DATA);
+        outb(PIC1_DATA, static_cast<uint8_t>(master & ~(1U << irq)));
+    }
+
+    if (rflags & (1ULL << 9)) {
+        asm volatile("sti" ::: "memory");
     }
 }
 
@@ -224,10 +244,11 @@ InterruptFrame* handle_irq(InterruptFrame* frame) {
     if (is_spurious_irq(irq)) {
         return frame;
     }
+    // A registered handler runs first; an IRQ without handler is only acknowledged.
     if (irq_handlers[irq]) {
         irq_handlers[irq](frame);
     }
-    pic_send_eoi(irq);
+    pic_send_eoi(irq);   // IRQ >= 8: slave and master, else master only
     return ttos::proc::detail::schedule(frame, irq);
 }
 

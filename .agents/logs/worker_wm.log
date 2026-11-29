@@ -1,20 +1,21 @@
-Paket §13.4 (`wm`: TT-UI-Bibliothek & `uidemo`) wurde vollständig umgesetzt.
+Paket §13.4 (`wm`) wurde vollständig umgesetzt.
 
-### Geänderte / neue Dateien
-- [ttui_internal.h](file:///C:/Users/bened/Documents/GitHub/TTOS_1-0/userspace/tt_ui/src/ttui_internal.h) — interne Strukturen (`ttui_window`, `ttui_widget`, `ttui_timer`), Dirty-Tracking- und Helper-Deklarationen.
-- [ttui_font.c](file:///C:/Users/bened/Documents/GitHub/TTOS_1-0/userspace/tt_ui/src/ttui_font.c) — 8×16-Bitmap-Font (0x20–0x7E, Kopie aus `kernel/gui/font.cpp`), UTF-8-zu-ASCII-Umschreibung (`ä`/`ö`/`ü`/`Ä`/`Ö`/`Ü`/`ß` → `ae`/`oe`/`ue`/`Ae`/`Oe`/`Ue`/`ss`, sonst `?`), Textmessung und geclipptes Glyph-Rendering.
-- [ttui_draw.c](file:///C:/Users/bened/Documents/GitHub/TTOS_1-0/userspace/tt_ui/src/ttui_draw.c) — Rendering aller 7 Widget-Arten (inkl. abgerundeter Buttons mit Radius 6, 2-px-Fokusrahmen in `ACCENT`, Textbox-Umbruch und Scrollbar) sowie umschließendes Dirty-Rect-Rendering und `ttos_win_present` außerhalb von Callbacks.
-- [ttui_window.c](file:///C:/Users/bened/Documents/GitHub/TTOS_1-0/userspace/tt_ui/src/ttui_window.c) — Fenster-Lebenszyklus (`WIN_CREATE`/`WIN_DESTROY`, max. 4 Fenster, `ttui_last_error`, aufgeschobenes `ttui_close`/`ttui_window_destroy` aus Callbacks), Theme-Farben (Kopie aus `kernel/gui/theme.hpp`, Aktualisierung aus `ttos_sysinfo().theme_dark`) und Timer-Verwaltung (max. 8 pro Fenster, ≥ 10 ms).
-- [ttui_widgets.c](file:///C:/Users/bened/Documents/GitHub/TTOS_1-0/userspace/tt_ui/src/ttui_widgets.c) — alle 7 Widget-Konstruktoren (max. 64 pro Fenster), Property-Zugriffe (`ttui_kind`, `ttui_set_text`/`get_text`/`append_text`, `set_value`/`get_value`, `set_visible`/`set_enabled`, `ttui_focus`) sowie alle 5 geclippten Canvas-Zeichenfunktionen.
-- [ttui_loop.c](file:///C:/Users/bened/Documents/GitHub/TTOS_1-0/userspace/tt_ui/src/ttui_loop.c) — Event-Dispatch (Maus, Input-Navigation/-Edit/-Scroll, Checkbox, Textbox-Scrollbar-Klick/-Drag, Canvas-Maus-Capture, Tab/Shift+Tab-Fokus, unkonsumierte Tasten an `on_key`, `TTOS_EV_CLOSE` → `on_close`), Timer-Dispatch sowie `ttui_pump`/`ttui_run` ohne Busy-Wait (`WIN_POLL` bei 1 Fenster, `ttos_sleep_ms(min(t, 10))` bei mehreren Fenstern, `TTOS_ERR_INVAL` bei Aufruf aus Callbacks).
-- [main.c](file:///C:/Users/bened/Documents/GitHub/TTOS_1-0/userspace/apps/uidemo/main.c) und [app.manifest](file:///C:/Users/bened/Documents/GitHub/TTOS_1-0/userspace/apps/uidemo/app.manifest) — `uidemo` (`caps=gui`) mit Label, Button-Zähler, Input-Echo in Textbox, Checkbox zum Ein-/Ausblenden des Canvas, Progress per 100-ms-Timer und Zeichen-Canvas.
-- Kernel (`kernel/gui/**`, `kernel/drivers/framebuffer.{hpp,cpp}`): unverändert, keine Anpassungen erforderlich.
+### Geänderte Dateien
+- [compositor.cpp](file:///C:/Users/bened/Documents/GitHub/TTOS_1-0/kernel/gui/compositor.cpp)
+  - **Top-Bar-Layout & Netz-Widget (§6.7, §6.8):** Platzhalter `FW: --` durch das 150×20-px-Netz-Widget links neben `[AI]` ersetzt. `ttnet_get_info(&g_net_info)` wird einmal pro Sekunde in `Compositor::tick_and_render()` (sowie beim Öffnen des Menüs, bei `init()` und bei Kill-Switch-Wechsel) aktualisiert; `ttnet_killswitch()` wird in jedem Frame von `draw_topbar()` gelesen. 8-px-Status-Punkt (`radius = 4`) und Text gemäß Zustandstabelle §6.8 (`OFFLINE`, `kein Netz`, `DANGER` bei `last_block_ms` < 5000 ms, `WARN` bei `!configured` / offenem `TTOS_CAP_NET`-Prompt mit `DHCP...` bzw. Raten, sonst `OK` + Raten). Raten-Format `^<tx> v<rx>` rein in Ganzzahlarithmetik (`B`, `<n.n>K` abgeschnitten, `<n>K`, `<n.n>M`).
+  - **Prompt-Erkennung Cap `NET`:** `has_pending_net_prompt()` prüft die interne Prompt-Warteschlange `g_prompts` auf offene Einträge (`in_use && state == 0 && (cap & TTOS_CAP_NET) != 0`).
+  - **`[AI]`-Knopf (§6.7):** Verwendet `COLOR_STATUS_OK`, sobald `ttai_state() == TTAI_STATE_CONNECTED`, sonst `COLOR_INDIGO_ACCENT` wie bisher; Zustandswechsel von `ttai_state()` invalidiert die Top-Bar in `tick_and_render()`.
+  - **Netz-Menü (§6.8):** 260×156-px-Panel unter dem Netz-Widget (rechtsbündig, Schatten wie Systemmenü) mit allen 5 Zeilen (`Netz: <ip>/<prefix> (<nic>)` / `DHCP laeuft...` / `keine Karte`, `Firewall: aktiv, <in_blocked> blockiert`, `Verbindungen: <active_conns>`, Schalter `[ Kill-Switch: AUS ]` / `[ Kill-Switch: AN ]` in `FG`/`DANGER` mit `ttnet_set_killswitch(!on, 0)` und Toast, Menü bleibt offen, sowie `TT-Sec oeffnen` -> `Wm::launch("sec", nullptr)` und Menü schließen). Klick auf das Widget schaltet um; Klick außerhalb oder `Esc` schließt.
+  - **Globale Shortcuts & Routing (§6.4):** `Ctrl+Alt+K` aktiviert den Kill-Switch (`ttnet_set_killswitch(true, 0)`, schaltet nie aus) mit Toast `Netzwerk gekappt (Kill-Switch)`. `Esc` schließt auch das Netz-Menü. Eingabe-Priorität nach §6.4 unverändert.
+- FROZEN-Header (`wm.hpp`, `ui.hpp`, `tt_ui.h`) blieben unverändert. Alle UI-Texte sind reines ASCII.
 
-### Selbstprüfung (§2.5)
-- Alle 5 Quelldateien unter `userspace/tt_ui/src/*.c` sowie `userspace/apps/uidemo/main.c` wurden mit den Userspace-Flags (§2.2, `-std=c11 -O2 -Wall -Wextra`) warnungsfrei nach `<TEMP>\ttui_check\` kompiliert.
-- `uidemo.elf` (181 000 Bytes) wurde in `<TEMP>\ttui_check\` gegen `build/user_obj/libttos/*.o` mit `ld.lld` und `userspace/libttos/user.ld` fehlerfrei gelinkt.
-- Alle 37 geforderten Symbole aus `userspace/tt_ui/include/tt_ui.h` sowie `main` in `uidemo` wurden per `llvm-nm` als definierte globale Symbole verifiziert.
-- Keine Dateien in `build/` und keine FROZEN-Header wurden verändert.
+### Selbstprüfung (§2.5, §13.4.3)
+Ausgeführt mit `clang++.exe` und den Kernel-Flags (`--target=x86_64-unknown-none-elf -std=c++20 -O2 -g -Wall -Wextra -ffreestanding -fno-exceptions -fno-rtti -fno-stack-protector -fno-pic -fno-pie -mno-80387 -mno-mmx -mno-sse -mno-sse2 -mno-red-zone -mcmodel=kernel -fno-threadsafe-statics -fcheck-new -Ikernel/include -Ikernel -fsyntax-only`), nichts nach `build/` geschrieben:
+- `kernel/gui/compositor.cpp`: OK (0 Fehler, 0 Warnungen)
+- `kernel/gui/cursor.cpp`: OK (0 Fehler, 0 Warnungen)
+- `kernel/gui/font.cpp`: OK (0 Fehler, 0 Warnungen)
+- `kernel/gui/ui.cpp`: OK (0 Fehler, 0 Warnungen)
+- `kernel/gui/wm.cpp`: OK (0 Fehler, 0 Warnungen)
 
 ### Offene CRs
-- Keine (`.agents/state/cr_wm.md` nicht erforderlich).
+Keine.

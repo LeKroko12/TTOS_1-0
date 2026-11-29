@@ -3,8 +3,10 @@
 use core::panic::PanicInfo;
 
 pub mod abi;
+pub mod ai_bridge;
 pub mod crypto;
 pub mod klog;
+pub mod net_sec;
 pub mod sandbox;
 pub mod ttfs;
 

@@ -70,6 +70,20 @@ impl LogBuf {
         self.push_bytes(&tmp[i..]);
     }
 
+    pub fn push_u16(&mut self, val: u16) {
+        self.push_u32(val as u32);
+    }
+
+    pub fn push_ipv4(&mut self, ip: [u8; 4]) {
+        self.push_u32(ip[0] as u32);
+        self.push_bytes(b".");
+        self.push_u32(ip[1] as u32);
+        self.push_bytes(b".");
+        self.push_u32(ip[2] as u32);
+        self.push_bytes(b".");
+        self.push_u32(ip[3] as u32);
+    }
+
     pub fn as_bytes(&self) -> &[u8] {
         &self.buf[..self.len]
     }

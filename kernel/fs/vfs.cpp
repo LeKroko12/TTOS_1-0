@@ -1194,6 +1194,13 @@ const char* Vfs::strerror(int err) {
         case TTOS_ERR_TIMEOUT:     return "Zeitueberschreitung";
         case TTOS_ERR_NOEXEC:      return "Ungueltiges Programmformat";
         case TTOS_ERR_NAMETOOLONG: return "Pfad oder Name zu lang";
+        case TTOS_ERR_NETDOWN:     return "Netzwerk nicht verfuegbar";
+        case TTOS_ERR_CONNREFUSED: return "Verbindung abgelehnt";
+        case TTOS_ERR_CONNRESET:   return "Verbindung zurueckgesetzt";
+        case TTOS_ERR_NOTCONN:     return "Nicht verbunden";
+        case TTOS_ERR_ADDRINUSE:   return "Port bereits belegt";
+        case TTOS_ERR_UNREACH:     return "Ziel nicht erreichbar";
+        case TTOS_ERR_BLOCKED:     return "Von der Firewall blockiert";
         default:                   return "Unbekannter Fehler";
     }
 }

@@ -1,4 +1,4 @@
-/* TTOS 1.0 - MicroPython module `ttos` (spec rev 4 §7.7) */
+/* TTOS 1.0 - MicroPython module `ttos` (spec rev 6 §7.7) */
 
 #include <string.h>
 #include "ttos.h"
@@ -202,6 +202,142 @@ static mp_obj_t mod_ttos_cap_request(mp_obj_t kw_obj) {
 }
 static MP_DEFINE_CONST_FUN_OBJ_1(mod_ttos_cap_request_obj, mod_ttos_cap_request);
 
+/* ---- network & AI bridge (spec rev 6 §7.7) ----------------------------------
+ * Errors stay OSError(code, ttos_strerror(code)) with a NEGATIVE TTOS_ERR_*
+ * (unlike module `socket`, which uses positive POSIX errno values). */
+
+#define TTOS_PY_PING_DEFAULT_MS  2000
+#define TTOS_PY_AI_DEFAULT_MS    60000
+
+static mp_obj_t mac_str(const uint8_t mac[6]) {
+    static const char hex[] = "0123456789abcdef";
+    char buf[17];
+    for (size_t i = 0; i < 6; ++i) {
+        buf[i * 3]     = hex[(mac[i] >> 4) & 0x0Fu];
+        buf[i * 3 + 1] = hex[mac[i] & 0x0Fu];
+        if (i < 5) {
+            buf[i * 3 + 2] = ':';
+        }
+    }
+    return mp_obj_new_str(buf, sizeof(buf));
+}
+
+static mp_obj_t mod_ttos_net_info(void) {
+    ttos_net_info_t ni;
+    memset(&ni, 0, sizeof(ni));
+    int64_t rc = ttos_net_info(&ni);
+    if (rc < 0) {
+        mp_ttos_raise_oserror(rc);
+    }
+
+    mp_obj_t d = mp_obj_new_dict(21);
+    dict_set_qstr(d, MP_QSTR_present,       mp_obj_new_bool(ni.present != 0));
+    dict_set_qstr(d, MP_QSTR_link_up,       mp_obj_new_bool(ni.link_up != 0));
+    dict_set_qstr(d, MP_QSTR_configured,    mp_obj_new_bool(ni.configured != 0));
+    dict_set_qstr(d, MP_QSTR_killswitch,    mp_obj_new_bool(ni.killswitch != 0));
+    dict_set_qstr(d, MP_QSTR_mac,           mac_str(ni.mac));
+    dict_set_qstr(d, MP_QSTR_ip,            mp_ttos_ipv4_str(ni.ip));
+    dict_set_qstr(d, MP_QSTR_gateway,       mp_ttos_ipv4_str(ni.gateway));
+    dict_set_qstr(d, MP_QSTR_dns,           mp_ttos_ipv4_str(ni.dns));
+    dict_set_qstr(d, MP_QSTR_prefix_len,    mp_obj_new_int_from_uint(ni.prefix_len));
+    dict_set_qstr(d, MP_QSTR_dhcp_state,    mp_obj_new_int_from_uint(ni.dhcp_state));
+    dict_set_qstr(d, MP_QSTR_active_conns,  mp_obj_new_int_from_uint(ni.active_conns));
+    dict_set_qstr(d, MP_QSTR_rx_packets,    mp_obj_new_int_from_ull(ni.rx_packets));
+    dict_set_qstr(d, MP_QSTR_tx_packets,    mp_obj_new_int_from_ull(ni.tx_packets));
+    dict_set_qstr(d, MP_QSTR_rx_bytes,      mp_obj_new_int_from_ull(ni.rx_bytes));
+    dict_set_qstr(d, MP_QSTR_tx_bytes,      mp_obj_new_int_from_ull(ni.tx_bytes));
+    dict_set_qstr(d, MP_QSTR_in_blocked,    mp_obj_new_int_from_ull(ni.in_blocked));
+    dict_set_qstr(d, MP_QSTR_out_blocked,   mp_obj_new_int_from_ull(ni.out_blocked));
+    dict_set_qstr(d, MP_QSTR_rx_rate,       mp_obj_new_int_from_uint(ni.rx_rate));
+    dict_set_qstr(d, MP_QSTR_tx_rate,       mp_obj_new_int_from_uint(ni.tx_rate));
+    dict_set_qstr(d, MP_QSTR_last_block_ms, mp_obj_new_int_from_ull(ni.last_block_ms));
+    size_t nlen = strnlen(ni.nic, sizeof(ni.nic));
+    dict_set_qstr(d, MP_QSTR_nic,           mp_obj_new_str(ni.nic, nlen));
+    return d;
+}
+static MP_DEFINE_CONST_FUN_OBJ_0(mod_ttos_net_info_obj, mod_ttos_net_info);
+
+static mp_obj_t mod_ttos_connections(void) {
+    ttos_net_conn_t *conns = m_new(ttos_net_conn_t, TTOS_NET_CONN_MAX);
+    memset(conns, 0, sizeof(ttos_net_conn_t) * TTOS_NET_CONN_MAX);
+    int64_t cnt = ttos_net_conns(conns, TTOS_NET_CONN_MAX);
+    if (cnt < 0) {
+        m_del(ttos_net_conn_t, conns, TTOS_NET_CONN_MAX);
+        mp_ttos_raise_oserror(cnt);
+    }
+    if (cnt > (int64_t)TTOS_NET_CONN_MAX) {
+        cnt = (int64_t)TTOS_NET_CONN_MAX;
+    }
+
+    mp_obj_t list = mp_obj_new_list(0, NULL);
+    for (int64_t i = 0; i < cnt; ++i) {
+        const ttos_net_conn_t *c = &conns[i];
+        mp_obj_t d = mp_obj_new_dict(10);
+        dict_set_qstr(d, MP_QSTR_id,          mp_obj_new_int_from_uint(c->id));
+        dict_set_qstr(d, MP_QSTR_pid,         mp_obj_new_int_from_uint(c->pid));
+        size_t alen = strnlen(c->app, sizeof(c->app));
+        dict_set_qstr(d, MP_QSTR_app,         mp_obj_new_str(c->app, alen));
+        dict_set_qstr(d, MP_QSTR_proto,
+                      MP_OBJ_NEW_QSTR(c->proto == TTOS_NET_TCP ? MP_QSTR_tcp : MP_QSTR_udp));
+        dict_set_qstr(d, MP_QSTR_state,       mp_obj_new_int_from_uint(c->state));
+        dict_set_qstr(d, MP_QSTR_local_port,  mp_obj_new_int_from_uint(c->local_port));
+        dict_set_qstr(d, MP_QSTR_remote,      mp_ttos_ipv4_str(c->remote_addr));
+        dict_set_qstr(d, MP_QSTR_remote_port, mp_obj_new_int_from_uint(c->remote_port));
+        dict_set_qstr(d, MP_QSTR_rx_bytes,    mp_obj_new_int_from_ull(c->rx_bytes));
+        dict_set_qstr(d, MP_QSTR_tx_bytes,    mp_obj_new_int_from_ull(c->tx_bytes));
+        mp_obj_list_append(list, d);
+    }
+    m_del(ttos_net_conn_t, conns, TTOS_NET_CONN_MAX);
+    return list;
+}
+static MP_DEFINE_CONST_FUN_OBJ_0(mod_ttos_connections_obj, mod_ttos_connections);
+
+/* ping(host, timeout_ms=2000) -> rtt in ms. Names are resolved with 5000 ms. */
+static mp_obj_t mod_ttos_ping(size_t n_args, const mp_obj_t *args) {
+    const char *host = mp_obj_str_get_str(args[0]);
+    mp_int_t tmo = (n_args >= 2) ? mp_obj_get_int(args[1]) : TTOS_PY_PING_DEFAULT_MS;
+    ttos_sockaddr_t to;
+    memset(&to, 0, sizeof(to));
+    int64_t rc = mp_ttos_resolve_host(host, to.addr);
+    if (rc < 0) {
+        mp_ttos_raise_oserror(rc);
+    }
+    rc = ttos_net_ping(&to, (int64_t)tmo);
+    if (rc < 0) {
+        mp_ttos_raise_oserror(rc);
+    }
+    return mp_obj_new_int_from_ll(rc);
+}
+static MP_DEFINE_CONST_FUN_OBJ_VAR_BETWEEN(mod_ttos_ping_obj, 1, 2, mod_ttos_ping);
+
+/* killswitch() -> None. Ring 3 can only switch the kill switch on (spec §9.8). */
+static mp_obj_t mod_ttos_killswitch(void) {
+    int64_t rc = ttos_net_killswitch(TTOS_NET_KILL_ON);
+    if (rc < 0) {
+        mp_ttos_raise_oserror(rc);
+    }
+    return mp_const_none;
+}
+static MP_DEFINE_CONST_FUN_OBJ_0(mod_ttos_killswitch_obj, mod_ttos_killswitch);
+
+/* ai_ask(prompt, timeout_ms=60000) -> str (UTF-8, invalid sequences replaced). */
+static mp_obj_t mod_ttos_ai_ask(size_t n_args, const mp_obj_t *args) {
+    size_t plen = 0;
+    const char *prompt = mp_obj_str_get_data(args[0], &plen);
+    mp_int_t tmo = (n_args >= 2) ? mp_obj_get_int(args[1]) : TTOS_PY_AI_DEFAULT_MS;
+    char *out = m_new(char, TTOS_AI_ANSWER_MAX);
+    int64_t rc = ttos_ai_ask(prompt, plen, out, TTOS_AI_ANSWER_MAX, (int64_t)tmo);
+    if (rc < 0) {
+        m_del(char, out, TTOS_AI_ANSWER_MAX);
+        mp_ttos_raise_oserror(rc);
+    }
+    size_t n = (rc > (int64_t)TTOS_AI_ANSWER_MAX) ? TTOS_AI_ANSWER_MAX : (size_t)rc;
+    mp_obj_t s = mp_ttos_new_str_lossy((const uint8_t *)out, n);
+    m_del(char, out, TTOS_AI_ANSWER_MAX);
+    return s;
+}
+static MP_DEFINE_CONST_FUN_OBJ_VAR_BETWEEN(mod_ttos_ai_ask_obj, 1, 2, mod_ttos_ai_ask);
+
 static const mp_rom_map_elem_t mp_module_ttos_globals_table[] = {
     { MP_ROM_QSTR(MP_QSTR___name__),    MP_ROM_QSTR(MP_QSTR_ttos) },
     { MP_ROM_QSTR(MP_QSTR_getpid),      MP_ROM_PTR(&mod_ttos_getpid_obj) },
@@ -215,6 +351,11 @@ static const mp_rom_map_elem_t mp_module_ttos_globals_table[] = {
     { MP_ROM_QSTR(MP_QSTR_remove),      MP_ROM_PTR(&mod_ttos_remove_obj) },
     { MP_ROM_QSTR(MP_QSTR_rename),      MP_ROM_PTR(&mod_ttos_rename_obj) },
     { MP_ROM_QSTR(MP_QSTR_cap_request), MP_ROM_PTR(&mod_ttos_cap_request_obj) },
+    { MP_ROM_QSTR(MP_QSTR_net_info),    MP_ROM_PTR(&mod_ttos_net_info_obj) },
+    { MP_ROM_QSTR(MP_QSTR_connections), MP_ROM_PTR(&mod_ttos_connections_obj) },
+    { MP_ROM_QSTR(MP_QSTR_ping),        MP_ROM_PTR(&mod_ttos_ping_obj) },
+    { MP_ROM_QSTR(MP_QSTR_killswitch),  MP_ROM_PTR(&mod_ttos_killswitch_obj) },
+    { MP_ROM_QSTR(MP_QSTR_ai_ask),      MP_ROM_PTR(&mod_ttos_ai_ask_obj) },
 };
 static MP_DEFINE_CONST_DICT(mp_module_ttos_globals, mp_module_ttos_globals_table);
 

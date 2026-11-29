@@ -57,10 +57,16 @@ uint32_t             g_next_win_id = 1;
 int                  g_cascade_idx = 0;
 uint32_t             g_focused_id = 0;
 
+constexpr uint32_t COLOR_STATUS_DANGER = 0xFFFF3B30U;
+
 ThemeMode            g_theme = ThemeMode::LIGHT;
 bool                 g_stealth = false;
 
 bool                 g_sysmenu_open = false;
+bool                 g_netmenu_open = false;
+ttos_net_info_t      g_net_info{};
+bool                 g_last_killswitch = false;
+int32_t              g_last_ai_state = TTAI_STATE_NONE;
 
 bool                 g_spotlight_open = false;
 LineEdit*            g_spotlight_edit = nullptr;
@@ -155,6 +161,48 @@ size_t append_uint(char* dst, size_t pos, size_t cap, uint64_t val) {
     return pos;
 }
 
+size_t append_rate(char* dst, size_t pos, size_t cap, uint32_t rate) {
+    if (rate < 1000U) {
+        pos = append_uint(dst, pos, cap, rate);
+        return append_str(dst, pos, cap, "B");
+    }
+    if (rate < 10000U) {
+        uint32_t whole = rate / 1000U;
+        uint32_t frac = (rate % 1000U) / 100U;
+        pos = append_uint(dst, pos, cap, whole);
+        pos = append_str(dst, pos, cap, ".");
+        pos = append_uint(dst, pos, cap, frac);
+        return append_str(dst, pos, cap, "K");
+    }
+    if (rate < 1000000U) {
+        pos = append_uint(dst, pos, cap, rate / 1000U);
+        return append_str(dst, pos, cap, "K");
+    }
+    uint32_t whole = rate / 1000000U;
+    uint32_t frac = (rate % 1000000U) / 100000U;
+    pos = append_uint(dst, pos, cap, whole);
+    pos = append_str(dst, pos, cap, ".");
+    pos = append_uint(dst, pos, cap, frac);
+    return append_str(dst, pos, cap, "M");
+}
+
+void format_net_rates(char* dst, size_t cap, uint32_t tx_rate, uint32_t rx_rate) {
+    size_t pos = append_str(dst, 0, cap, "^");
+    pos = append_rate(dst, pos, cap, tx_rate);
+    pos = append_str(dst, pos, cap, " v");
+    append_rate(dst, pos, cap, rx_rate);
+}
+
+size_t append_ipv4(char* dst, size_t pos, size_t cap, const uint8_t ip[4]) {
+    for (int i = 0; i < 4; ++i) {
+        if (i > 0) {
+            pos = append_str(dst, pos, cap, ".");
+        }
+        pos = append_uint(dst, pos, cap, ip[i]);
+    }
+    return pos;
+}
+
 void draw_pill(int x, int y, int w, int h, int radius, uint32_t bg, uint32_t border, uint32_t fg, const char* text, bool bold) {
     if (w <= 0 || h <= 0) return;
     if ((bg >> 24) > 0) {
@@ -187,7 +235,7 @@ uint16_t current_mods_mask() {
 struct TopbarLayout {
     Rect tt_btn;
     Rect ttfs_badge;
-    Rect fw_badge;
+    Rect net_widget;
     Rect ai_btn;
     Rect clock_rect;
 };
@@ -209,9 +257,9 @@ TopbarLayout compute_topbar_layout() {
     l.ai_btn = Rect{rx, 4, ai_w, 20};
     rx -= 8;
 
-    int fw_w = 62;
-    rx -= fw_w;
-    l.fw_badge = Rect{rx, 4, fw_w, 20};
+    int net_w = 150;
+    rx -= net_w;
+    l.net_widget = Rect{rx, 4, net_w, 20};
     rx -= 8;
 
     int ttfs_w = g_stealth ? 164 : (Vfs::is_unlocked() ? 114 : 136);
@@ -223,6 +271,15 @@ TopbarLayout compute_topbar_layout() {
 
 Rect sysmenu_rect() {
     return Rect{8, Compositor::TOPBAR_HEIGHT + 4, 220, 128};
+}
+
+Rect netmenu_rect() {
+    TopbarLayout l = compute_topbar_layout();
+    constexpr int w = 260;
+    constexpr int h = 156;
+    int x = l.net_widget.x + l.net_widget.w - w;
+    if (x < 8) x = 8;
+    return Rect{x, Compositor::TOPBAR_HEIGHT + 4, w, h};
 }
 
 Rect unlock_modal_rect() {
@@ -378,6 +435,16 @@ detail::PromptEntry* active_prompt() {
     return best;
 }
 
+bool has_pending_net_prompt() {
+    for (size_t i = 0; i < detail::PROMPT_SLOTS; ++i) {
+        const detail::PromptEntry& p = g_prompts[i];
+        if (p.in_use && p.state == 0 && (p.cap & TTOS_CAP_NET) != 0) {
+            return true;
+        }
+    }
+    return false;
+}
+
 void resolve_prompt(detail::PromptEntry& p, int32_t new_state, const char* result_str) {
     if (!p.in_use || p.state != 0) {
         return;
@@ -488,6 +555,19 @@ void close_sysmenu() {
     Rect mr = sysmenu_rect();
     Compositor::invalidate_rect(mr.x - Compositor::SHADOW_MARGIN, mr.y - Compositor::SHADOW_MARGIN,
                                 mr.w + Compositor::SHADOW_MARGIN * 2, mr.h + Compositor::SHADOW_MARGIN * 2);
+    detail::invalidate_topbar();
+}
+
+void invalidate_netmenu() {
+    Rect mr = netmenu_rect();
+    Compositor::invalidate_rect(mr.x - Compositor::SHADOW_MARGIN, mr.y - Compositor::SHADOW_MARGIN,
+                                mr.w + Compositor::SHADOW_MARGIN * 2, mr.h + Compositor::SHADOW_MARGIN * 2);
+}
+
+void close_netmenu() {
+    if (!g_netmenu_open) return;
+    g_netmenu_open = false;
+    invalidate_netmenu();
     detail::invalidate_topbar();
 }
 
@@ -636,6 +716,34 @@ bool handle_sysmenu_click(int mx, int my) {
     return true;
 }
 
+bool handle_netmenu_click(int mx, int my) {
+    if (!g_netmenu_open) return false;
+    Rect mr = netmenu_rect();
+    if (!rect_contains(mr, mx, my)) {
+        bool clicked_widget = rect_contains(compute_topbar_layout().net_widget, mx, my);
+        close_netmenu();
+        return clicked_widget;
+    }
+    int item = (my - (mr.y + 8)) / 28;
+    if (item == 3) {
+        bool next_on = !ttnet_killswitch();
+        ttnet_set_killswitch(next_on, 0);
+        ttnet_get_info(&g_net_info);
+        g_last_killswitch = next_on;
+        if (next_on) {
+            detail::server_notify(NotifyLevel::WARN, "Netzwerk gekappt (Kill-Switch)");
+        } else {
+            detail::server_notify(NotifyLevel::OK, "Netzwerk wieder freigegeben");
+        }
+        invalidate_netmenu();
+        detail::invalidate_topbar();
+    } else if (item == 4) {
+        close_netmenu();
+        Wm::launch("sec", nullptr);
+    }
+    return true;
+}
+
 bool handle_topbar_click(int mx, int my) {
     if (my >= Compositor::TOPBAR_HEIGHT) {
         return false;
@@ -643,6 +751,7 @@ bool handle_topbar_click(int mx, int my) {
     TopbarLayout l = compute_topbar_layout();
 
     if (rect_contains(l.tt_btn, mx, my)) {
+        close_netmenu();
         if (g_sysmenu_open) {
             close_sysmenu();
         } else {
@@ -655,8 +764,22 @@ bool handle_topbar_click(int mx, int my) {
         return true;
     }
 
+    if (rect_contains(l.net_widget, mx, my)) {
+        close_sysmenu();
+        if (g_netmenu_open) {
+            close_netmenu();
+        } else {
+            ttnet_get_info(&g_net_info);
+            g_netmenu_open = true;
+            invalidate_netmenu();
+            detail::invalidate_topbar();
+        }
+        return true;
+    }
+
     if (rect_contains(l.ai_btn, mx, my)) {
         close_sysmenu();
+        close_netmenu();
         if (g_spotlight_open) {
             close_spotlight();
         } else {
@@ -667,11 +790,13 @@ bool handle_topbar_click(int mx, int my) {
 
     if (rect_contains(l.ttfs_badge, mx, my) && !g_stealth && !Vfs::is_unlocked()) {
         close_sysmenu();
+        close_netmenu();
         detail::server_show_unlock_dialog();
         return true;
     }
 
     close_sysmenu();
+    close_netmenu();
     return true;
 }
 
@@ -915,10 +1040,12 @@ void handle_mouse_input() {
     if (pressed != 0) {
         if ((pressed & ui::MOUSE_LEFT) != 0) {
             if (handle_sysmenu_click(mx, my)) return;
+            if (handle_netmenu_click(mx, my)) return;
             if (handle_topbar_click(mx, my)) return;
             if (handle_dock_click(mx, my)) return;
         } else {
             close_sysmenu();
+            close_netmenu();
         }
 
         int hit_idx = hit_window_at(mx, my);
@@ -1186,15 +1313,70 @@ void draw_topbar(const ThemePalette& theme) {
                   COLOR_STATUS_WARN, "TTFS: gesperrt", true);
     }
 
-    // FW: -- placeholder badge (grey)
-    draw_pill(l.fw_badge.x, l.fw_badge.y, l.fw_badge.w, l.fw_badge.h, 5,
-              theme.surface_subtle, theme.surface_border, theme.text_secondary, "FW: --", true);
+    // Network status & live traffic widget (150x20, spec rev 6 sec 6.8)
+    {
+        bool ks = ttnet_killswitch();
+        uint64_t now_ms = Timer::uptime_ms();
+        bool recent_block = (g_net_info.last_block_ms != 0 &&
+                             now_ms >= g_net_info.last_block_ms &&
+                             (now_ms - g_net_info.last_block_ms) < 5000ULL);
+        bool net_prompt = has_pending_net_prompt();
 
-    // [AI] Spotlight button
+        uint32_t dot_col = COLOR_STATUS_OK;
+        uint32_t txt_col = theme.text_primary;
+        char net_text[32];
+        net_text[0] = '\0';
+
+        if (ks) {
+            dot_col = COLOR_STATUS_DANGER;
+            txt_col = COLOR_STATUS_DANGER;
+            detail::copy_ascii_cstr(net_text, sizeof(net_text), "OFFLINE");
+        } else if (g_net_info.present == 0 || g_net_info.link_up == 0) {
+            dot_col = theme.text_secondary;
+            txt_col = theme.text_secondary;
+            detail::copy_ascii_cstr(net_text, sizeof(net_text), "kein Netz");
+        } else if (recent_block) {
+            dot_col = COLOR_STATUS_DANGER;
+            format_net_rates(net_text, sizeof(net_text), g_net_info.tx_rate, g_net_info.rx_rate);
+        } else if (g_net_info.configured == 0 || net_prompt) {
+            dot_col = COLOR_STATUS_WARN;
+            if (g_net_info.configured == 0) {
+                detail::copy_ascii_cstr(net_text, sizeof(net_text), "DHCP...");
+            } else {
+                format_net_rates(net_text, sizeof(net_text), g_net_info.tx_rate, g_net_info.rx_rate);
+            }
+        } else {
+            dot_col = COLOR_STATUS_OK;
+            format_net_rates(net_text, sizeof(net_text), g_net_info.tx_rate, g_net_info.rx_rate);
+        }
+
+        const Rect& nr = l.net_widget;
+        uint32_t pill_bg = g_netmenu_open ? with_alpha(theme.accent, 36) : theme.surface_subtle;
+        uint32_t pill_bd = g_netmenu_open ? with_alpha(theme.accent, 140) : theme.surface_border;
+        Framebuffer::draw_rounded_rect(nr.x, nr.y, nr.w, nr.h, 5, pill_bg);
+        Framebuffer::draw_rounded_rect_outline(nr.x, nr.y, nr.w, nr.h, 5, 1, pill_bd);
+
+        // 8-px status dot (radius 4)
+        Framebuffer::draw_circle(nr.x + 11, nr.y + nr.h / 2, 4, dot_col);
+
+        int c0, cy0, c1, cy1;
+        Framebuffer::clip_rect(&c0, &cy0, &c1, &cy1);
+        int tx0 = (nr.x + 20 > c0) ? (nr.x + 20) : c0;
+        int tx1 = (nr.x + nr.w - 4 < c1) ? (nr.x + nr.w - 4) : c1;
+        if (tx1 > tx0) {
+            Framebuffer::set_clip_rect(tx0, cy0, tx1 - tx0, cy1 - cy0);
+            int ty = nr.y + (nr.h - Font::line_height(1)) / 2 + 1;
+            Font::draw_string(nr.x + 20, ty, net_text, txt_col, 1, ks);
+        }
+        Framebuffer::set_clip_rect(c0, cy0, c1 - c0, cy1 - cy0);
+    }
+
+    // [AI] Spotlight button (OK color when host AI bridge is connected, spec rev 6 sec 6.7)
+    uint32_t ai_col = (ttai_state() == TTAI_STATE_CONNECTED) ? COLOR_STATUS_OK : COLOR_INDIGO_ACCENT;
     draw_pill(l.ai_btn.x, l.ai_btn.y, l.ai_btn.w, l.ai_btn.h, 5,
-              with_alpha(COLOR_INDIGO_ACCENT, g_spotlight_open ? 200 : 36),
-              with_alpha(COLOR_INDIGO_ACCENT, 130),
-              g_spotlight_open ? 0xFFFFFFFFU : COLOR_INDIGO_ACCENT, "AI", true);
+              with_alpha(ai_col, g_spotlight_open ? 200 : 36),
+              with_alpha(ai_col, 130),
+              g_spotlight_open ? 0xFFFFFFFFU : ai_col, "AI", true);
 
     // Clock HH:MM via Rtc (fallback: uptime)
     char clock_buf[16];
@@ -1248,6 +1430,78 @@ void draw_sysmenu(const ThemePalette& theme) {
     for (int i = 0; i < 4; ++i) {
         Font::draw_string(mr.x + 14, mr.y + 14 + i * 28, items[i], theme.text_primary, 1, i == 0);
         if (i < 3) {
+            Framebuffer::draw_rect(mr.x + 10, mr.y + 36 + i * 28, mr.w - 20, 1, theme.surface_border);
+        }
+    }
+}
+
+void draw_netmenu(const ThemePalette& theme) {
+    if (!g_netmenu_open) return;
+    Rect mr = netmenu_rect();
+    Framebuffer::draw_shadow(mr.x, mr.y, mr.w, mr.h, 8, 14, 60);
+    Framebuffer::draw_rounded_rect(mr.x, mr.y, mr.w, mr.h, 8, theme.win_bg);
+    Framebuffer::draw_rounded_rect_outline(mr.x, mr.y, mr.w, mr.h, 8, 1, theme.win_border);
+
+    // Row 0: Network status
+    char line0[64];
+    if (g_net_info.present == 0) {
+        detail::copy_ascii_cstr(line0, sizeof(line0), "Netz: keine Karte");
+    } else if (g_net_info.configured == 0) {
+        detail::copy_ascii_cstr(line0, sizeof(line0), "Netz: DHCP laeuft...");
+    } else {
+        size_t pos = append_str(line0, 0, sizeof(line0), "Netz: ");
+        pos = append_ipv4(line0, pos, sizeof(line0), g_net_info.ip);
+        pos = append_str(line0, pos, sizeof(line0), "/");
+        pos = append_uint(line0, pos, sizeof(line0), g_net_info.prefix_len);
+        pos = append_str(line0, pos, sizeof(line0), " (");
+        pos = append_str(line0, pos, sizeof(line0), g_net_info.nic[0] ? g_net_info.nic : "e1000");
+        append_str(line0, pos, sizeof(line0), ")");
+    }
+
+    // Row 1: Firewall status
+    char line1[64];
+    {
+        size_t pos = append_str(line1, 0, sizeof(line1), "Firewall: aktiv, ");
+        pos = append_uint(line1, pos, sizeof(line1), g_net_info.in_blocked);
+        append_str(line1, pos, sizeof(line1), " blockiert");
+    }
+
+    // Row 2: Active connections
+    char line2[48];
+    {
+        size_t pos = append_str(line2, 0, sizeof(line2), "Verbindungen: ");
+        append_uint(line2, pos, sizeof(line2), g_net_info.active_conns);
+    }
+
+    // Row 3: Kill-Switch toggle
+    bool ks = ttnet_killswitch();
+    const char* line3 = ks ? "[ Kill-Switch: AN ]" : "[ Kill-Switch: AUS ]";
+
+    // Row 4: Launch TT-Sec
+    const char* line4 = "TT-Sec oeffnen";
+
+    const char* lines[5] = {line0, line1, line2, line3, line4};
+    uint32_t colors[5] = {
+        theme.text_primary,
+        theme.text_secondary,
+        theme.text_secondary,
+        ks ? COLOR_STATUS_DANGER : theme.text_primary,
+        theme.text_primary,
+    };
+    bool bolds[5] = {true, false, false, true, false};
+
+    int c0, cy0, c1, cy1;
+    Framebuffer::clip_rect(&c0, &cy0, &c1, &cy1);
+    int tx0 = (mr.x + 12 > c0) ? (mr.x + 12) : c0;
+    int tx1 = (mr.x + mr.w - 12 < c1) ? (mr.x + mr.w - 12) : c1;
+
+    for (int i = 0; i < 5; ++i) {
+        if (tx1 > tx0) {
+            Framebuffer::set_clip_rect(tx0, cy0, tx1 - tx0, cy1 - cy0);
+            Font::draw_string(mr.x + 14, mr.y + 14 + i * 28, lines[i], colors[i], 1, bolds[i]);
+        }
+        Framebuffer::set_clip_rect(c0, cy0, c1 - c0, cy1 - cy0);
+        if (i < 4) {
             Framebuffer::draw_rect(mr.x + 10, mr.y + 36 + i * 28, mr.w - 20, 1, theme.surface_border);
         }
     }
@@ -1489,6 +1743,11 @@ void render_frame() {
     // System Menu
     if (g_sysmenu_open) {
         draw_sysmenu(theme);
+    }
+
+    // Network Menu
+    if (g_netmenu_open) {
+        draw_netmenu(theme);
     }
 
     // Spotlight
@@ -1953,6 +2212,7 @@ void server_show_unlock_dialog() {
         if (!g_unlock_edit) return;
     }
     close_sysmenu();
+    close_netmenu();
     close_spotlight();
     g_unlock_edit->clear();
     g_unlock_error = false;
@@ -1968,6 +2228,7 @@ void server_open_spotlight(const char* initial_query) {
         if (!g_spotlight_edit) return;
     }
     close_sysmenu();
+    close_netmenu();
     g_spotlight_open = true;
     g_spotlight_edit->set_text(initial_query ? initial_query : "");
     refresh_spotlight_query();
@@ -2107,6 +2368,11 @@ void Compositor::init(bool stealth_mode, bool heap_ok) {
     }
 
     g_sysmenu_open = false;
+    g_netmenu_open = false;
+    g_net_info = ttos_net_info_t{};
+    ttnet_get_info(&g_net_info);
+    g_last_killswitch = ttnet_killswitch();
+    g_last_ai_state = ttai_state();
     g_spotlight_open = false;
     g_spotlight_count = 0;
     g_spotlight_sel = 0;
@@ -2279,12 +2545,24 @@ void Compositor::handle_key_event(const KeyEvent& ev) {
         Wm::launch("term", nullptr);
         return;
     }
+    if (ev.ctrl && ev.alt && (ev.ch == 'k' || ev.ch == 'K')) {
+        ttnet_set_killswitch(true, 0);
+        ttnet_get_info(&g_net_info);
+        g_last_killswitch = true;
+        detail::server_notify(NotifyLevel::WARN, "Netzwerk gekappt (Kill-Switch)");
+        detail::invalidate_topbar();
+        if (g_netmenu_open) {
+            invalidate_netmenu();
+        }
+        return;
+    }
     if (!ev.ctrl && !ev.alt && ev.special == KeySpecial::F2) {
         toggle_theme();
         return;
     }
-    if (ev.special == KeySpecial::ESCAPE && g_sysmenu_open) {
+    if (ev.special == KeySpecial::ESCAPE && (g_sysmenu_open || g_netmenu_open)) {
         close_sysmenu();
+        close_netmenu();
         return;
     }
 
@@ -2379,11 +2657,15 @@ void Compositor::tick_and_render() {
                         tr.w + SHADOW_MARGIN * 2, tr.h + SHADOW_MARGIN * 2);
     }
 
-    // 1-second periodic UI updates (clock, active prompt countdown, VFS lock badge)
+    // 1-second periodic UI updates (clock, net info, active prompt countdown, VFS lock badge)
     uint64_t cur_sec = now_ms / 1000ULL;
     if (cur_sec != g_last_sec) {
         g_last_sec = cur_sec;
+        ttnet_get_info(&g_net_info);
         detail::invalidate_topbar();
+        if (g_netmenu_open) {
+            invalidate_netmenu();
+        }
         if (active_prompt() != nullptr) {
             Rect pr = prompt_modal_rect();
             invalidate_rect(pr.x, pr.y, pr.w, pr.h);
@@ -2393,6 +2675,22 @@ void Compositor::tick_and_render() {
     bool unlocked_now = Vfs::is_unlocked();
     if (unlocked_now != g_last_vfs_unlocked) {
         g_last_vfs_unlocked = unlocked_now;
+        detail::invalidate_topbar();
+    }
+
+    bool ks_now = ttnet_killswitch();
+    if (ks_now != g_last_killswitch) {
+        g_last_killswitch = ks_now;
+        ttnet_get_info(&g_net_info);
+        detail::invalidate_topbar();
+        if (g_netmenu_open) {
+            invalidate_netmenu();
+        }
+    }
+
+    int32_t ai_now = ttai_state();
+    if (ai_now != g_last_ai_state) {
+        g_last_ai_state = ai_now;
         detail::invalidate_topbar();
     }
 

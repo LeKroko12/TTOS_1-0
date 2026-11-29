@@ -93,16 +93,18 @@ void reap_stale_kernel_zombies() {
 }
 
 // Grants every declared capability of `pid` bit by bit (spec §9.4.4).
+// Rev 6 §9.4: only FS_SYSTEM is excluded, NET is included (nettest, python,
+// qjs in the selftest tree). The policy itself stays in rust_modules/sandbox.
 // Returns the mask of declared capabilities that were granted.
 uint64_t pregrant_declared(uint32_t pid) {
-    const uint64_t declared = ttsb_declared(pid);
+    const uint64_t grantable = ttsb_declared(pid) & ~TTOS_CAP_FS_SYSTEM;
     for (uint32_t bit = 0; bit < 64; ++bit) {
         const uint64_t cap = 1ULL << bit;
-        if ((declared & cap) != 0) {
+        if ((grantable & cap) != 0) {
             ttsb_resolve(pid, cap, true);
         }
     }
-    return declared;
+    return grantable;
 }
 
 size_t count_open_windows(const detail::Task* t) {
@@ -197,12 +199,19 @@ void terminate(Task* t, int64_t code, ExitKind kind) {
         return;
     }
 
+    // Remember a running AI_ASK before the restart context is dropped (step 8).
+    const bool ai_running = t->restart.valid && t->restart.nr == TTOS_SYS_AI_ASK &&
+                            t->restart.ai_req_id > 0;
+    const int32_t ai_req_id = t->restart.ai_req_id;
+
     // 1. Mark ZOMBIE and remove from run queue.
     t->state = TaskState::ZOMBIE;
     t->exit_code = code;
     t->exit_ms = Timer::uptime_ms();
     t->restart.valid = false;
     t->restart.prompt_id = 0;
+    t->restart.net_started = false;
+    t->restart.ai_req_id = 0;
 
     // 2. If active, switch CR3 away from the dying address space.
     if (t == g_current) {
@@ -226,16 +235,24 @@ void terminate(Task* t, int64_t code, ExitKind kind) {
     // 6. Release windows, surfaces, and deny pending permission prompts.
     gui::Wm::proc_exited(t->pid);
 
-    // 7. Unregister from sandbox policy engine.
+    // 7. Network: hard-close all sockets, drop pending ping/DNS (spec rev 6 E8).
+    ttnet_proc_exited(t->pid);
+
+    // 8. Cancel a running AI_ASK of this process on the shared bridge.
+    if (ai_running) {
+        ttai_cancel(ai_req_id);
+    }
+
+    // 9. Unregister from sandbox policy engine.
     ttsb_proc_unregister(t->pid);
 
-    // 8. Release console reference.
+    // 10. Release console reference.
     if (t->console) {
         console_detach_proc(t->console);
         t->console = nullptr;
     }
 
-    // 9. Reparent children to pid 0.
+    // 11. Reparent children to pid 0.
     for (size_t i = 1; i < MAX_PROCS; ++i) {
         Task* child = g_tasks[i];
         if (child && child->parent_pid == t->pid) {
@@ -243,7 +260,7 @@ void terminate(Task* t, int64_t code, ExitKind kind) {
         }
     }
 
-    // 10. Log exit marker.
+    // 12. Log exit marker.
     Serial::info("TTOS_PROC_EXIT pid=%u code=%ld", t->pid, code);
 
     if (t->is_selftest) {
@@ -588,11 +605,12 @@ bool name_of(uint32_t pid, char* out, size_t cap) {
     return true;
 }
 
-void boot_selftest() {
+void boot_selftest(const char* args) {
     if (!g_ready) {
         return;
     }
-    int64_t pid = spawn("/bin/selftest.elf", nullptr, nullptr, KERNEL_PID);
+    // args: "nettest=<port> aitest=1" (subset) or nullptr, spec rev 6 §3.4 step 12.
+    int64_t pid = spawn("/bin/selftest.elf", args, nullptr, KERNEL_PID);
     if (pid < 0) {
         Serial::error("TTOS_USER_FAIL code=%ld", pid);
         return;

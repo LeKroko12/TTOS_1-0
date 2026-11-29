@@ -3,6 +3,7 @@
 #include "fs/vfs.hpp"
 #include "gui/wm.hpp"
 #include "mm/heap.hpp"
+#include "ttos/abi/kernel_rust.h"
 #include "ttos/abi/types.h"
 
 namespace ttos::apps {
@@ -203,7 +204,13 @@ size_t launcher_query(const char* query, LaunchResult* out, size_t max) {
     size_t count = 0;
     size_t limit = (max > 1) ? (max - 1) : 1;
 
-    if (q[0] == '>') {
+    const char* ai_query = q;
+    if (q[0] == '?') {
+        ai_query = q + 1;
+        while (*ai_query != '\0' && util::is_space(*ai_query)) {
+            ++ai_query;
+        }
+    } else if (q[0] == '>') {
         const char* cmd = q + 1;
         while (*cmd != '\0' && util::is_space(*cmd)) {
             ++cmd;
@@ -218,14 +225,20 @@ size_t launcher_query(const char* query, LaunchResult* out, size_t max) {
     }
 
     if (count < max) {
-        char ai_title[48];
-        if (q[0] != '\0') {
-            size_t p = util::str_copy(ai_title, sizeof(ai_title), "TT-AI: ");
-            util::str_append(ai_title, p, sizeof(ai_title), q);
+        char subtitle[64];
+        if (ttai_state() == TTAI_STATE_CONNECTED) {
+            uint8_t model[49]{};
+            size_t mlen = ttai_model(model, sizeof(model) - 1);
+            if (mlen >= sizeof(model)) {
+                mlen = sizeof(model) - 1;
+            }
+            model[mlen] = '\0';
+            size_t sp = util::str_copy(subtitle, sizeof(subtitle), "Host-KI: ");
+            util::str_append(subtitle, sp, sizeof(subtitle), reinterpret_cast<const char*>(model));
         } else {
-            util::str_copy(ai_title, sizeof(ai_title), "TT-AI fragen");
+            util::str_copy(subtitle, sizeof(subtitle), "Offline-Assistent");
         }
-        init_result(out[count++], LaunchKind::ASSISTANT, ai_title, "Offline-Assistent oeffnen", q);
+        init_result(out[count++], LaunchKind::ASSISTANT, "TT-AI fragen", subtitle, ai_query);
     }
 
     return count;

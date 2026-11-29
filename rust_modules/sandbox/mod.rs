@@ -17,9 +17,7 @@ const MAX_MANIFEST_LEN: usize = 1024;
 struct ProcEntry {
     in_use: bool,
     pid: u32,
-    #[allow(dead_code)] // Stored per spec §9.1 table layout
     name_len: u8,
-    #[allow(dead_code)] // Stored per spec §9.1 table layout
     name: [u8; 32],
     declared: u64,
     granted: u64,
@@ -321,8 +319,8 @@ pub extern "C" fn ttsb_check(pid: u32, cap: u64) -> i32 {
     let Some(idx) = st.find_idx(pid) else {
         return TTSB_DENY;
     };
-    // Rule 4: M5a hard-denies NET and FS_SYSTEM for Ring-3 processes
-    if cap == TTOS_CAP_NET || cap == TTOS_CAP_FS_SYSTEM {
+    // Rule 4: FS_SYSTEM is hard-denied for Ring-3 processes (spec rev 6 §9.1: NET is now ASK)
+    if cap == TTOS_CAP_FS_SYSTEM {
         return TTSB_DENY;
     }
     let entry = &st.procs[idx];
@@ -355,8 +353,8 @@ pub extern "C" fn ttsb_resolve(pid: u32, cap: u64, allow: bool) {
     if let Some(idx) = st.find_idx(pid) {
         let entry = &mut st.procs[idx];
         if allow {
-            // Only grant declared capabilities that are not M5a hard-denied
-            let eff = mask & entry.declared & !(TTOS_CAP_NET | TTOS_CAP_FS_SYSTEM);
+            // Only grant declared capabilities that are not hard-denied (spec rev 6 §9.4: only FS_SYSTEM excluded)
+            let eff = mask & entry.declared & !TTOS_CAP_FS_SYSTEM;
             entry.granted |= eff;
             entry.denied &= !eff;
         } else {
@@ -364,6 +362,26 @@ pub extern "C" fn ttsb_resolve(pid: u32, cap: u64, allow: bool) {
             entry.granted &= !mask;
         }
     }
+}
+
+/// Crate-internal helper for net_sec (spec rev 6 §8.5): copies the NUL-terminated
+/// manifest app name of `pid` into `out` ("kernel" for pid 0) and returns its length.
+pub fn app_name(pid: u32, out: &mut [u8; 32]) -> usize {
+    *out = [0u8; 32];
+    if pid == 0 {
+        let k = b"kernel";
+        out[..k.len()].copy_from_slice(k);
+        return k.len();
+    }
+    let st = unsafe { STATE.get_mut() };
+    if let Some(idx) = st.find_idx(pid) {
+        let entry = &st.procs[idx];
+        let n = (entry.name_len as usize).min(MAX_NAME_LEN);
+        out[..n].copy_from_slice(&entry.name[..n]);
+        out[n] = 0;
+        return n;
+    }
+    0
 }
 
 #[no_mangle]
@@ -433,7 +451,7 @@ pub extern "C" fn ttsb_cap_describe(cap: u64, out: *mut u8, cap_len: usize) -> u
         TTOS_CAP_FS_SYSTEM => b"Systembereiche aendern (/system, /apps, /models)",
         TTOS_CAP_PROC => b"Programme starten und beenden",
         TTOS_CAP_SYSINFO => b"Systeminformationen und Prozessliste lesen",
-        TTOS_CAP_NET => b"Netzwerkzugriff (ab Phase 6)",
+        TTOS_CAP_NET => b"Netzwerk und KI-Host-Bridge nutzen",
         TTOS_CAP_VAULT => b"Auf den Tresor /home/vault zugreifen",
         _ => return 0,
     };

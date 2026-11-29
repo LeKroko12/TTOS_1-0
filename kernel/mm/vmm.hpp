@@ -29,10 +29,21 @@ public:
     static bool unmap_page(uint64_t virt);
     static uint64_t virt_to_phys(uint64_t virt);
 
+    // Kernel MMIO window (spec rev 6 §5.1): PML4 index 384, at most 16 MiB.
+    static constexpr uint64_t MMIO_BASE = 0xFFFFC00000000000ULL;
+    static constexpr uint64_t MMIO_SIZE = 16ULL * 1024ULL * 1024ULL;
+
+    // Maps [phys, phys+size) contiguously into the MMIO window with
+    // PRESENT|WRITABLE|PCD|PWT|NX (kernel only). Returns the virtual address
+    // that corresponds to `phys` (page offset preserved) or 0 on error
+    // (size 0, window exhausted, page-table allocation failed).
+    static uint64_t map_mmio(uint64_t phys, size_t size);
+
 private:
     static uint64_t* get_next_table(uint64_t* table, size_t index, bool create, bool user_access);
 
     static uint64_t kernel_pml4_phys_;
+    static uint64_t mmio_next_;
     static bool nx_enabled_;
     static bool ready_;
 };

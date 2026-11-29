@@ -1,0 +1,3 @@
+name=qjs
+caps=console,gui,fs_read,fs_write,sysinfo,net
+description=QuickJS 2025-04-26

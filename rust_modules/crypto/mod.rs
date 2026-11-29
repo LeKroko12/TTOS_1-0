@@ -1,13 +1,21 @@
 // TTOS 1.0 - Cryptographic Primitives (#![no_std], zero external crates)
 //   - RFC 8439 ChaCha20 & Poly1305 AEAD
 //   - FIPS 180-4 SHA-256
+//   - BLAKE3 (hash mode, 32-byte digest)
 //   - RFC 2104 / RFC 4231 HMAC-SHA256
 //   - RFC 8018 PBKDF2-HMAC-SHA256
-//   - FFI Export: ttcrypto_sha256
+//   - Shared RDRAND + ChaCha20-DRBG
+//   - FFI Exports: ttcrypto_sha256, ttcrypto_blake3, ttcrypto_chacha20, ttcrypto_random, ttcrypto_selftest
 
+pub mod blake3;
+
+use core::ptr;
 use core::slice;
 
-use crate::abi::zero_bytes;
+use crate::abi::{zero_bytes, SyncCell, TTOS_ERR_INVAL, TTOS_OK};
+use crate::klog;
+
+pub use blake3::{blake3 as blake3_hash, Blake3};
 
 // =========================================================================
 // Constant-Time Utilities
@@ -653,7 +661,204 @@ pub fn pbkdf2_hmac_sha256(password: &[u8], salt: &[u8], iterations: u32, out: &m
 }
 
 // =========================================================================
-// C FFI Export (abi/kernel_rust.h A.4)
+// Shared Entropy & ChaCha20-DRBG (RDRAND with retry, fallback to DRBG)
+// =========================================================================
+
+#[cfg(target_arch = "x86_64")]
+fn rdtsc() -> u64 {
+    let lo: u32;
+    let hi: u32;
+    unsafe {
+        core::arch::asm!("rdtsc", out("eax") lo, out("edx") hi, options(nomem, nostack));
+    }
+    ((hi as u64) << 32) | (lo as u64)
+}
+
+#[cfg(not(target_arch = "x86_64"))]
+fn rdtsc() -> u64 {
+    klog::uptime_ms().wrapping_mul(1_000_000)
+}
+
+#[cfg(target_arch = "x86_64")]
+fn cpu_has_rdrand() -> bool {
+    let ecx: u32;
+    unsafe {
+        core::arch::asm!(
+            "mov {tmp}, rbx",
+            "mov eax, 1",
+            "cpuid",
+            "mov rbx, {tmp}",
+            tmp = out(reg) _,
+            out("eax") _,
+            out("ecx") ecx,
+            out("edx") _,
+            options(nomem, nostack),
+        );
+    }
+    (ecx & (1u32 << 30)) != 0
+}
+
+#[cfg(not(target_arch = "x86_64"))]
+fn cpu_has_rdrand() -> bool {
+    false
+}
+
+#[cfg(target_arch = "x86_64")]
+fn try_rdrand_u64() -> Option<u64> {
+    if !cpu_has_rdrand() {
+        return None;
+    }
+    for _ in 0..10 {
+        let val: u64;
+        let ok: u8;
+        unsafe {
+            core::arch::asm!(
+                "rdrand {v}",
+                "setc {ok}",
+                v = out(reg) val,
+                ok = out(reg_byte) ok,
+                options(nomem, nostack),
+            );
+        }
+        if ok != 0 {
+            return Some(val);
+        }
+    }
+    None
+}
+
+#[cfg(not(target_arch = "x86_64"))]
+fn try_rdrand_u64() -> Option<u64> {
+    None
+}
+
+struct Drbg {
+    key: [u8; 32],
+    counter: u64,
+}
+
+impl Drbg {
+    const fn new() -> Self {
+        Self {
+            key: [0u8; 32],
+            counter: 1,
+        }
+    }
+
+    fn mix_entropy(&mut self, extra_salt: &[u8]) {
+        self.counter = self.counter.wrapping_add(1);
+        let mut h = Sha256::new();
+        h.update(&self.key);
+        h.update(&self.counter.to_le_bytes());
+        h.update(&klog::uptime_ms().to_le_bytes());
+        h.update(extra_salt);
+
+        let mut acc: u64 = 0x9E37_79B9_7F4A_7C15;
+        for i in 0..32u64 {
+            let t0 = rdtsc();
+            acc = acc.wrapping_mul(6364136223846793005).wrapping_add(t0 ^ i);
+            let t1 = rdtsc();
+            h.update(&t0.to_le_bytes());
+            h.update(&(t1.wrapping_sub(t0)).to_le_bytes());
+            h.update(&acc.to_le_bytes());
+            if let Some(hw) = try_rdrand_u64() {
+                h.update(&hw.to_le_bytes());
+            }
+        }
+
+        self.key = h.finalize();
+    }
+
+    fn fill_bytes(&mut self, out: &mut [u8], extra_salt: &[u8]) {
+        self.mix_entropy(extra_salt);
+
+        let mut nonce = [0u8; 12];
+        nonce[0..8].copy_from_slice(&self.counter.to_le_bytes());
+        nonce[8..12].copy_from_slice(&(rdtsc() as u32).to_le_bytes());
+
+        // Block 0 ratchets the DRBG key for forward secrecy
+        let mut ratchet = chacha20_block(&self.key, 0, &nonce);
+        let mut next_key = [0u8; 32];
+        next_key.copy_from_slice(&ratchet[0..32]);
+        zero_bytes(&mut ratchet);
+
+        let mut offset = 0usize;
+        let mut blk_ctr = 1u32;
+        while offset < out.len() {
+            let mut ks = chacha20_block(&self.key, blk_ctr, &nonce);
+            let take = (out.len() - offset).min(64);
+            out[offset..offset + take].copy_from_slice(&ks[..take]);
+            zero_bytes(&mut ks);
+            offset += take;
+            blk_ctr = blk_ctr.wrapping_add(1);
+        }
+
+        // Mix hardware RDRAND directly into output if available
+        if cpu_has_rdrand() {
+            let mut pos = 0usize;
+            while pos < out.len() {
+                if let Some(hw) = try_rdrand_u64() {
+                    let bytes = hw.to_le_bytes();
+                    let take = (out.len() - pos).min(8);
+                    for i in 0..take {
+                        out[pos + i] ^= bytes[i];
+                    }
+                }
+                pos += 8;
+            }
+        }
+
+        self.key = next_key;
+        zero_bytes(&mut next_key);
+    }
+}
+
+static SHARED_DRBG: SyncCell<Drbg> = SyncCell::new(Drbg::new());
+
+/// Mixes additional entropy into the shared kernel DRBG (used by TTFS).
+pub fn mix_entropy(extra_salt: &[u8]) {
+    let drbg = unsafe { SHARED_DRBG.get_mut() };
+    drbg.mix_entropy(extra_salt);
+}
+
+/// Fills `out` using hardware RDRAND if available, falling back to the shared DRBG.
+pub fn fill_random(out: &mut [u8], extra_salt: &[u8]) {
+    if out.is_empty() {
+        return;
+    }
+    if extra_salt.is_empty() && cpu_has_rdrand() {
+        let mut pos = 0usize;
+        let mut all_hw = true;
+        while pos < out.len() {
+            if let Some(hw) = try_rdrand_u64() {
+                let bytes = hw.to_le_bytes();
+                let take = (out.len() - pos).min(8);
+                out[pos..pos + take].copy_from_slice(&bytes[..take]);
+                pos += take;
+            } else {
+                all_hw = false;
+                break;
+            }
+        }
+        if all_hw {
+            return;
+        }
+    }
+    let drbg = unsafe { SHARED_DRBG.get_mut() };
+    drbg.fill_bytes(out, extra_salt);
+}
+
+pub fn random_u64() -> u64 {
+    let mut b = [0u8; 8];
+    fill_random(&mut b, b"");
+    u64::from_le_bytes(b)
+}
+
+// Static scratch buffer for BLAKE3 4100-byte selftest (spec §8.1 R13)
+static SELFTEST_B3_BUF: SyncCell<[u8; 4100]> = SyncCell::new([0u8; 4100]);
+
+// =========================================================================
+// C FFI Exports (abi/kernel_rust.h A.4 & A.4b)
 // =========================================================================
 
 #[no_mangle]
@@ -673,4 +878,187 @@ pub extern "C" fn ttcrypto_sha256(data: *const u8, len: usize, out_digest: *mut 
     };
     let digest = sha256(input);
     out_slice.copy_from_slice(&digest);
+}
+
+#[no_mangle]
+pub extern "C" fn ttcrypto_blake3(data: *const u8, len: usize, out_digest: *mut u8) {
+    if out_digest.is_null() {
+        return;
+    }
+    let out_slice = unsafe { slice::from_raw_parts_mut(out_digest, 32) };
+    if data.is_null() && len > 0 {
+        out_slice.fill(0);
+        return;
+    }
+    let input = if len == 0 {
+        &[][..]
+    } else {
+        unsafe { slice::from_raw_parts(data, len) }
+    };
+    let digest = blake3_hash(input);
+    out_slice.copy_from_slice(&digest);
+}
+
+#[no_mangle]
+pub extern "C" fn ttcrypto_chacha20(
+    key: *const u8,
+    nonce: *const u8,
+    counter: u32,
+    input: *const u8,
+    output: *mut u8,
+    len: usize,
+) -> i32 {
+    if key.is_null() || nonce.is_null() {
+        return TTOS_ERR_INVAL;
+    }
+    if len == 0 {
+        return TTOS_OK;
+    }
+    if input.is_null() || output.is_null() {
+        return TTOS_ERR_INVAL;
+    }
+
+    // Check 32-bit block counter overflow (spec rev 6 §8.4, §8.7)
+    let blocks: u64 = ((len as u64 - 1) / 64) + 1;
+    let max_blocks: u64 = (u32::MAX as u64) - (counter as u64) + 1;
+    if blocks > max_blocks {
+        return TTOS_ERR_INVAL;
+    }
+
+    let mut key_arr = [0u8; 32];
+    let mut nonce_arr = [0u8; 12];
+    unsafe {
+        ptr::copy_nonoverlapping(key, key_arr.as_mut_ptr(), 32);
+        ptr::copy_nonoverlapping(nonce, nonce_arr.as_mut_ptr(), 12);
+    }
+
+    let mut ctr = counter;
+    let mut offset = 0usize;
+    let mut tmp = [0u8; 64];
+    while offset < len {
+        let mut ks = chacha20_block(&key_arr, ctr, &nonce_arr);
+        let take = (len - offset).min(64);
+        unsafe {
+            ptr::copy_nonoverlapping(input.add(offset), tmp.as_mut_ptr(), take);
+        }
+        let mut i = 0;
+        while i < take {
+            tmp[i] ^= ks[i];
+            i += 1;
+        }
+        unsafe {
+            ptr::copy_nonoverlapping(tmp.as_ptr(), output.add(offset), take);
+        }
+        zero_bytes(&mut ks);
+        offset += take;
+        if offset < len {
+            ctr += 1;
+        }
+    }
+
+    zero_bytes(&mut tmp);
+    zero_bytes(&mut key_arr);
+    zero_bytes(&mut nonce_arr);
+    TTOS_OK
+}
+
+#[no_mangle]
+pub extern "C" fn ttcrypto_random(out: *mut u8, len: usize) {
+    if out.is_null() || len == 0 {
+        return;
+    }
+    let slice_out = unsafe { slice::from_raw_parts_mut(out, len) };
+    fill_random(slice_out, b"");
+}
+
+#[no_mangle]
+pub extern "C" fn ttcrypto_selftest() -> bool {
+    // 1. SHA-256("abc")
+    const SHA256_ABC: [u8; 32] = [
+        0xba, 0x78, 0x16, 0xbf, 0x8f, 0x01, 0xcf, 0xea,
+        0x41, 0x41, 0x40, 0xde, 0x5d, 0xae, 0x22, 0x23,
+        0xb0, 0x03, 0x61, 0xa3, 0x96, 0x17, 0x7a, 0x9c,
+        0xb4, 0x10, 0xff, 0x61, 0xf2, 0x00, 0x15, 0xad,
+    ];
+    if !ct_eq(&sha256(b"abc"), &SHA256_ABC) {
+        klog::log_str("TTOS_CRYPTO_FAIL alg=sha256");
+        return false;
+    }
+
+    // 2. BLAKE3("") and BLAKE3("abc")
+    const BLAKE3_EMPTY: [u8; 32] = [
+        0xaf, 0x13, 0x49, 0xb9, 0xf5, 0xf9, 0xa1, 0xa6,
+        0xa0, 0x40, 0x4d, 0xea, 0x36, 0xdc, 0xc9, 0x49,
+        0x9b, 0xcb, 0x25, 0xc9, 0xad, 0xc1, 0x12, 0xb7,
+        0xcc, 0x9a, 0x93, 0xca, 0xe4, 0x1f, 0x32, 0x62,
+    ];
+    const BLAKE3_ABC: [u8; 32] = [
+        0x64, 0x37, 0xb3, 0xac, 0x38, 0x46, 0x51, 0x33,
+        0xff, 0xb6, 0x3b, 0x75, 0x27, 0x3a, 0x8d, 0xb5,
+        0x48, 0xc5, 0x58, 0x46, 0x5d, 0x79, 0xdb, 0x03,
+        0xfd, 0x35, 0x9c, 0x6c, 0xd5, 0xbd, 0x9d, 0x85,
+    ];
+    if !ct_eq(&blake3_hash(b""), &BLAKE3_EMPTY) || !ct_eq(&blake3_hash(b"abc"), &BLAKE3_ABC) {
+        klog::log_str("TTOS_CRYPTO_FAIL alg=blake3");
+        return false;
+    }
+
+    // 3. BLAKE3 4100-byte incremental consistency (i mod 251, chunks 1,63,64,1023,1024,1925)
+    let buf = unsafe { SELFTEST_B3_BUF.get_mut() };
+    let mut i = 0usize;
+    while i < 4100 {
+        buf[i] = (i % 251) as u8;
+        i += 1;
+    }
+    let oneshot = blake3_hash(buf);
+    let mut inc = Blake3::new();
+    let chunks: [usize; 6] = [1, 63, 64, 1023, 1024, 1925];
+    let mut off = 0usize;
+    for &sz in chunks.iter() {
+        inc.update(&buf[off..off + sz]);
+        off += sz;
+    }
+    let streamed = inc.finalize();
+    if !ct_eq(&oneshot, &streamed) {
+        klog::log_str("TTOS_CRYPTO_FAIL alg=blake3");
+        return false;
+    }
+
+    // 4. ChaCha20 RFC 8439 §2.4.2 vector + counter overflow check
+    let mut key = [0u8; 32];
+    let mut k = 0usize;
+    while k < 32 {
+        key[k] = k as u8;
+        k += 1;
+    }
+    let nonce: [u8; 12] = [0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x4a, 0x00, 0x00, 0x00, 0x00];
+    let pt = b"Ladies and Gentlemen of the class of '99: If I could offer you only one tip for the future, sunscreen would be it.";
+    let mut ct = [0u8; 114];
+    let rc = ttcrypto_chacha20(
+        key.as_ptr(),
+        nonce.as_ptr(),
+        1,
+        pt.as_ptr(),
+        ct.as_mut_ptr(),
+        pt.len(),
+    );
+    const CHACHA_EXP_16: [u8; 16] = [
+        0x6e, 0x2e, 0x35, 0x9a, 0x25, 0x68, 0xf9, 0x80,
+        0x41, 0xba, 0x07, 0x28, 0xdd, 0x0d, 0x69, 0x81,
+    ];
+    let ovf_rc = ttcrypto_chacha20(
+        key.as_ptr(),
+        nonce.as_ptr(),
+        u32::MAX,
+        pt.as_ptr(),
+        ct.as_mut_ptr(),
+        65,
+    );
+    if rc != TTOS_OK || !ct_eq(&ct[..16], &CHACHA_EXP_16) || ovf_rc != TTOS_ERR_INVAL {
+        klog::log_str("TTOS_CRYPTO_FAIL alg=chacha20");
+        return false;
+    }
+
+    klog::log_str("TTOS_CRYPTO_OK sha256=ok blake3=ok chacha20=ok");
+    true
 }

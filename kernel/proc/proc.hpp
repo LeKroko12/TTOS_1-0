@@ -81,9 +81,11 @@ bool     name_of(uint32_t pid, char* out, size_t cap);
 uint64_t total_ticks();
 uint64_t idle_ticks();
 
-// Spawns /bin/selftest.elf (no console) if present. On its exit logs
-// "TTOS_USER_OK" (code 0) or "TTOS_USER_FAIL code=<c>".
-void boot_selftest();
+// Spawns /bin/selftest.elf (no console) with the argument string `args`
+// (may be nullptr; built by kmain from the cmdline tokens nettest=<port> and
+// aitest=1, spec rev 6 §3.4). On its exit logs "TTOS_USER_OK" (code 0) or
+// "TTOS_USER_FAIL code=<c>".
+void boot_selftest(const char* args);
 
 // Safe point for the kmain loop: enables interrupts and halts until the next
 // interrupt. Only here may the scheduler switch away from pid 0.

@@ -121,3 +121,78 @@ double remainder(double x, double y) {
     }
     return sx ? -ax : ax;
 }
+
+float fmodf(float x, float y) {
+    uint32_t ux = ttos_f2u(x);
+    uint32_t uy = ttos_f2u(y);
+    int ex = (int)((ux >> 23) & 0xffU);
+    int ey = (int)((uy >> 23) & 0xffU);
+    uint32_t sx = ux & 0x80000000U;
+
+    if ((uy << 1) == 0 || isnan(y) || ex == 0xff) {
+        return (x * y) / (x * y);
+    }
+    if ((ux << 1) <= (uy << 1)) {
+        if ((ux << 1) == (uy << 1)) {
+            return ttos_u2f(sx);
+        }
+        return x;
+    }
+
+    /* Normalize x and y significands to have bit 23 set */
+    if (ex == 0) {
+        uint32_t m = ux << 9;
+        while ((m >> 31) == 0) {
+            m <<= 1;
+            --ex;
+        }
+        ux = m >> 8;
+    } else {
+        ux = (ux & 0x007fffffU) | 0x00800000U;
+    }
+
+    if (ey == 0) {
+        uint32_t m = uy << 9;
+        while ((m >> 31) == 0) {
+            m <<= 1;
+            --ey;
+        }
+        uy = m >> 8;
+    } else {
+        uy = (uy & 0x007fffffU) | 0x00800000U;
+    }
+
+    /* Exact binary long division */
+    for (; ex > ey; --ex) {
+        uint32_t diff = ux - uy;
+        if ((diff >> 31) == 0) {
+            if (diff == 0) {
+                return ttos_u2f(sx);
+            }
+            ux = diff;
+        }
+        ux <<= 1;
+    }
+    {
+        uint32_t diff = ux - uy;
+        if ((diff >> 31) == 0) {
+            if (diff == 0) {
+                return ttos_u2f(sx);
+            }
+            ux = diff;
+        }
+    }
+
+    /* Re-normalize result */
+    while (ux < 0x00800000U) {
+        ux <<= 1;
+        --ex;
+    }
+
+    if (ex > 0) {
+        ux = (ux - 0x00800000U) | ((uint32_t)ex << 23);
+    } else {
+        ux >>= (1 - ex);
+    }
+    return ttos_u2f(ux | sx);
+}

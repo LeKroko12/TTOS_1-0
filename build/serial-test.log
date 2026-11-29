@@ -1,29 +1,34 @@
 [TTOS][INFO] ============================================================
-[TTOS][INFO] TTOS 1.0 Kernel Booting (M5a: Ring 3, Scheduler, Sandbox)
+[TTOS][INFO] TTOS 1.0 Kernel Booting (M6: Network & Security)
 [TTOS][INFO] ============================================================
 [TTOS][ OK ] Limine base revision verified.
 [TTOS][INFO] Bootloader: Limine 8.7.0
-[TTOS][INFO] Kernel cmdline: mode=stealth selftest=1
+[TTOS][INFO] Kernel cmdline: mode=stealth selftest=1 nettest=55673 aitest=1
 [TTOS][INFO] Boot Mode: STEALTH (RAM-Only Privacy) + selftest
 [TTOS][ OK ] GDT & 64-bit TSS initialized (Ring 0/3 + IST1).
 [TTOS][ OK ] IDT & 8259 PIC initialized (incl. syscall gate 0x80).
-[TTOS][ OK ] PMM initialized: 499 MiB usable, 499 MiB free (HHDM=0xffff800000000000)
-[TTOS][ OK ] VMM initialized: PML4=0x000000001ff89000, NX=enabled, SMEP=unsupported
+[TTOS][ OK ] PMM initialized: 495 MiB usable, 495 MiB free (HHDM=0xffff800000000000)
+[TTOS][ OK ] VMM initialized: PML4=0x000000001ff85000, NX=enabled, SMEP=unsupported
 [TTOS][ OK ] Kernel Heap verified: 1023 KiB ready.
 [TTOS][ OK ] CPU: x87/SSE enabled for user mode (FXSAVE).
-[TTOS][ OK ] RTC: 2026-11-20 18:15:46
-[TTOS][ OK ] TTOS_INITRD_OK files=30
+[TTOS][ OK ] RTC: 2026-11-29 07:33:31
+[TTOS][ OK ] TTOS_INITRD_OK files=59
 [TTOS][ OK ] TTOS_TTFS_OK mode=stealth disk=0 unlocked=1
 [TTOS][ OK ] TTOS_SANDBOX_OK
+[TTOS][RUST] TTOS_CRYPTO_OK sha256=ok blake3=ok chacha20=ok
 [TTOS][ OK ] Linear Framebuffer initialized: 1280x800 @ 32 bpp (pitch=5120)
 [TTOS][ OK ] PIT Timer initialized at 1000 Hz.
 [TTOS][ OK ] PS/2 Keyboard initialized (Layout: DE-QWERTZ).
 [TTOS][ OK ] PS/2 Mouse & Graphical Cursor initialized.
+[TTOS][INFO] PCI: 6 functions, e1000 found.
+[TTOS][ OK ] TTOS_NET_OK nic=e1000 mac=52:54:00:12:34:56 irq=11
+[TTOS][ OK ] TTOS_COM2_OK port=0x2f8 irq=3
 [TTOS][ OK ] TTOS_FPU_OK mode=fxsave
 [TTOS][ OK ] TTOS_SCHED_OK
 [TTOS][ OK ] TTOS_WM_OK windows=16 apps=7
 [TTOS][ OK ] TTOS_BOOT_OK
 [TTOS][INFO] TTOS_PROC_SPAWN pid=1 name=selftest
+[TTOS][RUST] TTOS_AI_BRIDGE state=connected model=ttos-test
 [TTOS][USER] [pid 1] [selftest] 1 getpid ok
 [TTOS][USER] [pid 1] [selftest] 2 uptime ok
 [TTOS][USER] [pid 1] [selftest] 3 sleep_ms ok
@@ -65,14 +70,15 @@
 [pid 6] fpustress 2 ok
 [TTOS][INFO] TTOS_PROC_EXIT pid=6 code=0
 [TTOS][USER] [pid 1] [selftest] 17 fpu_isolation ok
+[TTOS][RUST] TTOS_NET_DHCP ip=10.0.2.15/24 gw=10.0.2.2 dns=10.0.2.3
 [TTOS][USER] [pid 1] [selftest] 18 time ok
 [TTOS][USER] [pid 1] [selftest] 19 tt_ui ok
 [TTOS][INFO] TTOS_PROC_PREGRANT pid=7 caps=0x1
 [TTOS][INFO] TTOS_PROC_SPAWN pid=7 name=mathtest
-[pid 7] mathtest ok 147
+[pid 7] mathtest ok 186
 [TTOS][INFO] TTOS_PROC_EXIT pid=7 code=0
 [TTOS][USER] [pid 1] [selftest] 20 libm ok
-[TTOS][INFO] TTOS_PROC_PREGRANT pid=8 caps=0x4f
+[TTOS][INFO] TTOS_PROC_PREGRANT pid=8 caps=0xcf
 [TTOS][INFO] TTOS_PROC_SPAWN pid=8 name=python
 [pid 8] [py] 1 int ok
 [pid 8] [py] 2 float ok
@@ -87,8 +93,129 @@
 [pid 8] [py] 11 file_io ok
 [pid 8] [py] 12 time ok
 [pid 8] [py] 13 tt_ui ok
+[pid 8] [py] 14 json ok
+[pid 8] [py] 15 re ok
+[pid 8] [py] 16 file_json ok
 [pid 8] PY_SELFTEST OK
 [TTOS][INFO] TTOS_PROC_EXIT pid=8 code=0
 [TTOS][USER] [pid 1] [selftest] 21 python ok
+[TTOS][USER] [pid 1] [selftest] 22 stdio_file ok
+[TTOS][INFO] TTOS_PROC_PREGRANT pid=9 caps=0xcf
+[TTOS][INFO] TTOS_PROC_SPAWN pid=9 name=qjs
+[pid 9] [js] 1 numbers ok
+[pid 9] [js] 2 bigint ok
+[pid 9] [js] 3 math ok
+[pid 9] [js] 4 strings ok
+[pid 9] [js] 5 collections ok
+[pid 9] [js] 6 classes ok
+[pid 9] [js] 7 gen_closure ok
+[pid 9] [js] 8 exceptions ok
+[pid 9] [js] 9 json ok
+[pid 9] [js] 10 regexp ok
+[pid 9] [js] 11 async ok
+[pid 9] [js] 12 timers ok
+[pid 9] [js] 13 modules ok
+[pid 9] [js] 14 ttos ok
+[pid 9] [js] 15 file_io ok
+[pid 9] [js] 16 date ok
+[pid 9] [js] 17 tt_ui ok
+[pid 9] [js] 18 args ok
+[pid 9] JS_SELFTEST OK
+[TTOS][INFO] TTOS_PROC_EXIT pid=9 code=0
+[TTOS][USER] [pid 1] [selftest] 23 js ok
+[TTOS][INFO] TTOS_PROC_PREGRANT pid=10 caps=0xcf
+[TTOS][INFO] TTOS_PROC_SPAWN pid=10 name=qjs
+[pid 10] [ts] 1 annotations ok
+[pid 10] [ts] 2 types ok
+[pid 10] [ts] 3 generics ok
+[pid 10] [ts] 4 classes ok
+[pid 10] [ts] 5 assertions ok
+[pid 10] [ts] 6 imports ok
+[pid 10] [ts] 7 declare ok
+[pid 10] [ts] 8 js_intact ok
+[pid 10] [ts] 9 positions ok
+[pid 10] [ts] 10 tt_ui ok
+[pid 10] TS_SELFTEST OK
+[TTOS][INFO] TTOS_PROC_EXIT pid=10 code=0
+[TTOS][USER] [pid 1] [selftest] 24 ts ok
+[TTOS][INFO] TTOS_PROC_PREGRANT pid=11 caps=0xcf
+[TTOS][INFO] TTOS_PROC_SPAWN pid=11 name=qjs
+[TTOS][INFO] TTOS_PROC_EXIT pid=11 code=0
+[TTOS][INFO] TTOS_PROC_PREGRANT pid=12 caps=0xcf
+[TTOS][INFO] TTOS_PROC_SPAWN pid=12 name=qjs
+[pid 12] TypeScript: enum wird nicht unterstuetzt (/share/js/tests/ts_enum.ts:3:1)
+[TTOS][INFO] TTOS_PROC_EXIT pid=12 code=4
+[TTOS][USER] [pid 1] [selftest] 25 ts_strip ok
+[TTOS][INFO] TTOS_PROC_PREGRANT pid=13 caps=0xc1
+[TTOS][INFO] TTOS_PROC_SPAWN pid=13 name=nettest
+[pid 13] [nettest] up ok
+[TTOS][INFO] TTOS_PROC_EXIT pid=13 code=0
+[TTOS][USER] [pid 1] [selftest] 26 net_up ok
+[TTOS][INFO] TTOS_PROC_PREGRANT pid=14 caps=0xc1
+[TTOS][INFO] TTOS_PROC_SPAWN pid=14 name=nettest
+[pid 14] [nettest] ping ok
+[TTOS][INFO] TTOS_PROC_EXIT pid=14 code=0
+[TTOS][USER] [pid 1] [selftest] 27 net_ping ok
+[TTOS][INFO] TTOS_PROC_PREGRANT pid=15 caps=0xc1
+[TTOS][INFO] TTOS_PROC_SPAWN pid=15 name=nettest
+[pid 15] [nettest] tcp ok
+[TTOS][INFO] TTOS_PROC_EXIT pid=15 code=0
+[TTOS][USER] [pid 1] [selftest] 28 net_tcp ok
+[TTOS][INFO] TTOS_PROC_PREGRANT pid=16 caps=0xc1
+[TTOS][INFO] TTOS_PROC_SPAWN pid=16 name=nettest
+[pid 16] [nettest] udp ok
+[TTOS][INFO] TTOS_PROC_EXIT pid=16 code=0
+[TTOS][USER] [pid 1] [selftest] 29 net_udp ok
+[TTOS][INFO] TTOS_PROC_PREGRANT pid=17 caps=0xc1
+[TTOS][INFO] TTOS_PROC_SPAWN pid=17 name=nettest
+[TTOS][USER] [pid 17] TTOS_NET_PROBE_IN port=7777
+[TTOS][RUST] TTOS_FW_BLOCK dir=in proto=tcp dport=7777 src=10.0.2.2:55679 reason=default_deny
+[pid 17] [nettest] inbound ok
+[TTOS][INFO] TTOS_PROC_EXIT pid=17 code=0
+[TTOS][USER] [pid 1] [selftest] 30 fw_inbound ok
+[TTOS][INFO] TTOS_PROC_PREGRANT pid=18 caps=0xcf
+[TTOS][INFO] TTOS_PROC_SPAWN pid=18 name=python
+[pid 18] [pynet] 1 info ok
+[pid 18] [pynet] 2 tcp ok
+[pid 18] [pynet] 3 udp ok
+[pid 18] [pynet] 4 getaddrinfo ok
+[TTOS][RUST] TTOS_FW_BLOCK dir=in proto=tcp dport=7777 src=10.0.2.2:55684 reason=no_socket
+[TTOS][RUST] TTOS_FW_BLOCK dir=in proto=tcp dport=7777 src=10.0.2.2:55685 reason=no_socket
+[TTOS][RUST] TTOS_FW_BLOCK dir=in proto=tcp dport=55779 src=10.0.2.2:55673 reason=no_socket
+[TTOS][RUST] TTOS_FW_BLOCK dir=in proto=tcp dport=7777 src=10.0.2.2:55679 reason=no_socket
+[TTOS][RUST] TTOS_FW_BLOCK dir=in proto=tcp dport=7777 src=10.0.2.2:55684 reason=no_socket
+[TTOS][RUST] TTOS_FW_BLOCK dir=in proto=tcp dport=7777 src=10.0.2.2:55685 reason=no_socket
+[pid 18] [pynet] 5 errors ok
+[pid 18] [pynet] 6 ping ok
+[pid 18] [pynet] 7 conns ok
+[pid 18] PY_NET_OK
+[TTOS][INFO] TTOS_PROC_EXIT pid=18 code=0
+[TTOS][USER] [pid 1] [selftest] 31 py_socket ok
+[TTOS][INFO] TTOS_PROC_PREGRANT pid=19 caps=0xcf
+[TTOS][INFO] TTOS_PROC_SPAWN pid=19 name=qjs
+[pid 19] [jsnet] 1 info ok
+[pid 19] [jsnet] 2 tcp ok
+[pid 19] [jsnet] 3 udp ok
+[pid 19] [jsnet] 4 resolve ok
+[TTOS][RUST] TTOS_FW_BLOCK dir=in proto=tcp dport=55779 src=10.0.2.2:55673 reason=no_socket
+[TTOS][RUST] TTOS_FW_BLOCK dir=in proto=tcp dport=52726 src=10.0.2.2:55673 reason=no_socket
+[TTOS][RUST] TTOS_FW_BLOCK dir=in proto=tcp dport=7777 src=10.0.2.2:55679 reason=no_socket
+[pid 19] [jsnet] 5 errors ok
+[pid 19] [jsnet] 6 closed ok
+[pid 19] JS_NET_OK
+[TTOS][INFO] TTOS_PROC_EXIT pid=19 code=0
+[TTOS][USER] [pid 1] [selftest] 32 js_socket ok
+[TTOS][INFO] TTOS_PROC_PREGRANT pid=20 caps=0xc1
+[TTOS][INFO] TTOS_PROC_SPAWN pid=20 name=nettest
+[pid 20] [nettest] ai ok
+[TTOS][INFO] TTOS_PROC_EXIT pid=20 code=0
+[TTOS][USER] [pid 1] [selftest] 33 ai_bridge ok
+[TTOS][INFO] TTOS_PROC_PREGRANT pid=21 caps=0xc1
+[TTOS][INFO] TTOS_PROC_SPAWN pid=21 name=nettest
+[TTOS][RUST] TTOS_AI_BRIDGE state=blocked
+[TTOS][RUST] TTOS_NET_KILLSWITCH on=1 by=21
+[pid 21] [nettest] kill ok
+[TTOS][INFO] TTOS_PROC_EXIT pid=21 code=0
+[TTOS][USER] [pid 1] [selftest] 34 killswitch ok
 [TTOS][INFO] TTOS_PROC_EXIT pid=1 code=0
 [TTOS][ OK ] TTOS_USER_OK

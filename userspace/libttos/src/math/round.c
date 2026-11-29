@@ -182,3 +182,56 @@ double nearbyint(double x) {
     __asm__ volatile ("ldmxcsr %0" : : "m"(mxcsr));
     return r;
 }
+
+long long llround(double x) {
+    if (isnan(x)) {
+        return LLONG_MIN;
+    }
+    double r = round(x);
+    if (r >= 0x1p63) {
+        return LLONG_MAX;
+    }
+    if (r <= -0x1p63) {
+        return LLONG_MIN;
+    }
+    return (long long)r;
+}
+
+long long llrint(double x) {
+    long long r;
+    __asm__ ("cvtsd2si %1, %0" : "=r"(r) : "x"(x));
+    return r;
+}
+
+float truncf(float x) {
+    uint32_t ux = ttos_f2u(x);
+    int e = (int)((ux >> 23) & 0xffU) - 127;
+
+    if (e >= 23) {
+        return x;
+    }
+    if (e < 0) {
+        return ttos_u2f(ux & 0x80000000U);
+    }
+    uint32_t mask = 0x007fffffU >> e;
+    return ttos_u2f(ux & ~mask);
+}
+
+float roundf(float x) {
+    uint32_t ux = ttos_f2u(x);
+    uint32_t sign = ux & 0x80000000U;
+    int e = (int)((ux >> 23) & 0xffU) - 127;
+
+    if (e >= 23) {
+        return x;
+    }
+    if (e < -1) {
+        return ttos_u2f(sign);
+    }
+    if (e == -1) {
+        return ttos_u2f(sign | 0x3f800000U);
+    }
+    uint32_t mask = 0x007fffffU >> e;
+    ux += 0x00400000U >> e;
+    return ttos_u2f(ux & ~mask);
+}

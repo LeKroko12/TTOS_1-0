@@ -25,6 +25,9 @@ typedef double double_t;
 #define FP_SUBNORMAL     3
 #define FP_NORMAL        4
 
+#define FP_ILOGB0        (-2147483647 - 1)
+#define FP_ILOGBNAN      (-2147483647 - 1)
+
 #define MATH_ERRNO       1
 #define MATH_ERREXCEPT   2
 #define math_errhandling MATH_ERREXCEPT
@@ -58,26 +61,32 @@ typedef double double_t;
 #define isunordered(x, y)    __builtin_isunordered((x), (y))
 
 /* Basic, rounding, and remainder operations (double) */
-double fabs(double x);
-double floor(double x);
-double ceil(double x);
-double trunc(double x);
-double round(double x);
-long   lround(double x);
-double rint(double x);
-long   lrint(double x);
-double nearbyint(double x);
-double fmod(double x, double y);
-double remainder(double x, double y);
-double modf(double x, double *iptr);
-double frexp(double x, int *exp);
-double ldexp(double x, int exp);
-double scalbn(double x, int n);
-double copysign(double x, double y);
-double nan(const char *tagp);
-double fmin(double x, double y);
-double fmax(double x, double y);
-double fdim(double x, double y);
+double    fabs(double x);
+double    floor(double x);
+double    ceil(double x);
+double    trunc(double x);
+double    round(double x);
+long      lround(double x);
+long long llround(double x);
+double    rint(double x);
+long      lrint(double x);
+long long llrint(double x);
+double    nearbyint(double x);
+double    fmod(double x, double y);
+double    remainder(double x, double y);
+double    modf(double x, double *iptr);
+double    frexp(double x, int *exp);
+double    ldexp(double x, int exp);
+double    scalbn(double x, int n);
+double    copysign(double x, double y);
+double    nan(const char *tagp);
+double    fmin(double x, double y);
+double    fmax(double x, double y);
+double    fdim(double x, double y);
+double    nextafter(double x, double y);
+double    fma(double x, double y, double z);
+int       ilogb(double x);
+double    logb(double x);
 
 /* Power, root, exponential, and logarithmic functions (double) */
 double sqrt(double x);
@@ -120,6 +129,9 @@ float  sqrtf(float x);
 float  fabsf(float x);
 float  floorf(float x);
 float  ceilf(float x);
+float  truncf(float x);
+float  roundf(float x);
+float  fmodf(float x, float y);
 
 #ifdef __cplusplus
 }

@@ -235,7 +235,7 @@ int64_t ttos_win_set_title(int64_t handle, const char* title) {
                          (uint64_t)(uintptr_t)title, tlen);
 }
 
-/* ---- error strings (matching Vfs::strerror, spec 5.4 & 10.3) ------------ */
+/* ---- error strings (matching Vfs::strerror, spec rev 6 §5.4 & §10.3) ---- */
 
 const char* ttos_strerror(int64_t err) {
     switch (err) {
@@ -262,6 +262,13 @@ const char* ttos_strerror(int64_t err) {
         case TTOS_ERR_TIMEOUT:     return "Zeitueberschreitung";
         case TTOS_ERR_NOEXEC:      return "Ungueltiges Programmformat";
         case TTOS_ERR_NAMETOOLONG: return "Pfad oder Name zu lang";
+        case TTOS_ERR_NETDOWN:     return "Netzwerk nicht verfuegbar";
+        case TTOS_ERR_CONNREFUSED: return "Verbindung abgelehnt";
+        case TTOS_ERR_CONNRESET:   return "Verbindung zurueckgesetzt";
+        case TTOS_ERR_NOTCONN:     return "Nicht verbunden";
+        case TTOS_ERR_ADDRINUSE:   return "Port bereits belegt";
+        case TTOS_ERR_UNREACH:     return "Ziel nicht erreichbar";
+        case TTOS_ERR_BLOCKED:     return "Von der Firewall blockiert";
         default:                   return "Unbekannter Fehler";
     }
 }

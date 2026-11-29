@@ -1,30 +1,29 @@
-Paket §13.5 (`shell_ui`) wurde umgesetzt.
+Paket §13.5 (`shell_ui`) wurde vollständig nach `.agents/state/architecture_spec.md` (Revision 6) umgesetzt.
 
-### Geaenderte / neu angelegte Dateien
+### Geänderte und neue Dateien
+- **Gemeinsame Helfer & Spotlight-Launcher:**
+  - [util.hpp](file:///C:/Users/bened/Documents/GitHub/TTOS_1-0/kernel/apps/common/util.hpp) & [queues.cpp](file:///C:/Users/bened/Documents/GitHub/TTOS_1-0/kernel/apps/common/queues.cpp): `parse_ipv4`, `format_ipv4`, `format_mac`, `format_rate`, `utf8_to_ascii` sowie Scanner-Queue (`enqueue_sec_scan`/`dequeue_sec_scan`).
+  - [launcher.cpp](file:///C:/Users/bened/Documents/GitHub/TTOS_1-0/kernel/apps/launcher.cpp): `ASSISTANT` mit Titel `"TT-AI fragen"`, Untertitel `"Host-KI: <model>"` bzw. `"Offline-Assistent"`, Präfix `?` liefert ausschließlich `ASSISTANT`.
+- **Kernel-Apps:**
+  - [sec_app.cpp](file:///C:/Users/bened/Documents/GitHub/TTOS_1-0/kernel/apps/sec/sec_app.cpp): TT-Sec mit 120-px-Seitenleiste und allen 7 Bereichen (`Sandbox`, `Verbindungen`, `Firewall`, `Scanner`, `Sniffer`, `Hex`, `Crypto`), 18-px-Tabellen mit Klick/Mausrad/Pfeilen, Scanner-Export nach `/home/security_reports/scan-YYYYMMDD-HHMMSS.txt`, Sniffer-Stopp beim Schließen, Hex-Editor (`Ctrl+S`, Nibble/ASCII-Überschreiben, `ACCENT`/`WARN`-Markierung, Schließschutz per Toast) und Crypto (`SHA-256`, `BLAKE3`, `ChaCha20`).
+  - [ai_app.cpp](file:///C:/Users/bened/Documents/GitHub/TTOS_1-0/kernel/apps/ai/ai_app.cpp): Zustandszeile (`Host-KI: <model>`, wartet, kein COM2, gesperrt), lokale Systemregeln (`scanne`, `netz aus`/`kill-switch`/`offline`, `netz an` wirkungslos, `netz status`/`ip`, `ping`), `ttai_submit` + Streaming in `on_tick`, `[ Abbrechen ]`/`Esc`, UTF-8→ASCII-Anzeige, `[ In TT-Code oeffnen ]` nach `/tmp/ai_snippet.<ext>`.
+  - [term_app.cpp](file:///C:/Users/bened/Documents/GitHub/TTOS_1-0/kernel/apps/term/term_app.cpp): Builtins `net` und `ping <ip|name> [anzahl]` (nicht blockierend in `on_tick`, `TTNET_OWNER_TERM`, `Ctrl+C` -> `ttnet_cancel`), beide in `help` und Tab-Vervollständigung.
+  - [monitor_app.cpp](file:///C:/Users/bened/Documents/GitHub/TTOS_1-0/kernel/apps/monitor/monitor_app.cpp): Netz-Statuszeile `Netz: <ip|offline>  ^<tx>/s v<rx>/s  Verbindungen: <n>` (1-s-Aktualisierung).
+  - [settings_app.cpp](file:///C:/Users/bened/Documents/GitHub/TTOS_1-0/kernel/apps/settings/settings_app.cpp): Tab `Netzwerk` (MAC, IP/Prefix, Gateway, DNS, DHCP, Zähler, Kill-Switch-Schalter, KI-Bridge-Zustand) sowie `Ueber`-Zeilen für `smoltcp 0.12.0, E1000` und `TT-AI Host-Bridge: COM2, Protokoll 1`.
+- **Userspace-Testprogramme:**
+  - [app.manifest](file:///C:/Users/bened/Documents/GitHub/TTOS_1-0/userspace/apps/nettest/app.manifest) & [main.c](file:///C:/Users/bened/Documents/GitHub/TTOS_1-0/userspace/apps/nettest/main.c): `/bin/nettest` mit `up`, `ping`, `tcp <p>`, `udp <p>`, `inbound`, `ai`, `kill [ai]`.
+  - [main.c](file:///C:/Users/bened/Documents/GitHub/TTOS_1-0/userspace/apps/selftest/main.c): `argv`-Auswertung (`nettest=<port>`, `aitest=1`) und Prüfungen 26–34 (`net_up` bis `killswitch` zuletzt); Prüfungen 1–25 und [app.manifest](file:///C:/Users/bened/Documents/GitHub/TTOS_1-0/userspace/apps/selftest/app.manifest) blieben unverändert.
+- **Share (`userspace/share/`):**
+  - [net_selftest.py](file:///C:/Users/bened/Documents/GitHub/TTOS_1-0/userspace/share/python/net_selftest.py), [net_selftest.js](file:///C:/Users/bened/Documents/GitHub/TTOS_1-0/userspace/share/js/net_selftest.js)
+  - Python-Beispiele: [portscan.py](file:///C:/Users/bened/Documents/GitHub/TTOS_1-0/userspace/share/python/examples/portscan.py), [http_get.py](file:///C:/Users/bened/Documents/GitHub/TTOS_1-0/userspace/share/python/examples/http_get.py), [tcp_server.py](file:///C:/Users/bened/Documents/GitHub/TTOS_1-0/userspace/share/python/examples/tcp_server.py), [ai_frage.py](file:///C:/Users/bened/Documents/GitHub/TTOS_1-0/userspace/share/python/examples/ai_frage.py)
+  - JS-Beispiele: [portscan.js](file:///C:/Users/bened/Documents/GitHub/TTOS_1-0/userspace/share/js/examples/portscan.js), [ai_frage.js](file:///C:/Users/bened/Documents/GitHub/TTOS_1-0/userspace/share/js/examples/ai_frage.js)
+  - [README.txt](file:///C:/Users/bened/Documents/GitHub/TTOS_1-0/userspace/share/README.txt): um Netzwerk-, Firewall-, Kill-Switch-, `socket`-, `nettest`- und KI-Host-Bridge-Abschnitte ergänzt.
 
-- **Built-in-Apps (`kernel/apps/`)**:
-  - [code_app.cpp](file:///C:/Users/bened/Documents/GitHub/TTOS_1-0/kernel/apps/code/code_app.cpp#L501-L570): `CodeApp::run_current()` nach §7.5 implementiert (leerer Pfad oeffnet Pfadleiste via `save_file()`, `.py` speichert ungesicherte Aenderungen bzw. fehlende Dateien via `Vfs::write_all`, lehnt Leerzeichen im Pfad ab, ruft `enqueue_term_command("python <pfad>")` + `Wm::launch("term", nullptr)` auf; `.js`/`.ts` mit M5c-Warnung; sonst Info; alte M5a-Hinweise entfernt).
-  - [term_app.cpp](file:///C:/Users/bened/Documents/GitHub/TTOS_1-0/kernel/apps/term/term_app.cpp#L633-L644): `TermApp::on_open_path()` startet bei `*.py` `/bin/python.elf` mit `<pfad>`; `TermApp::exec_line()` ([L1054-L1161](file:///C:/Users/bened/Documents/GitHub/TTOS_1-0/kernel/apps/term/term_app.cpp#L1054-L1161)) prueft nach Regel 2 implizite `.py`-Dateien relativ zu `cwd_` und vergroessert den Kommando-Tokenpuffer auf `Vfs::PATH_MAX`; `TermApp::cmd_run()` ([L1638-L1649](file:///C:/Users/bened/Documents/GitHub/TTOS_1-0/kernel/apps/term/term_app.cpp#L1638-L1649)) unterstuetzt ebenfalls `.py`; `TermApp::cmd_help()` ([L1177-L1187](file:///C:/Users/bened/Documents/GitHub/TTOS_1-0/kernel/apps/term/term_app.cpp#L1177-L1187)) nennt `python`.
-  - [ai_app.cpp](file:///C:/Users/bened/Documents/GitHub/TTOS_1-0/kernel/apps/ai/ai_app.cpp#L190-L347): `AiApp::process_query()` erweitert `starte`/`run` fuer `python`, `python <datei.py>` und `<datei.py>` sowie den `hilfe`-Text; Banner (`Offline-Regelmodus - LLM folgt in Phase 6`) unveraendert.
-  - [settings_app.cpp](file:///C:/Users/bened/Documents/GitHub/TTOS_1-0/kernel/apps/settings/settings_app.cpp#L372-L374): `SettingsApp::paint_about()` um `Python: MicroPython 1.24.1` ergaenzt.
-- **Userspace-Programme (`userspace/apps/`)**:
-  - [selftest/main.c](file:///C:/Users/bened/Documents/GitHub/TTOS_1-0/userspace/apps/selftest/main.c#L285-L435): Pruefungen 1–15 unveraendert erhalten; Pruefungen `16 fpu_basic`, `17 fpu_isolation`, `18 time`, `19 tt_ui`, `20 libm` und `21 python` (`TTOS_WAIT_NOHANG` + `ttos_sleep_ms(50)` bis 40 s, sonst `ttos_kill` + `FAIL`) nach §11.4 ergaenzt.
-  - [fpustress/main.c](file:///C:/Users/bened/Documents/GitHub/TTOS_1-0/userspace/apps/fpustress/main.c) und [fpustress/app.manifest](file:///C:/Users/bened/Documents/GitHub/TTOS_1-0/userspace/apps/fpustress/app.manifest): `caps=console`, Parameter `s` in `1..9` (sonst Exit 2), MXCSR-RC `s % 4`, Laden von `xmm0`–`xmm15` mit `s*1000 + i + 0.5` in einem `asm volatile`-Block, reine Integer-Zaehlschleife ohne Funktionsaufrufe, Pruefung aller 16 Register und MXCSR-RC ueber 150 ms, Ausgabe `fpustress <s> ok` / `FAIL` (Exit 0 / 1).
-- **Share & Python (`userspace/share/`)**:
-  - [README.txt](file:///C:/Users/bened/Documents/GitHub/TTOS_1-0/userspace/share/README.txt): auf M5b und MicroPython 1.24.1 aktualisiert.
-  - [python/selftest.py](file:///C:/Users/bened/Documents/GitHub/TTOS_1-0/userspace/share/python/selftest.py): Pruefungen 1–13 mit `[py] <n> <name> ok|skip`, `PY_SELFTEST OK` (Exit 0) bzw. `PY_SELFTEST FAIL <n>` (Exit `n`).
-  - [python/lib/mathutil.py](file:///C:/Users/bened/Documents/GitHub/TTOS_1-0/userspace/share/python/lib/mathutil.py): `add(a, b)`, `mean(seq)`, `clamp(x, lo, hi)`.
-  - [python/examples/hallo.py](file:///C:/Users/bened/Documents/GitHub/TTOS_1-0/userspace/share/python/examples/hallo.py), [ui_hello.py](file:///C:/Users/bened/Documents/GitHub/TTOS_1-0/userspace/share/python/examples/ui_hello.py), [rechner.py](file:///C:/Users/bened/Documents/GitHub/TTOS_1-0/userspace/share/python/examples/rechner.py), [uhr.py](file:///C:/Users/bened/Documents/GitHub/TTOS_1-0/userspace/share/python/examples/uhr.py).
-
-### Selbstpruefung (§2.5, ohne Schreibzugriffe nach `build/`)
-
-- `clang++` Kernel-Syntaxpruefung (`-Wall -Wextra -fsyntax-only`) fuer `code_app.cpp`, `term_app.cpp`, `ai_app.cpp`, `settings_app.cpp`: warnungsfrei bestanden.
-- `clang` C11-Kompilierung nach `%TEMP%`:
-  - `userspace/apps/fpustress/main.c` (`-Wall -Wextra -c` sowie `-S`-Pruefung der Zaehlschleife ohne XMM-Nutzung): warnungsfrei bestanden.
-  - `userspace/apps/selftest/main.c` (`-Wall -Wextra -c`): warnungsfrei bestanden (Hinweis: Da `userspace/libttos/include/math.h` von `rust_drivers` in diesem Workspace noch nicht vorhanden war, wurde fuer die isolierte Syntax-/Objektpruefung ein temporaerer `math.h`-Stub mit `sqrt`/`fabs` in `%TEMP%` eingebunden; `stdlib.h` und `setjmp.h` waren bereits vorhanden).
-- `py_compile` nach `%TEMP%` fuer alle 6 `.py`-Dateien unter `userspace/share/python/`: fehlerfrei bestanden.
-- ASCII-Pruefung ueber alle 14 geaenderten/neuen Dateien: ausschliesslich reines ASCII.
+### Selbstprüfung (nichts nach `build/` geschrieben)
+- **Kernel-C++ (`clang++ -Wall -Wextra -Werror -fsyntax-only` mit Kernel-Flags §2.2):** grün für `queues.cpp`, `launcher.cpp`, `registry.cpp`, `sec_app.cpp`, `ai_app.cpp`, `term_app.cpp`, `monitor_app.cpp`, `settings_app.cpp`, `code_app.cpp`, `files_app.cpp`.
+- **Userspace-C (`clang -Wall -Wextra -Werror -c` nach `%TEMP%\ttos_shell_ui_check\`):** `nettest/main.c` -> `nettest.o` und `selftest/main.c` -> `selftest.o` fehler- und warnungsfrei kompiliert.
+- **Python (`python -m py_compile` mit `PYTHONPYCACHEPREFIX` in `%TEMP%`):** `net_selftest.py`, `portscan.py`, `http_get.py`, `tcp_server.py`, `ai_frage.py`, `selftest.py` ok (keine `__pycache__`-Ordner im Repo).
+- **ASCII- & JS-Prüfung:** Alle 20 geänderten/neuen Dateien bestehen reines ASCII ohne Konstrukte aus Rev 5 §7.10.5.
 
 ### Offene CRs
-
-Keine (FROZEN-Dateien wurden nicht veraendert, keine `.agents/state/cr_shell_ui.md` erforderlich).
+- Keine.

@@ -1,20 +1,20 @@
 {
   "claude": {
-    "5h_pct": 100,
-    "5h_reset": "2026-11-20T19:50:00.466983+00:00",
-    "7d_pct": 7,
-    "7d_reset": "2026-11-26T23:00:00.467010+00:00",
+    "5h_pct": 47,
+    "5h_reset": 1795950000,
+    "7d_pct": 27,
+    "7d_reset": 1796338800,
     "note": null,
-    "updated": 1795189436.362842,
+    "updated": 1795933141.8374217,
     "status": null
   },
   "gemini": {
     "5h_pct": null,
     "5h_reset": null,
-    "7d_pct": 56,
+    "7d_pct": 17,
     "7d_reset": null,
     "note": null,
-    "updated": 1795189469.5689821,
+    "updated": 1795933129.9984107,
     "raw_note": null
   }
 }

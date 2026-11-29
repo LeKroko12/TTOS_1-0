@@ -13,66 +13,6 @@
 #include <string.h>
 #include "libc_internal.h"
 
-/* ---- streams ---------------------------------------------------------------- */
-
-struct ttos_libc_file {
-    int fd;
-    int buffered;
-    size_t pos;
-    char buf[256];
-};
-
-static struct ttos_libc_file g_stdout_file = { TTOS_FD_STDOUT, 1, 0, { 0 } };
-static struct ttos_libc_file g_stderr_file = { TTOS_FD_STDERR, 0, 0, { 0 } };
-
-FILE* stdout = &g_stdout_file;
-FILE* stderr = &g_stderr_file;
-
-static int file_valid(const FILE* f) {
-    return f == &g_stdout_file || f == &g_stderr_file;
-}
-
-static int fd_write_all(int fd, const char* data, size_t len) {
-    size_t off = 0;
-    while (off < len) {
-        int64_t r = ttos_write(fd, data + off, len - off);
-        if (r <= 0) {
-            return -1;
-        }
-        off += (size_t)r;
-    }
-    return 0;
-}
-
-static int file_flush(FILE* f) {
-    if (!f->buffered || f->pos == 0) {
-        return 0;
-    }
-    size_t n = f->pos;
-    f->pos = 0;
-    return fd_write_all(f->fd, f->buf, n);
-}
-
-void __ttos_stdio_flush(void) {
-    (void)file_flush(&g_stdout_file);
-}
-
-static int file_write(FILE* f, const char* data, size_t len) {
-    if (!f->buffered) {
-        return fd_write_all(f->fd, data, len);
-    }
-    int rc = 0;
-    for (size_t i = 0; i < len; ++i) {
-        f->buf[f->pos++] = data[i];
-        if (data[i] == '\n' || f->pos >= sizeof(f->buf)) {
-            if (file_flush(f) < 0) {
-                rc = -1;
-            }
-        }
-    }
-    return rc;
-}
-
 /* ---- output sink ------------------------------------------------------------ */
 
 typedef struct {
@@ -82,12 +22,15 @@ typedef struct {
     size_t pos;
     size_t total;     /* characters produced (also beyond cap) */
     size_t spos;      /* staged bytes for stream targets */
+    int failed;       /* a stream write came back short */
     char stage[128];
 } sink_t;
 
 static void sink_drain(sink_t* s) {
     if (s->f && s->spos > 0) {
-        (void)file_write(s->f, s->stage, s->spos);
+        if (!s->failed && __ttos_file_write(s->f, s->stage, s->spos) != s->spos) {
+            s->failed = 1;
+        }
         s->spos = 0;
     }
 }
@@ -733,7 +676,7 @@ static int clamp_total(size_t total) {
 }
 
 static int stream_vprintf(FILE* f, const char* fmt, va_list ap) {
-    if (!file_valid(f)) {
+    if (!__ttos_file_writable(f)) {
         return EOF;
     }
     sink_t s;
@@ -743,8 +686,12 @@ static int stream_vprintf(FILE* f, const char* fmt, va_list ap) {
     s.pos = 0;
     s.total = 0;
     s.spos = 0;
+    s.failed = 0;
     format_core(&s, fmt, ap);
     sink_drain(&s);
+    if (s.failed) {
+        return EOF;
+    }
     return clamp_total(s.total);
 }
 
@@ -758,6 +705,7 @@ int vsnprintf(char* buf, size_t cap, const char* fmt, va_list ap) {
     s.pos = 0;
     s.total = 0;
     s.spos = 0;
+    s.failed = 0;
     format_core(&s, fmt, ap);
     if (buf && cap > 0) {
         buf[s.pos] = '\0';
@@ -803,70 +751,4 @@ int printf(const char* fmt, ...) {
     int r = stream_vprintf(stdout, fmt, ap);
     va_end(ap);
     return r;
-}
-
-int fputs(const char* str, FILE* f) {
-    if (!file_valid(f)) {
-        return EOF;
-    }
-    if (!str) {
-        str = "(null)";
-    }
-    if (file_write(f, str, strlen(str)) < 0) {
-        return EOF;
-    }
-    return 0;
-}
-
-int puts(const char* str) {
-    if (!str) {
-        str = "(null)";
-    }
-    size_t len = strlen(str);
-    if (file_write(stdout, str, len) < 0 || file_write(stdout, "\n", 1) < 0) {
-        return EOF;
-    }
-    return clamp_total(len + 1);
-}
-
-int fputc(int c, FILE* f) {
-    if (!file_valid(f)) {
-        return EOF;
-    }
-    char ch = (char)c;
-    if (file_write(f, &ch, 1) < 0) {
-        return EOF;
-    }
-    return (unsigned char)ch;
-}
-
-int putc(int c, FILE* f) {
-    return fputc(c, f);
-}
-
-int putchar(int c) {
-    return fputc(c, stdout);
-}
-
-size_t fwrite(const void* data, size_t size, size_t count, FILE* f) {
-    if (!file_valid(f) || !data || size == 0 || count == 0) {
-        return 0;
-    }
-    if (count > SIZE_MAX / size) {
-        return 0;
-    }
-    if (file_write(f, (const char*)data, size * count) < 0) {
-        return 0;
-    }
-    return count;
-}
-
-int fflush(FILE* f) {
-    if (f == NULL) {
-        return file_flush(&g_stdout_file) < 0 ? EOF : 0;
-    }
-    if (!file_valid(f)) {
-        return EOF;
-    }
-    return file_flush(f) < 0 ? EOF : 0;
 }

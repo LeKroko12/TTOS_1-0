@@ -1,4 +1,4 @@
-/* TTOS 1.0 - MicroPython v1.24.1 port configuration (spec rev 4 §7.7) */
+/* TTOS 1.0 - MicroPython v1.24.1 port configuration (spec rev 5 §7.7) */
 #ifndef TTOS_MPCONFIGPORT_H
 #define TTOS_MPCONFIGPORT_H
 
@@ -58,7 +58,15 @@
 #define MICROPY_PY_GC                           (1)
 #define MICROPY_PY_MICROPYTHON                  (1)
 #define MICROPY_PY_THREAD                       (0)
-#define MICROPY_PY_IO                           (0)
+#define MICROPY_PY_IO                           (1)
+#define MICROPY_PY_IO_IOBASE                    (0)
+#define MICROPY_PY_IO_BYTESIO                   (1)
+#define MICROPY_PY_JSON                         (1)
+#define MICROPY_PY_JSON_SEPARATORS              (1)
+#define MICROPY_PY_RE                           (1)
+#define MICROPY_PY_RE_MATCH_GROUPS              (1)
+#define MICROPY_PY_RE_MATCH_SPAN_START_END      (1)
+#define MICROPY_PY_RE_SUB                       (1)
 #define MICROPY_PY_ERRNO                        (0)
 
 #define MICROPY_PY_SYS                          (1)
@@ -87,8 +95,8 @@ typedef intptr_t  mp_off_t;
 /* Direct un-cooked stdout printing to fd 1 (spec §7.7). */
 #define MP_PLAT_PRINT_STRN(str, len) mp_hal_stdout_tx_strn((str), (len))
 
-/* Port provides builtin open() because MICROPY_PY_IO is 0 (spec §7.7). */
-#define MICROPY_PORT_BUILTINS \
-    { MP_ROM_QSTR(MP_QSTR_open), MP_ROM_PTR(&mp_builtin_open_obj) },
+/* open() is port/file.c's mp_builtin_open_obj. With MICROPY_PY_IO = 1 upstream
+ * registers it in builtins and io itself, so the port adds no builtins entry
+ * (builtins.open is io.open, spec §7.7). */
 
 #endif /* TTOS_MPCONFIGPORT_H */

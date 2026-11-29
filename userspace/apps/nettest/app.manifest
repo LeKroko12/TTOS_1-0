@@ -1,0 +1,3 @@
+name=nettest
+caps=console,sysinfo,net
+description=TTOS network self-test

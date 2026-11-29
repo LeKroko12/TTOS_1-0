@@ -8,7 +8,8 @@
  *
  * - pid 0 is only preempted while parked in proc::idle() (`g_idle_safe`).
  * - User tasks run with 10 ms time slices in round-robin, yielding to pid 0
- *   on input IRQs (IRQ1/IRQ12) or every >= 16 ms so the desktop stays at 60 FPS.
+ *   on every device IRQ except the timer (keyboard, mouse, NIC, COM2; spec rev 6
+ *   §4.3 E6.2) or every >= 16 ms so the desktop stays at 60 FPS.
  */
 
 namespace ttos::proc {
@@ -120,7 +121,9 @@ arch::InterruptFrame* schedule(arch::InterruptFrame* frame, int irq) {
     Task* cur = current();
     Task* kt = kernel_task();
 
-    if (irq == 1 || irq == 12) {
+    // E6.2 (rev 6): any IRQ except IRQ 0 (timer) wakes pid 0 - input devices,
+    // the NIC (packets for ttnet_poll) and COM2 (AI bridge bytes for ttai_poll).
+    if (irq > 0) {
         g_input_pending = true;
     }
 
@@ -142,7 +145,7 @@ arch::InterruptFrame* schedule(arch::InterruptFrame* frame, int irq) {
         if (!g_idle_safe) {
             return frame;
         }
-        // Inside proc::idle(): give pid 0 immediate control on input IRQs,
+        // Inside proc::idle(): give pid 0 immediate control on device IRQs,
         // or if no user task is ready.
         if (g_input_pending) {
             return switch_to_kernel(now);
@@ -157,7 +160,7 @@ arch::InterruptFrame* schedule(arch::InterruptFrame* frame, int irq) {
     }
 
     // A user task was interrupted (IRQ, syscall, or fault).
-    // E6.2: return to pid 0 on input IRQ, >= 16 ms budget, or no ready user task.
+    // E6.2: return to pid 0 on a device IRQ, >= 16 ms budget, or no ready user task.
     const bool kernel_due = g_input_pending ||
                             (now >= g_last_kernel_ms && (now - g_last_kernel_ms) >= KERNEL_RETURN_MS);
     if (g_idle_safe && (kernel_due || !any_ready_user())) {

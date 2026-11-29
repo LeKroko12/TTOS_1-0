@@ -51,10 +51,16 @@ struct SurfaceSlot {
 };
 
 // Restart context of a blocked (restartable) syscall, spec §4.3 E7.
+// Rev 6: `net_started` marks syscalls with a "first call" (NET_RESOLVE,
+// NET_PING, AI_ASK) whose operation is already running; `ai_req_id` is the
+// bridge request id of a running AI_ASK (cancelled on timeout and in E8).
 struct RestartCtx {
     bool     valid;
-    uint8_t  _pad[3];
+    bool     net_started;
+    uint8_t  _pad[2];
     int32_t  prompt_id;           // > 0 while a permission prompt is open
+    int32_t  ai_req_id;           // > 0 while AI_ASK owns a bridge request
+    uint32_t _pad2;
     uint64_t nr;
     uint64_t rip;                 // address of the `int 0x80` instruction
     uint64_t start_ms;            // first entry

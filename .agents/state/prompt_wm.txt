@@ -3,24 +3,19 @@ Bearbeite AUSSCHLIESSLICH Dateien in deinem zugewiesenen Arbeitsordner und lies 
 
 Dein Zuständigkeitsbereich (NUR HIER SCHREIBEN): userspace (Window Manager/Graphics)
 Gemeinsame ABI-Header: kernel/include/ttos/abi/
-Aufgabe: Lies `.agents/state/architecture_spec.md` (Revision 4) vollständig, insbesondere §0.4, §12 und §13.0. Setze Paket §13.4 vollständig um. Keine Rückfragen.
+Aufgabe: Lies `.agents/state/architecture_spec.md` (Revision 6) vollständig, insbesondere §0.4, §12 und §13.0. Für Abschnitte mit dem Vermerk ‚unverändert (Rev 5 §x)‘ gilt `.agents/state/architecture_spec_rev5.md`. Setze Paket §13.4 vollständig um. Keine Rückfragen.
 
-Kernpunkte (§13.4):
-1. `userspace/tt_ui/src/*.c`: Alle 37 Funktionen aus dem FROZEN-Header `userspace/tt_ui/include/tt_ui.h` mit exakt dem Verhalten aus §7.6 in C11 implementieren:
-   - Fenster & Lebenszyklus: `WIN_CREATE`/`WIN_DESTROY`, `ttui_last_error`, `ttui_close` sicher aus Callbacks (danach `BADF`), `TTOS_EV_CLOSE` ruft `on_close` (bei `false` offen lassen, sonst `ttui_close`), max. 4 Fenster pro Prozess.
-   - Theme & Rendering: Farben aus `kernel/gui/theme.hpp` kopiert, `ttui_is_dark` aus `ttos_sysinfo().theme_dark` bei `create`, `REDRAW`, `FOCUS_IN` neu gelesen; eigener 8x16-Font (Kopie aus `kernel/gui/font.cpp`, 0x20–0x7E); UTF-8 speichern, beim Rendern Umlaute umschreiben (ae/oe/ue/Ae/Oe/Ue/ss, sonst `?`); Dirty-Tracking und Zeichnen nur außerhalb von Callbacks, umschließendes Dirty-Rect per `WIN_PRESENT`, abgerundete Buttons (Radius 6).
-   - Alle 7 Widget-Arten (max. 64 pro Fenster): Label, Button, Input (<= 255 B, Placeholder, Navigation/Edit, Horizontal-Scroll, `on_submit`), Checkbox, Textbox (<= 8192 B, Umbruch, Scrollbar zum Ziehen/Klicken), Progress (0–100), Canvas (eigener `malloc`-Pixelpuffer, Clipping, `on_mouse`).
-   - Fokus (Tab/Shift+Tab, 2-px-Rahmen in `ACCENT`, Klick auf leere Fläche entfernt Fokus, unkonsumierte Tasten an `on_key`).
-   - Timer (max. 8 pro Fenster, >= 10 ms) & Event-Loop (`ttui_pump` ohne Busy-Wait, bei 1 Fenster `WIN_POLL`, bei mehreren `ttos_sleep_ms(min(t, 10))`; `ttui_run`; Aufruf aus Callback liefert `TTOS_ERR_INVAL`). Speicher ausschließlich über `malloc`/`free`.
-2. `userspace/apps/uidemo/main.c` und `userspace/apps/uidemo/app.manifest` (`caps=gui`) nach §7.4 implementieren: Label, Button-Zähler, Input mit Echo in Textbox, Checkbox blendet Canvas ein/aus, Progress per Timer (alle 100 ms), Canvas zum Malen, Exit beim Schließen.
-3. Kernel (`kernel/gui/**`, `kernel/drivers/framebuffer.{hpp,cpp}`): keine Pflichtänderung; Korrekturen im eigenen Bereich nur falls für TT-UI nötig und ohne Änderung von FROZEN-Headern.
-4. Selbstprüfung (§2.5, nichts nach `build/` schreiben): alle `userspace/tt_ui/src/*.c` und `userspace/apps/uidemo/main.c` mit Userspace-Flags (§2.2) nach `<TEMP>` warnungsfrei (`-Wall -Wextra`) kompilieren und `uidemo` in `<TEMP>` gegen vorhandene libttos-Objekte linken. Keine Regresse gegenüber M5a.
+Kernpunkte (Paket §13.4):
+1. Top-Bar Netz-Widget (§6.7, §6.8): Ersetzt das Platzhalter-Badge `FW: --` links neben `[AI]` (Breite 150 px, Höhe 20 px). Liest `ttnet_get_info` einmal pro Sekunde in `tick_and_render` und `ttnet_killswitch()` in jedem Frame. Zeichnet 8-px-Status-Punkt und Text gemäß Zustandstabelle §6.8 (`killswitch=1` -> `DANGER` + `OFFLINE`; `!present || !link_up` -> `MUTED` + `kein Netz`; `last_block_ms` < 5000 ms alt -> `DANGER` + Raten; `!configured` oder offener Prompt mit Cap `NET` -> `WARN` + `DHCP...` bzw. Raten; sonst `OK` + Raten). Raten-Format `^<tx> v<rx>` (`< 1000` -> `<n>B`, `< 10000` -> `<n.n>K` abgeschnitten, `< 1000000` -> `<n>K`, sonst `<n.n>M`).
+2. Erkennung „offener Prompt mit Cap `NET`“: wm-intern aus der bestehenden Prompt-Warteschlange ermitteln (für gelbe Anzeige im Netz-Widget).
+3. `[AI]`-Knopf (§6.7): in `OK`-Farbe zeichnen, wenn `ttai_state() == TTAI_STATE_CONNECTED`, sonst wie bisher.
+4. Netz-Menü (§6.8): Klick auf das Netz-Widget öffnet/schließt das Panel (260x156 px unter dem Widget, rechtsbündig, Schatten wie Systemmenü) mit 5 Zeilen: Netz-Status (`Netz: <ip>/<prefix> (e1000)` / `Netz: DHCP laeuft...` / `Netz: keine Karte`), `Firewall: aktiv, <in_blocked> blockiert`, `Verbindungen: <active_conns>`, Schalter `[ Kill-Switch: AUS ]` (`FG`) bzw. `[ Kill-Switch: AN ]` (`DANGER`) -> `ttnet_set_killswitch(!on, 0)` + Toast `Netzwerk gekappt (Kill-Switch)` / `Netzwerk wieder freigegeben` (Menü bleibt offen), `TT-Sec oeffnen` -> `Wm::launch("sec")` (Menü schließt). Klick außerhalb oder `Esc` schließt.
+5. Globale Shortcuts & Routing (§6.4): `Ctrl+Alt+K` aktiviert Kill-Switch (`ttnet_set_killswitch(true, 0)`, schaltet nie aus) mit Toast `Netzwerk gekappt (Kill-Switch)`; `Esc` schließt auch das Netz-Menü, wenn offen. Eingabe-Priorität nach §6.4 beibehalten (Netz-Menü verhält sich wie Systemmenü).
+6. Selbstprüfung (§2.5, §13.4.3, nichts nach `build/` schreiben): C++-Syntaxprüfung von `kernel/gui/**`. FROZEN-Header `wm.hpp`, `ui.hpp` und `tt_ui.h` bleiben unverändert. Kein Regress gegenüber M5c, alle UI-Texte rein ASCII.
 
-Ownership (§12.2, exklusiv):
+Ownership (§12.2):
 - `kernel/gui/**` (außer `wm.hpp`, `ui.hpp`), `kernel/drivers/framebuffer.{hpp,cpp}`
-- `userspace/tt_ui/**` (außer `include/tt_ui.h`), `userspace/apps/uidemo/**`
-FROZEN-Dateien (§12.1) nicht ändern; nötige Änderungen nur in `.agents/state/cr_wm.md` vermerken.
+- `userspace/tt_ui/**` (außer `include/tt_ui.h`), `userspace/apps/uidemo/**`, `userspace/runtimes/quickjs/port/mod_tt_ui.c`
 
 Symbol-Checkliste:
-- Alle 37 Funktionen aus `userspace/tt_ui/include/tt_ui.h`: `ttui_window_create`, `ttui_last_error`, `ttui_window_destroy`, `ttui_close`, `ttui_is_open`, `ttui_set_title`, `ttui_width`, `ttui_height`, `ttui_is_dark`, `ttui_color`, `ttui_on_key`, `ttui_on_close`, `ttui_add_timer`, `ttui_remove_timer`, `ttui_add_label`, `ttui_add_button`, `ttui_add_input`, `ttui_add_checkbox`, `ttui_add_textbox`, `ttui_add_progress`, `ttui_add_canvas`, `ttui_kind`, `ttui_set_text`, `ttui_get_text`, `ttui_append_text`, `ttui_set_value`, `ttui_get_value`, `ttui_set_visible`, `ttui_set_enabled`, `ttui_focus`, `ttui_canvas_clear`, `ttui_canvas_pixel`, `ttui_canvas_rect`, `ttui_canvas_line`, `ttui_canvas_text`, `ttui_run`, `ttui_pump`
-- `main` in `userspace/apps/uidemo/main.c`
+Geänderte `Compositor`-Interna (Top-Bar-Layout, Netz-Widget- und `[AI]`-Zeichnen, Netz-Menü-Zeichnen und Klick-Behandlung, Prompt-Prüfung auf Cap `NET`, globale Shortcuts `Ctrl+Alt+K` und `Esc`).

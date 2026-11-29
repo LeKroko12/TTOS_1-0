@@ -1,8 +1,10 @@
-/* TTOS 1.0 - libttos freestanding C11 standard library (spec rev 4 §10.3, §10.5)
+/* TTOS 1.0 - libttos freestanding C11 standard library (spec rev 6 §10.3, §10.5, §10.7)
  *
- * Implements string.h, ctype.h, errno.h, assert.h, time.h and the non-heap /
- * non-float parts of stdlib.h. Heap allocator is in malloc.c, stdio/printf in
- * printf.c, strtod/strtof/atof in strtod.c, setjmp/longjmp in setjmp.S.
+ * Implements string.h, ctype.h, errno.h (incl. the TTOS_ERR_* -> errno
+ * mapping), assert.h and the non-heap / non-float parts of stdlib.h.
+ * Heap allocator is in malloc.c, streams in stdio.c, printf in printf.c,
+ * time functions in time.c, fenv.h in fenv.c, strtod/strtof/atof in strtod.c,
+ * setjmp/longjmp in setjmp.S.
  */
 
 #include "ttos.h"
@@ -13,12 +15,80 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <time.h>
 #include "libc_internal.h"
 
 /* ---- errno ------------------------------------------------------------------ */
 
 int errno = 0;
+
+/* Table spec §10.7: TTOS_ERR_* (index = -code) -> errno. */
+static const int k_err_to_errno[] = {
+    0,             /*  0 TTOS_OK               */
+    EACCES,        /* -1 TTOS_ERR_PERM         */
+    ENOENT,        /* -2 TTOS_ERR_NOENT        */
+    EEXIST,        /* -3 TTOS_ERR_EXIST        */
+    ENOTDIR,       /* -4 TTOS_ERR_NOTDIR       */
+    EISDIR,        /* -5 TTOS_ERR_ISDIR        */
+    ENOSPC,        /* -6 TTOS_ERR_NOSPC        */
+    EACCES,        /* -7 TTOS_ERR_LOCKED       */
+    EROFS,         /* -8 TTOS_ERR_ROFS         */
+    EINVAL,        /* -9 TTOS_ERR_INVAL        */
+    EFBIG,         /* -10 TTOS_ERR_TOOBIG      */
+    ENOTEMPTY,     /* -11 TTOS_ERR_NOTEMPTY    */
+    EIO,           /* -12 TTOS_ERR_IO          */
+    ENOMEM,        /* -13 TTOS_ERR_NOMEM       */
+    EBADF,         /* -14 TTOS_ERR_BADF        */
+    EFAULT,        /* -15 TTOS_ERR_FAULT       */
+    ENOSYS,        /* -16 TTOS_ERR_NOSYS       */
+    ESRCH,         /* -17 TTOS_ERR_SRCH        */
+    EMFILE,        /* -18 TTOS_ERR_LIMIT       */
+    EAGAIN,        /* -19 TTOS_ERR_AGAIN       */
+    ETIMEDOUT,     /* -20 TTOS_ERR_TIMEOUT     */
+    ENOEXEC,       /* -21 TTOS_ERR_NOEXEC      */
+    ENAMETOOLONG,  /* -22 TTOS_ERR_NAMETOOLONG */
+    ENETDOWN,      /* -23 TTOS_ERR_NETDOWN     */
+    ECONNREFUSED,  /* -24 TTOS_ERR_CONNREFUSED */
+    ECONNRESET,    /* -25 TTOS_ERR_CONNRESET   */
+    ENOTCONN,      /* -26 TTOS_ERR_NOTCONN     */
+    EADDRINUSE,    /* -27 TTOS_ERR_ADDRINUSE   */
+    EHOSTUNREACH,  /* -28 TTOS_ERR_UNREACH     */
+    EACCES,        /* -29 TTOS_ERR_BLOCKED     */
+};
+
+#define ERR_TABLE_LEN (sizeof(k_err_to_errno) / sizeof(k_err_to_errno[0]))
+
+int __ttos_errno_from_err(int64_t err) {
+    if (err >= 0) {
+        return 0;
+    }
+    if (err < -(int64_t)(ERR_TABLE_LEN - 1u)) {
+        return EIO;   /* unknown kernel code: report a generic I/O error */
+    }
+    return k_err_to_errno[(size_t)(-err)];
+}
+
+/* Public form of the table (spec rev 6 §10.8). */
+int ttos_err_to_errno(int64_t err) {
+    return __ttos_errno_from_err(err);
+}
+
+void __ttos_set_errno(int64_t err) {
+    errno = __ttos_errno_from_err(err);
+}
+
+/* Reverse direction for strerror(): errno -> TTOS_ERR_*, 0 if unknown.
+ * EACCES is ambiguous (PERM, LOCKED, BLOCKED) and maps to PERM (spec §10.7). */
+static int64_t errno_to_err(int e) {
+    if (e == EPERM || e == EACCES) {
+        return TTOS_ERR_PERM;
+    }
+    for (size_t i = 1; i < ERR_TABLE_LEN; ++i) {
+        if (k_err_to_errno[i] == e) {
+            return -(int64_t)i;
+        }
+    }
+    return 0;
+}
 
 /* ---- string.h --------------------------------------------------------------- */
 
@@ -265,18 +335,23 @@ char* strndup(const char* s, size_t n) {
 }
 
 char* strerror(int errnum) {
-    if (errnum <= 0) {
+    if (errnum < 0) {
         return (char*)ttos_strerror((int64_t)errnum);
     }
-    switch (errnum) {
-        case ENOENT: return (char*)ttos_strerror(TTOS_ERR_NOENT);
-        case EIO:    return (char*)ttos_strerror(TTOS_ERR_IO);
-        case ENOMEM: return (char*)ttos_strerror(TTOS_ERR_NOMEM);
-        case EINVAL: return (char*)ttos_strerror(TTOS_ERR_INVAL);
-        case EDOM:   return (char*)ttos_strerror(TTOS_ERR_INVAL);
-        case ERANGE: return (char*)ttos_strerror(TTOS_ERR_TOOBIG);
-        default:     return (char*)ttos_strerror(-999);
+    if (errnum == 0) {
+        return (char*)"Kein Fehler";
     }
+    if (errnum == EDOM) {
+        return (char*)"Argument ausserhalb des Definitionsbereichs";
+    }
+    if (errnum == ERANGE) {
+        return (char*)"Ergebnis ausserhalb des Wertebereichs";
+    }
+    int64_t err = errno_to_err(errnum);
+    if (err == 0) {
+        return (char*)ttos_strerror(-999);   /* "Unbekannter Fehler" */
+    }
+    return (char*)ttos_strerror(err);
 }
 
 /* ---- ctype.h (ASCII only) --------------------------------------------------- */
@@ -631,18 +706,22 @@ __attribute__((__noreturn__)) void _Exit(int code) {
     }
 }
 
+/* Spec §10.7: flush all streams, run the atexit handlers in reverse order,
+ * then ttos_exit. Streams written by a handler are flushed once more so that
+ * their data is not lost. A nested exit() from a handler skips the rest. */
 __attribute__((__noreturn__)) void exit(int code) {
     if (!g_exiting) {
         g_exiting = 1;
+        (void)__ttos_stdio_flush_all();
         while (g_atexit_count > 0) {
             void (*fn)(void) = g_atexit_fns[--g_atexit_count];
             if (fn) {
                 fn();
             }
         }
-        __ttos_stdio_flush();
+        (void)__ttos_stdio_flush_all();
     }
-    _Exit(code);
+    ttos_exit((int64_t)code);
 }
 
 __attribute__((__noreturn__)) void abort(void) {
@@ -680,23 +759,4 @@ __attribute__((__noreturn__)) void __ttos_assert_fail(const char* expr, const ch
         (void)ttos_write(TTOS_FD_STDERR, msg, len);
     }
     _Exit(-6);
-}
-
-/* ---- time.h ----------------------------------------------------------------- */
-
-time_t time(time_t* out) {
-    int64_t r = ttos_time();
-    if (r < 0) {
-        errno = EIO;
-        return (time_t)-1;
-    }
-    time_t t = (time_t)r;
-    if (out) {
-        *out = t;
-    }
-    return t;
-}
-
-clock_t clock(void) {
-    return (clock_t)ttos_uptime_ms();
 }

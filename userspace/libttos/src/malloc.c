@@ -1,6 +1,10 @@
-/* TTOS 1.0 - libttos first-fit heap allocator over ttos_mmap_anon (spec 10.3) */
+/* TTOS 1.0 - libttos first-fit heap allocator over ttos_mmap_anon (spec rev 5 §10.3, §10.5)
+ * Failing allocations set errno = ENOMEM. malloc_usable_size() reports the
+ * payload size of a block (>= the requested size). */
 
 #include "ttos.h"
+#include <errno.h>
+#include <malloc.h>
 
 #define HEAP_MAGIC      0x54544F5348454150ULL
 #define HEAP_MIN_REGION (64u * 1024u)
@@ -87,6 +91,7 @@ void* malloc(size_t n) {
     }
     size_t req = align16(n);
     if (req == 0) {
+        errno = ENOMEM;
         return NULL;
     }
 
@@ -101,6 +106,7 @@ void* malloc(size_t n) {
     if (!cur) {
         cur = grow_heap(req);
         if (!cur) {
+            errno = ENOMEM;
             return NULL;
         }
     }
@@ -164,6 +170,7 @@ void* calloc(size_t count, size_t size) {
         return malloc(1);
     }
     if (count > SIZE_MAX / size) {
+        errno = ENOMEM;
         return NULL;
     }
     size_t total = count * size;
@@ -188,6 +195,7 @@ void* realloc(void* p, size_t n) {
     }
     size_t req = align16(n);
     if (req == 0) {
+        errno = ENOMEM;
         return NULL;
     }
     if (blk->size >= req) {
@@ -233,4 +241,15 @@ void* realloc(void* p, size_t n) {
     memcpy(np, p, blk->size);
     free(p);
     return np;
+}
+
+size_t malloc_usable_size(void* p) {
+    if (!p) {
+        return 0;
+    }
+    const heap_block_t* blk = ((const heap_block_t*)p) - 1;
+    if (blk->magic != HEAP_MAGIC || blk->free) {
+        return 0;
+    }
+    return blk->size;
 }

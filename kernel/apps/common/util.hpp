@@ -441,10 +441,167 @@ inline void bytes_to_hex(const uint8_t* data, size_t len, char* out, size_t cap,
     out[p] = '\0';
 }
 
-// Spotlight -> TT-Term / TT-AI internal handoff queues (no global constructors).
+inline bool parse_ipv4(const char* s, uint8_t out[4]) {
+    if (!s || !out) {
+        return false;
+    }
+    size_t idx = 0;
+    for (int oct = 0; oct < 4; ++oct) {
+        if (!is_digit(s[idx])) {
+            return false;
+        }
+        uint32_t val = 0;
+        size_t digits = 0;
+        while (is_digit(s[idx])) {
+            val = val * 10U + static_cast<uint32_t>(s[idx] - '0');
+            if (val > 255U || ++digits > 3) {
+                return false;
+            }
+            ++idx;
+        }
+        out[oct] = static_cast<uint8_t>(val);
+        if (oct < 3) {
+            if (s[idx] != '.') {
+                return false;
+            }
+            ++idx;
+        }
+    }
+    return s[idx] == '\0';
+}
+
+inline size_t format_ipv4(const uint8_t addr[4], char* out, size_t cap) {
+    if (!out || cap == 0 || !addr) {
+        return 0;
+    }
+    size_t p = 0;
+    for (int i = 0; i < 4; ++i) {
+        if (i > 0) {
+            p = str_append_char(out, p, cap, '.');
+        }
+        p = str_append_uint(out, p, cap, addr[i]);
+    }
+    return p;
+}
+
+inline size_t format_mac(const uint8_t mac[6], char* out, size_t cap) {
+    if (!out || cap == 0 || !mac) {
+        return 0;
+    }
+    size_t p = 0;
+    for (int i = 0; i < 6; ++i) {
+        if (i > 0) {
+            p = str_append_char(out, p, cap, ':');
+        }
+        p = str_append_hex(out, p, cap, mac[i], 2, false);
+    }
+    return p;
+}
+
+inline void format_rate(char* buf, size_t cap, uint32_t rate_bps) {
+    if (!buf || cap == 0) {
+        return;
+    }
+    size_t p = 0;
+    if (rate_bps < 1000U) {
+        p = str_append_uint(buf, p, cap, rate_bps);
+        str_append_char(buf, p, cap, 'B');
+    } else if (rate_bps < 10000U) {
+        uint32_t whole = rate_bps / 1000U;
+        uint32_t frac = (rate_bps % 1000U) / 100U;
+        p = str_append_uint(buf, p, cap, whole);
+        p = str_append_char(buf, p, cap, '.');
+        p = str_append_uint(buf, p, cap, frac);
+        str_append_char(buf, p, cap, 'K');
+    } else if (rate_bps < 1000000U) {
+        p = str_append_uint(buf, p, cap, rate_bps / 1000U);
+        str_append_char(buf, p, cap, 'K');
+    } else {
+        uint32_t whole = rate_bps / 1000000U;
+        uint32_t frac = (rate_bps % 1000000U) / 100000U;
+        p = str_append_uint(buf, p, cap, whole);
+        p = str_append_char(buf, p, cap, '.');
+        p = str_append_uint(buf, p, cap, frac);
+        str_append_char(buf, p, cap, 'M');
+    }
+}
+
+inline size_t utf8_to_ascii(const char* src, size_t src_len, char* dst, size_t cap) {
+    if (!dst || cap == 0) {
+        return 0;
+    }
+    if (!src) {
+        dst[0] = '\0';
+        return 0;
+    }
+    size_t i = 0;
+    size_t out = 0;
+    while (i < src_len && out + 1 < cap) {
+        uint8_t b0 = static_cast<uint8_t>(src[i]);
+        if (b0 < 0x80U) {
+            if (b0 == '\n' || (b0 >= 0x20U && b0 <= 0x7EU)) {
+                dst[out++] = static_cast<char>(b0);
+            }
+            ++i;
+            continue;
+        }
+        uint32_t cp = 0xFFFD;
+        size_t adv = 1;
+        if ((b0 & 0xE0U) == 0xC0U && i + 1 < src_len) {
+            uint8_t b1 = static_cast<uint8_t>(src[i + 1]);
+            if ((b1 & 0xC0U) == 0x80U) {
+                cp = ((b0 & 0x1FU) << 6) | (b1 & 0x3FU);
+                adv = 2;
+            }
+        } else if ((b0 & 0xF0U) == 0xE0U && i + 2 < src_len) {
+            uint8_t b1 = static_cast<uint8_t>(src[i + 1]);
+            uint8_t b2 = static_cast<uint8_t>(src[i + 2]);
+            if ((b1 & 0xC0U) == 0x80U && (b2 & 0xC0U) == 0x80U) {
+                cp = ((b0 & 0x0FU) << 12) | ((b1 & 0x3FU) << 6) | (b2 & 0x3FU);
+                adv = 3;
+            }
+        } else if ((b0 & 0xF8U) == 0xF0U && i + 3 < src_len) {
+            uint8_t b1 = static_cast<uint8_t>(src[i + 1]);
+            uint8_t b2 = static_cast<uint8_t>(src[i + 2]);
+            uint8_t b3 = static_cast<uint8_t>(src[i + 3]);
+            if ((b1 & 0xC0U) == 0x80U && (b2 & 0xC0U) == 0x80U && (b3 & 0xC0U) == 0x80U) {
+                cp = ((b0 & 0x07U) << 18) | ((b1 & 0x3FU) << 12) | ((b2 & 0x3FU) << 6) | (b3 & 0x3FU);
+                adv = 4;
+            }
+        }
+        i += adv;
+        const char* rep = nullptr;
+        switch (cp) {
+            case 0x00E4: rep = "ae"; break;
+            case 0x00F6: rep = "oe"; break;
+            case 0x00FC: rep = "ue"; break;
+            case 0x00C4: rep = "Ae"; break;
+            case 0x00D6: rep = "Oe"; break;
+            case 0x00DC: rep = "Ue"; break;
+            case 0x00DF: rep = "ss"; break;
+            default: break;
+        }
+        if (rep) {
+            if (out + 2 < cap) {
+                dst[out++] = rep[0];
+                dst[out++] = rep[1];
+            } else {
+                break;
+            }
+        } else {
+            dst[out++] = '?';
+        }
+    }
+    dst[out] = '\0';
+    return out;
+}
+
+// Spotlight -> TT-Term / TT-AI and TT-AI -> TT-Sec internal handoff queues (no global constructors).
 void enqueue_term_command(const char* cmd);
 bool dequeue_term_command(char* out, size_t cap);
 void enqueue_ai_query(const char* text);
 bool dequeue_ai_query(char* out, size_t cap);
+void enqueue_sec_scan(const char* target, const char* ports);
+bool dequeue_sec_scan(char* target_out, size_t target_cap, char* ports_out, size_t ports_cap);
 
 } // namespace ttos::apps::util

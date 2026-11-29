@@ -1,10 +1,15 @@
-/* TTOS 1.0 - MicroPython file I/O, import loader and sys stdfiles (spec rev 4 §7.7)
+/* TTOS 1.0 - MicroPython file I/O, import loader and sys stdfiles (spec rev 5 §7.7)
  *
  * Provides:
  *   - mp_import_stat() via ttos_stat
  *   - mp_lexer_new_from_file() via ttos_open/ttos_read/ttos_close
- *   - mp_builtin_open_obj (open(path, mode="r") for r/w/a/rb/wb/ab)
+ *   - mp_builtin_open_obj (open(path, mode="r") for r/w/a/rb/wb/ab); upstream registers
+ *     it as builtins.open and io.open (MICROPY_PY_IO = 1)
  *   - mp_sys_stdin_obj, mp_sys_stdout_obj, mp_sys_stderr_obj
+ *
+ * File objects and the std objects implement the stream protocol (mp_stream_p_t),
+ * so json.load/json.dump, print(..., file=f) and the default print() path
+ * (MP_PYTHON_PRINTER = sys.stdout) work on them.
  */
 
 #include <stdlib.h>
@@ -13,11 +18,13 @@
 
 #include "py/builtin.h"
 #include "py/lexer.h"
+#include "py/mperrno.h"
 #include "py/mphal.h"
 #include "py/obj.h"
 #include "py/objlist.h"
 #include "py/objstr.h"
 #include "py/runtime.h"
+#include "py/stream.h"
 
 /* ---- import hooks ----------------------------------------------------------- */
 
@@ -290,23 +297,111 @@ static mp_obj_t ttos_file_iternext(mp_obj_t self_in) {
     return line;
 }
 
+/* ---- stream protocol of file objects ----------------------------------------- */
+
+static mp_uint_t ttos_file_stream_read(mp_obj_t self_in, void *buf, mp_uint_t size, int *errcode) {
+    ttos_file_obj_t *self = MP_OBJ_TO_PTR(self_in);
+    if (self->closed || !self->readable) {
+        *errcode = MP_EBADF;
+        return MP_STREAM_ERROR;
+    }
+    if (size == 0) {
+        return 0;
+    }
+    int64_t r = ttos_read(self->fd, buf, (size_t)size);
+    if (r < 0) {
+        mp_ttos_raise_oserror(r);
+    }
+    return (mp_uint_t)r;
+}
+
+static mp_uint_t ttos_file_stream_write(mp_obj_t self_in, const void *buf, mp_uint_t size, int *errcode) {
+    ttos_file_obj_t *self = MP_OBJ_TO_PTR(self_in);
+    if (self->closed || !self->writable) {
+        *errcode = MP_EBADF;
+        return MP_STREAM_ERROR;
+    }
+    if (size == 0) {
+        return 0;
+    }
+    int64_t r = ttos_write(self->fd, buf, (size_t)size);
+    if (r < 0) {
+        mp_ttos_raise_oserror(r);
+    }
+    return (mp_uint_t)r;
+}
+
+static mp_uint_t ttos_file_stream_ioctl(mp_obj_t self_in, mp_uint_t request, uintptr_t arg, int *errcode) {
+    (void)arg;
+    ttos_file_obj_t *self = MP_OBJ_TO_PTR(self_in);
+    switch (request) {
+        case MP_STREAM_CLOSE:
+            (void)ttos_file_close(self_in);
+            return 0;
+        case MP_STREAM_FLUSH:
+            /* Writes go straight into the kernel buffer of the fd (written back on close). */
+            if (self->closed) {
+                *errcode = MP_EBADF;
+                return MP_STREAM_ERROR;
+            }
+            return 0;
+        default:
+            *errcode = MP_EINVAL;
+            return MP_STREAM_ERROR;
+    }
+}
+
+static const mp_stream_p_t ttos_textfile_stream_p = {
+    .read = ttos_file_stream_read,
+    .write = ttos_file_stream_write,
+    .ioctl = ttos_file_stream_ioctl,
+    .is_text = true,
+};
+
+static const mp_stream_p_t ttos_binfile_stream_p = {
+    .read = ttos_file_stream_read,
+    .write = ttos_file_stream_write,
+    .ioctl = ttos_file_stream_ioctl,
+    .is_text = false,
+};
+
+static mp_obj_t ttos_file_flush(mp_obj_t self_in) {
+    ttos_file_obj_t *self = MP_OBJ_TO_PTR(self_in);
+    check_open(self);
+    return mp_const_none;
+}
+static MP_DEFINE_CONST_FUN_OBJ_1(ttos_file_flush_obj, ttos_file_flush);
+
 static const mp_rom_map_elem_t ttos_file_locals_table[] = {
     { MP_ROM_QSTR(MP_QSTR_read),      MP_ROM_PTR(&ttos_file_read_obj) },
     { MP_ROM_QSTR(MP_QSTR_readline),  MP_ROM_PTR(&ttos_file_readline_obj) },
     { MP_ROM_QSTR(MP_QSTR_readlines), MP_ROM_PTR(&ttos_file_readlines_obj) },
     { MP_ROM_QSTR(MP_QSTR_write),     MP_ROM_PTR(&ttos_file_write_obj) },
     { MP_ROM_QSTR(MP_QSTR_close),     MP_ROM_PTR(&ttos_file_close_obj) },
+    { MP_ROM_QSTR(MP_QSTR_flush),     MP_ROM_PTR(&ttos_file_flush_obj) },
     { MP_ROM_QSTR(MP_QSTR___enter__), MP_ROM_PTR(&ttos_file_enter_obj) },
     { MP_ROM_QSTR(MP_QSTR___exit__),  MP_ROM_PTR(&ttos_file_exit_obj) },
     { MP_ROM_QSTR(MP_QSTR___del__),   MP_ROM_PTR(&ttos_file_del_obj) },
 };
 static MP_DEFINE_CONST_DICT(ttos_file_locals_dict, ttos_file_locals_table);
 
+/* Text mode files (r, w, a): str I/O, is_text = 1. */
 static MP_DEFINE_CONST_OBJ_TYPE(
     ttos_file_type,
     MP_QSTR_TextIOWrapper,
     MP_TYPE_FLAG_ITER_IS_ITERNEXT,
     iter, ttos_file_iternext,
+    protocol, &ttos_textfile_stream_p,
+    locals_dict, &ttos_file_locals_dict
+);
+
+/* Binary mode files (rb, wb, ab): bytes I/O, is_text = 0. Same methods. */
+static MP_DEFINE_CONST_OBJ_TYPE(
+    ttos_bfile_type,
+    MP_QSTR_FileIO,
+    MP_TYPE_FLAG_ITER_IS_ITERNEXT,
+    iter, ttos_file_iternext,
+    protocol, &ttos_binfile_stream_p,
     locals_dict, &ttos_file_locals_dict
 );
 
@@ -357,7 +452,8 @@ mp_obj_t mp_builtin_open(size_t n_args, const mp_obj_t *pos_args, mp_map_t *kw_a
         mp_ttos_raise_oserror(fd);
     }
 
-    ttos_file_obj_t *self = mp_obj_malloc_with_finaliser(ttos_file_obj_t, &ttos_file_type);
+    ttos_file_obj_t *self = mp_obj_malloc_with_finaliser(ttos_file_obj_t,
+                                                         binary ? &ttos_bfile_type : &ttos_file_type);
     self->fd = (int)fd;
     self->binary = binary;
     self->readable = readable;
@@ -407,8 +503,56 @@ static mp_obj_t stdfile_flush(mp_obj_t self_in) {
 }
 static MP_DEFINE_CONST_FUN_OBJ_1(stdfile_flush_obj, stdfile_flush);
 
+static mp_uint_t stdfile_stream_read(mp_obj_t self_in, void *buf, mp_uint_t size, int *errcode) {
+    const ttos_stdfile_obj_t *self = MP_OBJ_TO_PTR(self_in);
+    if (self->fd != TTOS_FD_STDIN) {
+        *errcode = MP_EBADF;
+        return MP_STREAM_ERROR;
+    }
+    if (size == 0) {
+        return 0;
+    }
+    int64_t r = ttos_read(TTOS_FD_STDIN, buf, (size_t)size);
+    if (r < 0) {
+        mp_ttos_raise_oserror(r);
+    }
+    return (mp_uint_t)r;
+}
+
+static mp_uint_t stdfile_stream_write(mp_obj_t self_in, const void *buf, mp_uint_t size, int *errcode) {
+    const ttos_stdfile_obj_t *self = MP_OBJ_TO_PTR(self_in);
+    if (self->fd != TTOS_FD_STDOUT && self->fd != TTOS_FD_STDERR) {
+        *errcode = MP_EBADF;
+        return MP_STREAM_ERROR;
+    }
+    mp_ttos_write_fd(self->fd, (const char *)buf, (size_t)size);
+    return size;
+}
+
+static mp_uint_t stdfile_stream_ioctl(mp_obj_t self_in, mp_uint_t request, uintptr_t arg, int *errcode) {
+    (void)self_in;
+    (void)arg;
+    switch (request) {
+        case MP_STREAM_FLUSH:
+        case MP_STREAM_CLOSE:
+            /* Std streams are unbuffered and stay open for the whole process. */
+            return 0;
+        default:
+            *errcode = MP_EINVAL;
+            return MP_STREAM_ERROR;
+    }
+}
+
+static const mp_stream_p_t ttos_stdfile_stream_p = {
+    .read = stdfile_stream_read,
+    .write = stdfile_stream_write,
+    .ioctl = stdfile_stream_ioctl,
+    .is_text = true,
+};
+
 static const mp_rom_map_elem_t ttos_stdfile_locals_table[] = {
     { MP_ROM_QSTR(MP_QSTR_write),    MP_ROM_PTR(&stdfile_write_obj) },
+    { MP_ROM_QSTR(MP_QSTR_read),     MP_ROM_PTR(&mp_stream_read_obj) },
     { MP_ROM_QSTR(MP_QSTR_readline), MP_ROM_PTR(&stdfile_readline_obj) },
     { MP_ROM_QSTR(MP_QSTR_flush),    MP_ROM_PTR(&stdfile_flush_obj) },
 };
@@ -418,6 +562,7 @@ static MP_DEFINE_CONST_OBJ_TYPE(
     ttos_stdfile_type,
     MP_QSTR_StdFile,
     MP_TYPE_FLAG_NONE,
+    protocol, &ttos_stdfile_stream_p,
     locals_dict, &ttos_stdfile_locals_dict
 );
 

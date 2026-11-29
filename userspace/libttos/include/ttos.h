@@ -1,7 +1,7 @@
 /*
  * TTOS 1.0 - libttos: user-space system library (C11, freestanding)
  *
- * FROZEN INTERFACE (owner: architect, spec rev 4 §10).
+ * FROZEN INTERFACE (owner: architect, spec rev 6 §10).
  * Implementation: kernel_core (userspace/libttos/src/), libm: rust_drivers
  * (userspace/libttos/src/math/, include/math.h).
  * Consumers: all user programs under userspace/apps/, userspace/tt_ui (wm),
@@ -24,6 +24,7 @@
 #include "ttos/abi/proc.h"
 #include "ttos/abi/win.h"
 #include "ttos/abi/caps.h"
+#include "ttos/abi/net.h"
 
 TTOS_EXTERN_C_BEGIN
 
@@ -69,6 +70,31 @@ int64_t  ttos_win_present(int64_t handle, const ttos_rect_t* dirty);            
 int64_t  ttos_win_poll(int64_t handle, ttos_event_t* ev, int64_t timeout_ms);   /* 1 / 0 */
 int64_t  ttos_win_destroy(int64_t handle);
 int64_t  ttos_win_set_title(int64_t handle, const char* title);
+
+/* ---- network & AI bridge (spec rev 6 §4.6, §10.8) --------------------------- */
+int64_t ttos_net_socket(uint32_t type);
+int64_t ttos_net_bind(int64_t h, uint16_t port);
+int64_t ttos_net_listen(int64_t h);
+int64_t ttos_net_accept(int64_t h, ttos_sockaddr_t* peer_or_null, int64_t timeout_ms);
+int64_t ttos_net_connect(int64_t h, const ttos_sockaddr_t* to, int64_t timeout_ms);
+int64_t ttos_net_send(int64_t h, const void* buf, size_t len, int64_t timeout_ms);
+int64_t ttos_net_recv(int64_t h, void* buf, size_t len, int64_t timeout_ms);
+int64_t ttos_net_sendto(int64_t h, const void* buf, size_t len, const ttos_sockaddr_t* to);
+int64_t ttos_net_recvfrom(int64_t h, void* buf, size_t len, ttos_sockaddr_t* from_or_null,
+                          int64_t timeout_ms);
+int64_t ttos_net_close(int64_t h);
+int64_t ttos_net_info(ttos_net_info_t* out);
+int64_t ttos_net_conns(ttos_net_conn_t* out, size_t max);
+int64_t ttos_net_resolve(const char* name, ttos_sockaddr_t* out, int64_t timeout_ms); /* NUL-terminated */
+int64_t ttos_net_ping(const ttos_sockaddr_t* to, int64_t timeout_ms);   /* rtt ms */
+int64_t ttos_net_killswitch(uint32_t on);                              /* TTOS_NET_KILL_ON */
+int64_t ttos_ai_ask(const char* prompt, size_t len, char* out, size_t cap, int64_t timeout_ms);
+
+/* pure user-space helpers (no syscall) */
+int64_t ttos_net_parse_ipv4(const char* s, uint8_t out[4]);  /* "a.b.c.d" -> 0, else TTOS_ERR_INVAL */
+size_t  ttos_net_format_ipv4(const uint8_t addr[4], char* out, size_t cap);
+        /* writes "a.b.c.d" + NUL if cap allows, returns the length without NUL */
+int     ttos_err_to_errno(int64_t err);  /* spec §10.7 table; 0 for err >= 0, EIO for unknown */
 
 const char* ttos_strerror(int64_t err);
 

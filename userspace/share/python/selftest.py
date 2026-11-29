@@ -1,5 +1,8 @@
 # TTOS 1.0 MicroPython automated self-test (/share/python/selftest.py)
+import io
+import json
 import math
+import re
 import sys
 import time
 import ttos
@@ -141,6 +144,58 @@ def check_13_tt_ui():
     w.close()
 
 
+def check_14_json():
+    v = json.loads('{"a": [1, 2.5, "x", null, true, false]}')
+    assert v == {"a": [1, 2.5, "x", None, True, False]}, "loads " + repr(v)
+    v = json.dumps([1, "s", None])
+    assert v == '[1, "s", null]', "dumps " + repr(v)
+    v = json.dumps({"k": 1}, separators=(",", ":"))
+    assert v == '{"k":1}', "separators " + repr(v)
+    s = io.StringIO()
+    json.dump({"x": [1]}, s)
+    v = s.getvalue()
+    assert json.loads(v) == {"x": [1]}, "dump " + repr(v)
+    v = json.load(io.StringIO("[3]"))
+    assert v == [3], "load " + repr(v)
+    # Note: the pinned MicroPython 1.24.1 does not detect an unterminated
+    # top-level container (json.loads("{") returns {}), so test a malformed
+    # literal instead, which it reliably rejects with ValueError.
+    bad = False
+    try:
+        json.loads('{"a": tru}')
+    except ValueError:
+        bad = True
+    assert bad, "malformed JSON did not raise ValueError"
+
+
+def check_15_re():
+    m = re.match(r"(\d+)-(\d+)", "12-34")
+    assert m is not None and m.group(2) == "34"
+    assert re.sub(r"\s+", " ", "a  b\tc") == "a b c"
+    # MicroPython 1.24.1 has no module-level re.split(); use the compiled form
+    # (also valid CPython).
+    assert re.compile(",").split("a,b,c") == ["a", "b", "c"]
+    m2 = re.search("b+", "abbbc")
+    assert m2 is not None and m2.span() == (1, 4)
+    m3 = re.compile("a|b").search("xxb")
+    assert m3 is not None and m3.group(0) == "b"
+
+
+def check_16_file_json():
+    si = ttos.sysinfo()
+    if not si["ttfs_unlocked"]:
+        return "skip"
+    path = "/tmp/py_st.json"
+    data = {"ok": True, "vals": [1, 2, 3]}
+    with open(path, "w") as f:
+        json.dump(data, f)
+    with open(path, "r") as f:
+        loaded = json.load(f)
+    assert loaded == data
+    ttos.remove(path)
+    return "ok"
+
+
 TESTS = [
     (1, "int", check_1_int),
     (2, "float", check_2_float),
@@ -155,6 +210,9 @@ TESTS = [
     (11, "file_io", check_11_file_io),
     (12, "time", check_12_time),
     (13, "tt_ui", check_13_tt_ui),
+    (14, "json", check_14_json),
+    (15, "re", check_15_re),
+    (16, "file_json", check_16_file_json),
 ]
 
 
@@ -165,7 +223,7 @@ def main():
             status = "skip" if res == "skip" else "ok"
             print(f"[py] {num} {name} {status}")
         except Exception as exc:
-            print(f"[py] {num} {name} FAIL: {exc}")
+            print(f"[py] {num} {name} FAIL: {exc!r}")
             print(f"PY_SELFTEST FAIL {num}")
             sys.exit(num)
     print("PY_SELFTEST OK")

@@ -1,7 +1,9 @@
 #include "ttos.h"
 #include "tt_ui.h"
+#include <errno.h>
 #include <math.h>
 #include <setjmp.h>
+#include <stdio.h>
 #include <stdlib.h>
 
 static int first_fail = 0;
@@ -29,9 +31,53 @@ static void report_bool(int num, const char* name, int ok) {
     report(num, name, ok ? "ok" : "FAIL");
 }
 
+static int spawn_wait_timeout(const char* path, const char* args, uint64_t timeout_ms, int64_t expected_status) {
+    int64_t pid = ttos_spawn(path, args);
+    if (pid <= 0) {
+        return 0;
+    }
+    uint64_t start = ttos_uptime_ms();
+    int done = 0;
+    int64_t status = -1;
+    for (;;) {
+        int64_t wrc = ttos_wait((uint32_t)pid, &status, TTOS_WAIT_NOHANG);
+        if (wrc == pid) {
+            done = 1;
+            break;
+        }
+        if (wrc != TTOS_ERR_AGAIN) {
+            break;
+        }
+        if ((ttos_uptime_ms() - start) >= timeout_ms) {
+            break;
+        }
+        ttos_sleep_ms(50);
+    }
+    if (!done) {
+        ttos_kill((uint32_t)pid);
+        ttos_wait((uint32_t)pid, &status, 0);
+        return 0;
+    }
+    return status == expected_status;
+}
+
 int main(int argc, char** argv) {
-    (void)argc;
-    (void)argv;
+    long echo_port = 0;
+    int has_aitest = 0;
+    for (int i = 1; i < argc; ++i) {
+        if (!argv[i]) {
+            continue;
+        }
+        if (strncmp(argv[i], "nettest=", 8) == 0) {
+            char* end = NULL;
+            long v = strtol(argv[i] + 8, &end, 10);
+            if (end != argv[i] + 8 && *end == '\0' && v >= 1 && v <= 65535) {
+                echo_port = v;
+            }
+        } else if (strcmp(argv[i], "aitest=1") == 0) {
+            has_aitest = 1;
+        }
+    }
 
     /* 1. getpid > 0 */
     uint32_t my_pid = ttos_getpid();
@@ -440,6 +486,149 @@ int main(int argc, char** argv) {
         }
     }
     report_bool(21, "python", py_ok);
+
+    /* 22. stdio_file: fopen/fgets/fseek/ftell/rewind/fread/fgetc/feof/fclose + ENOENT + TTFS rw */
+    int stdio_ok = 1;
+    ttos_stat_t readme_st;
+    memset(&readme_st, 0, sizeof(readme_st));
+    if (ttos_stat("/share/README.txt", &readme_st) != TTOS_OK || readme_st.size == 0) {
+        stdio_ok = 0;
+    }
+    FILE* rf = fopen("/share/README.txt", "r");
+    if (!rf) {
+        stdio_ok = 0;
+    } else {
+        char line[256];
+        if (!fgets(line, (int)sizeof(line), rf) || line[0] == '\0') {
+            stdio_ok = 0;
+        }
+        if (fseek(rf, 0, SEEK_END) != 0) {
+            stdio_ok = 0;
+        }
+        long fsz = ftell(rf);
+        if (fsz < 0 || (uint64_t)fsz != readme_st.size) {
+            stdio_ok = 0;
+        }
+        rewind(rf);
+        if (stdio_ok && fsz > 0) {
+            char* fbuf = (char*)malloc((size_t)fsz);
+            if (!fbuf) {
+                stdio_ok = 0;
+            } else {
+                size_t nread = fread(fbuf, 1, (size_t)fsz, rf);
+                if (nread != (size_t)fsz) {
+                    stdio_ok = 0;
+                }
+                free(fbuf);
+            }
+            if (fgetc(rf) != EOF || feof(rf) == 0) {
+                stdio_ok = 0;
+            }
+        }
+        if (fclose(rf) != 0) {
+            stdio_ok = 0;
+        }
+    }
+    errno = 0;
+    FILE* missing_f = fopen("/share/gibtsnicht", "r");
+    if (missing_f != NULL) {
+        fclose(missing_f);
+        stdio_ok = 0;
+    } else if (errno != ENOENT) {
+        stdio_ok = 0;
+    }
+    if (stdio_ok && si.ttfs_unlocked) {
+        remove("/tmp/st_stdio.txt");
+        FILE* wf = fopen("/tmp/st_stdio.txt", "w");
+        if (!wf) {
+            stdio_ok = 0;
+        } else {
+            if (fprintf(wf, "%d %s\n", 42, "ok") <= 0) {
+                stdio_ok = 0;
+            }
+            if (fclose(wf) != 0) {
+                stdio_ok = 0;
+            }
+        }
+        if (stdio_ok) {
+            FILE* chk_f = fopen("/tmp/st_stdio.txt", "r");
+            if (!chk_f) {
+                stdio_ok = 0;
+            } else {
+                char chk[32];
+                memset(chk, 0, sizeof(chk));
+                if (!fgets(chk, (int)sizeof(chk), chk_f) || strcmp(chk, "42 ok\n") != 0) {
+                    stdio_ok = 0;
+                }
+                if (fclose(chk_f) != 0) {
+                    stdio_ok = 0;
+                }
+            }
+        }
+        if (remove("/tmp/st_stdio.txt") != 0) {
+            stdio_ok = 0;
+        }
+    }
+    report_bool(22, "stdio_file", stdio_ok);
+
+    /* 23. js: spawn /bin/qjs.elf /share/js/selftest.js with 60s timeout */
+    report_bool(23, "js", spawn_wait_timeout("/bin/qjs.elf", "/share/js/selftest.js", 60000ULL, 0));
+
+    /* 24. ts: spawn /bin/qjs.elf /share/js/selftest_ts.ts with 60s timeout */
+    report_bool(24, "ts", spawn_wait_timeout("/bin/qjs.elf", "/share/js/selftest_ts.ts", 60000ULL, 0));
+
+    /* 25. ts_strip: strip-check -> 0 and ts_enum.ts -> 4, max 30s each */
+    int ts_strip_ok =
+        spawn_wait_timeout("/bin/qjs.elf",
+                           "--strip-check /share/js/tests/strip_basic.ts /share/js/tests/strip_basic.expect.js",
+                           30000ULL, 0) &&
+        spawn_wait_timeout("/bin/qjs.elf", "/share/js/tests/ts_enum.ts", 30000ULL, 4);
+    report_bool(25, "ts_strip", ts_strip_ok);
+
+    /* 26-34. M6 network & AI bridge tests */
+    if (echo_port > 0) {
+        char port_arg[32];
+        char py_arg[96];
+        char js_arg[96];
+
+        report_bool(26, "net_up", spawn_wait_timeout("/bin/nettest.elf", "up", 20000ULL, 0));
+        report_bool(27, "net_ping", spawn_wait_timeout("/bin/nettest.elf", "ping", 15000ULL, 0));
+
+        snprintf(port_arg, sizeof(port_arg), "tcp %ld", echo_port);
+        report_bool(28, "net_tcp", spawn_wait_timeout("/bin/nettest.elf", port_arg, 20000ULL, 0));
+
+        snprintf(port_arg, sizeof(port_arg), "udp %ld", echo_port);
+        report_bool(29, "net_udp", spawn_wait_timeout("/bin/nettest.elf", port_arg, 15000ULL, 0));
+
+        report_bool(30, "fw_inbound", spawn_wait_timeout("/bin/nettest.elf", "inbound", 20000ULL, 0));
+
+        snprintf(py_arg, sizeof(py_arg), "/share/python/net_selftest.py %ld", echo_port);
+        report_bool(31, "py_socket", spawn_wait_timeout("/bin/python.elf", py_arg, 60000ULL, 0));
+
+        snprintf(js_arg, sizeof(js_arg), "/share/js/net_selftest.js %ld", echo_port);
+        report_bool(32, "js_socket", spawn_wait_timeout("/bin/qjs.elf", js_arg, 60000ULL, 0));
+    } else {
+        report(26, "net_up", "skip");
+        report(27, "net_ping", "skip");
+        report(28, "net_tcp", "skip");
+        report(29, "net_udp", "skip");
+        report(30, "fw_inbound", "skip");
+        report(31, "py_socket", "skip");
+        report(32, "js_socket", "skip");
+    }
+
+    if (has_aitest) {
+        report_bool(33, "ai_bridge", spawn_wait_timeout("/bin/nettest.elf", "ai", 20000ULL, 0));
+    } else {
+        report(33, "ai_bridge", "skip");
+    }
+
+    if (echo_port > 0) {
+        report_bool(34, "killswitch",
+                    spawn_wait_timeout("/bin/nettest.elf", has_aitest ? "kill ai" : "kill", 15000ULL, 0));
+    } else {
+        report(34, "killswitch", "skip");
+    }
 
     return first_fail;
 }

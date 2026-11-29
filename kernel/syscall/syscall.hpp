@@ -68,6 +68,26 @@ int64_t sys_win_poll(proc::detail::Task* t, uint64_t handle, uint64_t ev, uint64
 int64_t sys_win_destroy(proc::detail::Task* t, uint64_t handle);
 int64_t sys_win_set_title(proc::detail::Task* t, uint64_t handle, uint64_t title, uint64_t len);
 
+// Network & AI bridge syscalls 29..44 (sys_net.cpp, spec rev 6 §4.4, §4.6).
+int64_t sys_net_socket(proc::detail::Task* t, uint64_t type);
+int64_t sys_net_bind(proc::detail::Task* t, uint64_t h, uint64_t port);
+int64_t sys_net_listen(proc::detail::Task* t, uint64_t h);
+int64_t sys_net_accept(proc::detail::Task* t, uint64_t h, uint64_t peer, uint64_t to);
+int64_t sys_net_connect(proc::detail::Task* t, uint64_t h, uint64_t addr, uint64_t to);
+int64_t sys_net_send(proc::detail::Task* t, uint64_t h, uint64_t buf, uint64_t len, uint64_t to);
+int64_t sys_net_recv(proc::detail::Task* t, uint64_t h, uint64_t buf, uint64_t len, uint64_t to);
+int64_t sys_net_sendto(proc::detail::Task* t, uint64_t h, uint64_t buf, uint64_t len, uint64_t addr);
+int64_t sys_net_recvfrom(proc::detail::Task* t, uint64_t h, uint64_t buf, uint64_t len,
+                         uint64_t from, uint64_t to);
+int64_t sys_net_close(proc::detail::Task* t, uint64_t h);
+int64_t sys_net_info(proc::detail::Task* t, uint64_t out);
+int64_t sys_net_conns(proc::detail::Task* t, uint64_t out, uint64_t max);
+int64_t sys_net_resolve(proc::detail::Task* t, uint64_t name, uint64_t len, uint64_t out, uint64_t to);
+int64_t sys_net_ping(proc::detail::Task* t, uint64_t addr, uint64_t to);
+int64_t sys_net_killswitch(proc::detail::Task* t, uint64_t on);
+int64_t sys_ai_ask(proc::detail::Task* t, uint64_t prompt, uint64_t plen, uint64_t out, uint64_t cap,
+                   uint64_t to);
+
 } // namespace detail
 
 } // namespace ttos::sys

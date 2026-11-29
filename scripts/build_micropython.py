@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""TTOS 1.0 - build the MicroPython runtime objects for /bin/python.elf (spec rev 4 §2.6, §7.7).
+"""TTOS 1.0 - build the MicroPython runtime objects for /bin/python.elf (spec rev 6 §2.6, §7.7, §7.12).
 
 Owner: sched_abi. `build_objects` has a FROZEN signature and is called by
 scripts/build_iso.py (kernel_core), which links the returned objects together
@@ -21,6 +21,12 @@ Pipeline (mirrors upstream py/mkrules.mk, without make):
   4. genhdr/qstrdefs.generated.h clang -E over py/qstrdefs.h + port/qstrdefsport.h + collected,
                                  then py/makeqstrdata.py
   5. compile every source to obj/<origin>__<name>.o
+
+Sources: upstream/py/*.c (minus PY_EXCLUDE), upstream/extmod/modjson.c and
+upstream/extmod/modre.c (modre.c pulls lib/re1.5/*.c in via #include), the
+shared gchelper and all port/*.c / port/*.S. All C sources take part in the
+qstr / module / root pointer scan. Required port modules (REQUIRED_PORT_SOURCES)
+are checked explicitly, among them port/modsocket.c (module `socket`, rev 6 §7.12).
 """
 
 from __future__ import annotations
@@ -41,6 +47,7 @@ PORT_DIR = MP_DIR / "port"
 MP_VERSION = "1.24.1"
 
 MISSING_HINT = "MicroPython fehlt: python scripts/fetch_runtimes.py ausfuehren"
+EXTMOD_HINT = "MicroPython extmod fehlt: python scripts/fetch_runtimes.py --only micropython ausfuehren"
 
 # upstream/py/*.c that are not part of the TTOS port. Everything else in py/
 # is compiled (most files reduce to nothing when their feature is disabled
@@ -53,10 +60,18 @@ PY_EXCLUDE = {
     # non-local-return backends for other architectures; nlrx64.c is used (MICROPY_NLR_X64)
     "nlraarch64.c", "nlrmips.c", "nlrpowerpc.c", "nlrrv32.c", "nlrrv64.c", "nlrsetjmp.c",
     "nlrthumb.c", "nlrx86.c", "nlrxtensa.c",
-    # threads (MICROPY_PY_THREAD = 0), sys.settrace, bytecode dumper, frozen modules,
-    # io module (MICROPY_PY_IO = 0; open() is provided by port/file.c)
-    "modthread.c", "profile.c", "showbc.c", "frozenmod.c", "modio.c",
+    # threads (MICROPY_PY_THREAD = 0), sys.settrace, bytecode dumper, frozen modules.
+    # modio.c is compiled since M5c (MICROPY_PY_IO = 1, spec §7.7).
+    "modthread.c", "profile.c", "showbc.c", "frozenmod.c",
 }
+
+# extmod sources of the json / re modules (spec §2.6). lib/re1.5/*.c is not
+# compiled on its own: modre.c includes those files.
+EXTMOD_SOURCES = ["extmod/modjson.c", "extmod/modre.c"]
+
+# Port modules that must exist (registered via MP_REGISTER_MODULE and found by the
+# module scan). modsocket.c: Python module `socket` (spec rev 6 §7.12).
+REQUIRED_PORT_SOURCES = ["main.c", "modttos.c", "modtime.c", "modtt_ui.c", "file.c", "modsocket.c"]
 
 # Shared runtime helpers used by the port (MICROPY_GCREGS_SETJMP = 1 -> generic helper).
 SHARED_SOURCES = ["shared/runtime/gchelper_generic.c"]
@@ -128,6 +143,14 @@ def _check_upstream() -> None:
         )
     if not PORT_DIR.is_dir() or not (PORT_DIR / "mpconfigport.h").is_file():
         raise RuntimeError(f"MicroPython-Port fehlt: {PORT_DIR}")
+    for name in REQUIRED_PORT_SOURCES:
+        if not (PORT_DIR / name).is_file():
+            raise RuntimeError(f"MicroPython-Port unvollstaendig: {PORT_DIR / name} fehlt")
+    for rel in EXTMOD_SOURCES:
+        if not (UPSTREAM_DIR / rel).is_file():
+            raise RuntimeError(EXTMOD_HINT)
+    if not (UPSTREAM_DIR / "lib" / "re1.5" / "re1.5.h").is_file():
+        raise RuntimeError(EXTMOD_HINT)
 
 
 def _run(cmd: list[str], *, cwd: Path | None = None, env: dict[str, str] | None = None,
@@ -158,6 +181,11 @@ def _sources() -> list[tuple[str, Path, bool]]:
     for src in sorted((UPSTREAM_DIR / "py").glob("*.c")):
         if src.name not in PY_EXCLUDE:
             out.append(("py", src, True))
+    for rel in EXTMOD_SOURCES:
+        src = UPSTREAM_DIR / rel
+        if not src.is_file():
+            raise RuntimeError(EXTMOD_HINT)
+        out.append(("extmod", src, True))
     for rel in SHARED_SOURCES:
         src = UPSTREAM_DIR / rel
         if not src.is_file():
@@ -236,7 +264,7 @@ def _object_name(prefix: str, src: Path) -> str:
 
 
 def build_objects(build_dir: Path, clang: str, user_cflags: list[str]) -> list[Path]:
-    """Generate MicroPython headers and compile upstream py/ + port/ sources.
+    """Generate MicroPython headers and compile upstream py/ + extmod/ + port/ sources.
 
     build_dir   : the build directory of build_iso.py (e.g. build/)
     clang       : absolute path of clang

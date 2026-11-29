@@ -52,6 +52,13 @@ typedef uint32_t ttos_pid_t;
 #define TTOS_ERR_TIMEOUT    (-20) /* timed out                                 */
 #define TTOS_ERR_NOEXEC     (-21) /* not a valid TTOS ELF64 executable         */
 #define TTOS_ERR_NAMETOOLONG (-22) /* path > TTOS_PATH_MAX or name > NAME_MAX  */
+#define TTOS_ERR_NETDOWN     (-23) /* no NIC/link/address, or kill switch active */
+#define TTOS_ERR_CONNREFUSED (-24) /* connection attempt reset by the peer      */
+#define TTOS_ERR_CONNRESET   (-25) /* established connection reset / aborted    */
+#define TTOS_ERR_NOTCONN     (-26) /* socket is not connected                   */
+#define TTOS_ERR_ADDRINUSE   (-27) /* local port already in use                 */
+#define TTOS_ERR_UNREACH     (-28) /* no route to the destination               */
+#define TTOS_ERR_BLOCKED     (-29) /* blocked by a firewall rule                */
 
 #define TTOS_PATH_MAX   256          /* incl. terminating NUL                  */
 #define TTOS_NAME_MAX   63           /* bytes per path component (TTFS limit)  */

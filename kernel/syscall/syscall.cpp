@@ -14,10 +14,11 @@
 
 /*
  * TTOS 1.0 - Syscall dispatcher, sandbox/prompt flow, process & system syscalls
- * (spec §4.3 E7, §4.4, §4.5, §9.4).
+ * (spec §4.3 E7, §4.4, §4.5, §9.4). Network syscalls 29..44 live in sys_net.cpp.
  */
 
-static_assert(TTOS_SYS_TIME == 27 && TTOS_SYS_COUNT == 28, "syscall numbering (spec 4.4)");
+static_assert(TTOS_SYS_TIME == 27 && TTOS_SYS_NET_SOCKET == 29 && TTOS_SYS_COUNT == 45,
+              "syscall numbering (spec rev 6 4.4; 28 stays reserved)");
 
 namespace ttos::sys {
 
@@ -382,10 +383,15 @@ void dispatch(arch::InterruptFrame* frame) {
 
     // Discard stale restart context if nr or rip no longer matches (spec §4.3 E7).
     if (t->restart.valid && (t->restart.nr != nr || t->restart.rip != call_rip)) {
+        if (t->restart.ai_req_id > 0) {
+            ttai_cancel(t->restart.ai_req_id);   // abandoned AI_ASK keeps no bridge slot
+        }
         t->restart.valid = false;
         t->restart.prompt_id = 0;
         t->restart.prompt_cap = 0;
         t->restart.deadline_ms = 0;
+        t->restart.net_started = false;
+        t->restart.ai_req_id = 0;
     }
 
     const uint64_t a1 = frame->rdi;
@@ -424,7 +430,24 @@ void dispatch(arch::InterruptFrame* frame) {
         case TTOS_SYS_CAP_REQUEST:   res = sys_cap_request(t, a1); break;
         case TTOS_SYS_LOG:           res = sys_log(t, a1, a2); break;
         case TTOS_SYS_TIME:          res = sys_time(); break;
-        default:                     res = TTOS_ERR_NOSYS; break;   // nr >= TTOS_SYS_COUNT
+        // 28 is reserved for CLIPBOARD (M7) and falls through to NOSYS.
+        case TTOS_SYS_NET_SOCKET:    res = detail::sys_net_socket(t, a1); break;
+        case TTOS_SYS_NET_BIND:      res = detail::sys_net_bind(t, a1, a2); break;
+        case TTOS_SYS_NET_LISTEN:    res = detail::sys_net_listen(t, a1); break;
+        case TTOS_SYS_NET_ACCEPT:    res = detail::sys_net_accept(t, a1, a2, a3); break;
+        case TTOS_SYS_NET_CONNECT:   res = detail::sys_net_connect(t, a1, a2, a3); break;
+        case TTOS_SYS_NET_SEND:      res = detail::sys_net_send(t, a1, a2, a3, a4); break;
+        case TTOS_SYS_NET_RECV:      res = detail::sys_net_recv(t, a1, a2, a3, a4); break;
+        case TTOS_SYS_NET_SENDTO:    res = detail::sys_net_sendto(t, a1, a2, a3, a4); break;
+        case TTOS_SYS_NET_RECVFROM:  res = detail::sys_net_recvfrom(t, a1, a2, a3, a4, a5); break;
+        case TTOS_SYS_NET_CLOSE:     res = detail::sys_net_close(t, a1); break;
+        case TTOS_SYS_NET_INFO:      res = detail::sys_net_info(t, a1); break;
+        case TTOS_SYS_NET_CONNS:     res = detail::sys_net_conns(t, a1, a2); break;
+        case TTOS_SYS_NET_RESOLVE:   res = detail::sys_net_resolve(t, a1, a2, a3, a4); break;
+        case TTOS_SYS_NET_PING:      res = detail::sys_net_ping(t, a1, a2); break;
+        case TTOS_SYS_NET_KILLSWITCH: res = detail::sys_net_killswitch(t, a1); break;
+        case TTOS_SYS_AI_ASK:        res = detail::sys_ai_ask(t, a1, a2, a3, a4, a5); break;
+        default:                     res = TTOS_ERR_NOSYS; break;   // 28 and nr >= TTOS_SYS_COUNT
     }
 
     if (res == SYS_NORETURN) {
@@ -442,6 +465,8 @@ void dispatch(arch::InterruptFrame* frame) {
     t->restart.prompt_id = 0;
     t->restart.prompt_cap = 0;
     t->restart.deadline_ms = 0;
+    t->restart.net_started = false;
+    t->restart.ai_req_id = 0;
     frame->rax = static_cast<uint64_t>(res);
 }
 

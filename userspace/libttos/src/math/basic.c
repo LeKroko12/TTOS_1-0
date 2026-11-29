@@ -152,3 +152,59 @@ double modf(double x, double *iptr) {
     *iptr = ix;
     return x - ix;
 }
+
+double nextafter(double x, double y) {
+    if (isnan(x) || isnan(y)) {
+        return x + y;
+    }
+    if (x == y) {
+        return y;
+    }
+    uint64_t ux = ttos_d2u(x);
+    uint64_t ax = ux & UINT64_C(0x7fffffffffffffff);
+
+    if (ax == 0) {
+        return ttos_u2d((y < 0.0 ? UINT64_C(0x8000000000000000) : UINT64_C(0)) | UINT64_C(1));
+    }
+    if ((x > 0.0 && y > x) || (x < 0.0 && y < x)) {
+        ux++;
+    } else {
+        ux--;
+    }
+    return ttos_u2d(ux);
+}
+
+int ilogb(double x) {
+    uint64_t ux = ttos_d2u(x);
+    int e = (int)((ux >> 52) & 0x7ffU);
+    uint64_t frac = ux & UINT64_C(0x000fffffffffffff);
+
+    if (e == 0) {
+        if (frac == 0) {
+            return FP_ILOGB0;
+        }
+        int exp = -1022;
+        while ((frac & UINT64_C(0x0010000000000000)) == 0) {
+            frac <<= 1;
+            exp--;
+        }
+        return exp;
+    }
+    if (e == 0x7ff) {
+        return (frac != 0) ? FP_ILOGBNAN : INT_MAX;
+    }
+    return e - 1023;
+}
+
+double logb(double x) {
+    if (isnan(x)) {
+        return x;
+    }
+    if (isinf(x)) {
+        return (double)INFINITY;
+    }
+    if (x == 0.0) {
+        return -(double)INFINITY;
+    }
+    return (double)ilogb(x);
+}

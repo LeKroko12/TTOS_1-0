@@ -8,6 +8,8 @@
 #include "gui/wm.hpp"
 #include "mm/heap.hpp"
 #include "mm/pmm.hpp"
+#include "ttos/abi/kernel_rust.h"
+#include "ttos/abi/net.h"
 #include "ttos/abi/types.h"
 
 namespace ttos::apps {
@@ -40,10 +42,11 @@ using ttos::ui::PAD;
 using ttos::ui::Rect;
 using ttos::ui::Window;
 
-const char* const TAB_LABELS[4] = {
+const char* const TAB_LABELS[5] = {
     "Darstellung",
     "Tastatur",
     "TTFS",
+    "Netzwerk",
     "Ueber",
 };
 
@@ -98,12 +101,16 @@ private:
     Rect     pw_new2_rect(const Rect& b) const;
     Rect     btn_pw_change_rect(const Rect& b) const;
 
+    // Tab 3: Netzwerk
+    Rect     ks_toggle_rect(const Rect& b) const;
+
     void     wipe_all_passwords();
     void     submit_password_change();
 
     void     paint_appearance(Canvas& c, const Rect& b);
     void     paint_keyboard(Canvas& c, const Rect& b);
     void     paint_ttfs(Canvas& c, const Rect& b);
+    void     paint_network(Canvas& c, const Rect& b);
     void     paint_about(Canvas& c, const Rect& b);
 };
 
@@ -149,6 +156,7 @@ Rect SettingsApp::pw_old_rect(const Rect& b) const        { return Rect{b.x + 21
 Rect SettingsApp::pw_new1_rect(const Rect& b) const       { return Rect{b.x + 210, b.y + 204, b.w - 230, 26}; }
 Rect SettingsApp::pw_new2_rect(const Rect& b) const       { return Rect{b.x + 210, b.y + 240, b.w - 230, 26}; }
 Rect SettingsApp::btn_pw_change_rect(const Rect& b) const { return Rect{b.x + 210, b.y + 278, 170, 28}; }
+Rect SettingsApp::ks_toggle_rect(const Rect& b) const     { return Rect{b.x + 180, b.y + 292, 44, 24}; }
 
 void SettingsApp::on_create(Window& win) {
     win_ = &win;
@@ -220,14 +228,15 @@ void SettingsApp::paint(Canvas& c) {
     const ThemePalette& theme = c.theme();
     c.fill_rect(0, 0, c.width(), c.height(), theme.win_bg);
 
-    ui::draw_tabs(c, tabs_rect(), TAB_LABELS, 4, active_tab_);
+    ui::draw_tabs(c, tabs_rect(), TAB_LABELS, 5, active_tab_);
     Rect b = body_rect();
 
     switch (active_tab_) {
         case 0: paint_appearance(c, b); break;
         case 1: paint_keyboard(c, b); break;
         case 2: paint_ttfs(c, b); break;
-        case 3: paint_about(c, b); break;
+        case 3: paint_network(c, b); break;
+        case 4: paint_about(c, b); break;
         default: break;
     }
 }
@@ -371,6 +380,99 @@ void SettingsApp::paint_about(Canvas& c, const Rect& b) {
     util::str_append(val, vp, sizeof(val), " bpp");
     draw_kv("Bildschirm:", val);
     draw_kv("Python:", "MicroPython 1.24.1");
+    draw_kv("JavaScript:", "QuickJS 2025-04-26 (TS-Subset)");
+    draw_kv("Netz:", "smoltcp 0.12.0, E1000");
+    draw_kv("TT-AI Host-Bridge:", "COM2, Protokoll 1");
+}
+
+void SettingsApp::paint_network(Canvas& c, const Rect& b) {
+    ui::draw_panel(c, b);
+    ui::draw_label(c, b.x + 18, b.y + 18, "Netzwerk & KI-Bridge", false, true);
+    ui::draw_separator(c, b.x + 14, b.y + 44, b.w - 28);
+
+    ttos_net_info_t info{};
+    ttnet_get_info(&info);
+
+    int y = b.y + 60;
+    auto draw_kv = [&](const char* k, const char* v, uint32_t col = 0) {
+        ui::draw_label(c, b.x + 18, y, k, true, true);
+        if (col != 0) {
+            c.text(b.x + 180, y, v, col, true);
+        } else {
+            ui::draw_label(c, b.x + 180, y, v, false, false);
+        }
+        y += 28;
+    };
+
+    char val[128], ip_s[20], gw_s[20], dns_s[20], mac_s[24];
+    util::format_mac(info.mac, mac_s, sizeof(mac_s));
+    util::format_ipv4(info.ip, ip_s, sizeof(ip_s));
+    util::format_ipv4(info.gateway, gw_s, sizeof(gw_s));
+    util::format_ipv4(info.dns, dns_s, sizeof(dns_s));
+
+    draw_kv("MAC-Adresse:", info.present ? mac_s : "keine Karte");
+
+    if (info.configured) {
+        size_t vp = util::str_copy(val, sizeof(val), ip_s);
+        vp = util::str_append_char(val, vp, sizeof(val), '/');
+        util::str_append_uint(val, vp, sizeof(val), info.prefix_len);
+    } else {
+        util::str_copy(val, sizeof(val), "nicht konfiguriert");
+    }
+    draw_kv("IP / Prefix:", val);
+    draw_kv("Gateway:", gw_s);
+    draw_kv("DNS:", dns_s);
+
+    const char* dhcp_s = "Aus";
+    if (info.dhcp_state == TTOS_NET_DHCP_RUNNING) dhcp_s = "Laeuft...";
+    else if (info.dhcp_state == TTOS_NET_DHCP_BOUND) dhcp_s = "Gebunden";
+    draw_kv("DHCP-Zustand:", dhcp_s);
+
+    size_t cp = util::str_copy(val, sizeof(val), "RX ");
+    cp = util::str_append_uint(val, cp, sizeof(val), info.rx_packets);
+    cp = util::str_append(val, cp, sizeof(val), " Pkt (");
+    cp = util::str_append_uint(val, cp, sizeof(val), info.rx_bytes);
+    cp = util::str_append(val, cp, sizeof(val), " B) | TX ");
+    cp = util::str_append_uint(val, cp, sizeof(val), info.tx_packets);
+    cp = util::str_append(val, cp, sizeof(val), " Pkt (");
+    cp = util::str_append_uint(val, cp, sizeof(val), info.tx_bytes);
+    util::str_append(val, cp, sizeof(val), " B)");
+    draw_kv("Zaehler:", val);
+
+    cp = util::str_copy(val, sizeof(val), "Ein: ");
+    cp = util::str_append_uint(val, cp, sizeof(val), info.in_blocked);
+    cp = util::str_append(val, cp, sizeof(val), " | Aus: ");
+    cp = util::str_append_uint(val, cp, sizeof(val), info.out_blocked);
+    cp = util::str_append(val, cp, sizeof(val), " | Verbindungen: ");
+    util::str_append_uint(val, cp, sizeof(val), info.active_conns);
+    draw_kv("Firewall / Conns:", val);
+
+    int32_t ai_st = ttai_state();
+    uint32_t ai_col = 0;
+    if (ai_st == TTAI_STATE_CONNECTED) {
+        uint8_t model[49]{};
+        size_t mlen = ttai_model(model, sizeof(model) - 1);
+        if (mlen >= sizeof(model)) mlen = sizeof(model) - 1;
+        model[mlen] = '\0';
+        size_t ap = util::str_copy(val, sizeof(val), "Host-KI: ");
+        util::str_append(val, ap, sizeof(val), reinterpret_cast<const char*>(model));
+        ai_col = COLOR_STATUS_OK;
+    } else if (ai_st == TTAI_STATE_WAITING) {
+        util::str_copy(val, sizeof(val), "wartet");
+    } else if (ai_st == TTAI_STATE_BLOCKED) {
+        util::str_copy(val, sizeof(val), "gesperrt");
+        ai_col = 0xFFFF3B30U;
+    } else {
+        util::str_copy(val, sizeof(val), "kein COM2");
+    }
+    draw_kv("KI-Bridge:", val, ai_col);
+
+    // Kill-Switch toggle at y = b.y + 292 (matches ks_toggle_rect)
+    bool ks = (info.killswitch != 0);
+    ui::draw_label(c, b.x + 18, b.y + 296, "Kill-Switch:", true, true);
+    ui::draw_toggle(c, ks_toggle_rect(b), ks);
+    c.text(b.x + 234, b.y + 296, ks ? "AN (Netzwerk gekappt)" : "AUS",
+           ks ? 0xFFFF3B30U : COLOR_STATUS_OK, true);
 }
 
 void SettingsApp::on_mouse(const MouseEvent& ev) {
@@ -378,8 +480,8 @@ void SettingsApp::on_mouse(const MouseEvent& ev) {
         return;
     }
 
-    int hit = ui::tabs_hit(tabs_rect(), 4, ev.x, ev.y);
-    if (hit >= 0 && hit < 4) {
+    int hit = ui::tabs_hit(tabs_rect(), 5, ev.x, ev.y);
+    if (hit >= 0 && hit < 5) {
         active_tab_ = hit;
         if (win_) win_->invalidate();
         return;
@@ -429,6 +531,14 @@ void SettingsApp::on_mouse(const MouseEvent& ev) {
         } else if (!fst.stealth_mode && fst.unlocked && ui::rect_contains(btn_pw_change_rect(b), ev.x, ev.y)) {
             submit_password_change();
         }
+    } else if (active_tab_ == 3) {
+        if (ui::rect_contains(ks_toggle_rect(b), ev.x, ev.y)) {
+            bool next_ks = !ttnet_killswitch();
+            ttnet_set_killswitch(next_ks, 0);
+            Wm::notify(next_ks ? NotifyLevel::WARN : NotifyLevel::OK,
+                       next_ks ? "Netzwerk gekappt (Kill-Switch)" : "Netzwerk wieder freigegeben");
+            if (win_) win_->invalidate();
+        }
     }
 }
 
@@ -457,7 +567,7 @@ void SettingsApp::on_key(const KeyEvent& ev) {
 }
 
 void SettingsApp::on_tick(uint64_t) {
-    if (active_tab_ == 3) {
+    if (active_tab_ == 3 || active_tab_ == 4) {
         uint64_t sec = Timer::uptime_seconds();
         if (sec != last_uptime_sec_) {
             last_uptime_sec_ = sec;

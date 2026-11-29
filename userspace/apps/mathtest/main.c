@@ -1,10 +1,11 @@
 /*
  * TTOS 1.0 - /bin/mathtest: libm accuracy & C99 Annex F reference test suite
  *
- * Spec rev 4 section 10.6, 13.3. Owner: rust_drivers.
+ * Spec rev 5 section 10.6, 13.3. Owner: rust_drivers.
  * Verifies exact functions and special values bit-for-bit, and all remaining
- * functions within relative tolerance 1e-15 across 100+ reference cases.
+ * functions within relative tolerance 1e-15 across 160+ reference cases.
  */
+#include <limits.h>
 #include "ttos.h"
 #include "math.h"
 
@@ -65,6 +66,10 @@ static void check_exact_bits_f(const char *name, float got, uint32_t expected_bi
 }
 
 static void check_nan_d(const char *name, double got) {
+    record_result(name, isnan(got) != 0);
+}
+
+static void check_nan_f(const char *name, float got) {
     record_result(name, isnan(got) != 0);
 }
 
@@ -278,6 +283,60 @@ int main(void) {
     check_exact_d("lgamma_2",        lgamma(vd(2.0)), pos_zero);
     check_exact_d("lgamma_neg_inf",  lgamma(neg_inf), pos_inf);
     check_exact_d("lgamma_neg3",     lgamma(vd(-3.0)), pos_inf);
+
+    /* ---- 8. M5c libm extensions (spec rev 5 section 10.6) --------------- */
+    check_exact_bits_d("nextafter_1_up",   nextafter(vd(1.0), vd(2.0)), UINT64_C(0x3ff0000000000001));
+    check_exact_bits_d("nextafter_1_dn",   nextafter(vd(1.0), pos_zero), UINT64_C(0x3fefffffffffffff));
+    check_exact_bits_d("nextafter_0_pos",  nextafter(pos_zero, vd(1.0)), UINT64_C(0x0000000000000001));
+    check_exact_d     ("nextafter_0_neg0", nextafter(pos_zero, neg_zero), neg_zero);
+    check_exact_bits_d("nextafter_inf_dn", nextafter(pos_inf, pos_zero), UINT64_C(0x7fefffffffffffff));
+    check_nan_d       ("nextafter_nan",    nextafter(qnan, vd(1.0)));
+
+    /* fma: exact single-rounded (cancellation, overflow avoidance, subnormals, specials) */
+    check_exact_d     ("fma_cancel_104",   fma(vd(1.0 + 0x1p-52), vd(1.0 + 0x1p-52), vd(-(1.0 + 0x1p-51))), 0x1p-104);
+    check_exact_d     ("fma_no_dbl_rnd",   fma(vd(1.0 + 0x1p-52), vd(0x1p-53), vd(1.0)), 1.0 + 0x1p-52);
+    check_exact_d     ("fma_tie_even",     fma(vd(1.0), vd(0x1p-53), vd(1.0)), 1.0);
+    check_exact_bits_d("fma_no_ovf",       fma(vd(0x1.fffffffffffffp+1023), vd(2.0), vd(-0x1.fffffffffffffp+1023)),
+                                           UINT64_C(0x7fefffffffffffff));
+    check_exact_d     ("fma_subnorm_norm", fma(vd(0x0.fffffffffffffp-1022), vd(1.0), vd(0x1p-1074)), 0x1p-1022);
+    check_exact_d     ("fma_exact_zero",   fma(vd(2.0), vd(3.0), vd(-6.0)), pos_zero);
+    check_exact_d     ("fma_neg0_neg0",    fma(neg_zero, vd(1.0), neg_zero), neg_zero);
+    check_exact_d     ("fma_z_inf",        fma(vd(1.0), vd(2.0), pos_inf), pos_inf);
+    check_nan_d       ("fma_0_inf",        fma(pos_zero, pos_inf, vd(1.0)));
+    check_nan_d       ("fma_inf_sub_inf",  fma(pos_inf, vd(2.0), neg_inf));
+
+    /* llrint & llround */
+    check_cond        ("llrint_even",      llrint(vd(2.5)) == 2LL && llrint(vd(3.5)) == 4LL && llrint(vd(-2.5)) == -2LL);
+    check_cond        ("llrint_large",     llrint(vd(1000000000000000.5)) == 1000000000000000LL);
+    check_cond        ("llround_ties",     llround(vd(2.5)) == 3LL && llround(vd(-2.5)) == -3LL &&
+                                           llround(vd(0.49999999999999994)) == 0LL);
+    check_cond        ("llround_large",    llround(vd(1000000000000000.5)) == 1000000000000001LL);
+    check_cond        ("llround_specials", llround(qnan) == LLONG_MIN && llround(pos_inf) == LLONG_MAX &&
+                                           llround(neg_inf) == LLONG_MIN);
+
+    /* ilogb & logb */
+    check_cond        ("ilogb_normal",     ilogb(vd(1.0)) == 0 && ilogb(vd(-8.5)) == 3 && ilogb(vd(0.5)) == -1);
+    check_cond        ("ilogb_subnormal",  ilogb(vd(0x1p-1074)) == -1074 && ilogb(vd(0x0.fffffffffffffp-1022)) == -1023);
+    check_cond        ("ilogb_specials",   ilogb(pos_zero) == FP_ILOGB0 && ilogb(neg_zero) == FP_ILOGB0 &&
+                                           ilogb(pos_inf) == INT_MAX && ilogb(neg_inf) == INT_MAX &&
+                                           ilogb(qnan) == FP_ILOGBNAN);
+    check_exact_d     ("logb_normal",      logb(vd(-8.5)), 3.0);
+    check_exact_d     ("logb_subnormal",   logb(vd(0x1p-1074)), -1074.0);
+    check_exact_d     ("logb_zero",        logb(neg_zero), neg_inf);
+    check_exact_d     ("logb_neg_inf",     logb(neg_inf), pos_inf);
+    check_nan_d       ("logb_nan",         logb(qnan));
+
+    /* Single-precision float extensions: truncf, roundf, fmodf (all exact) */
+    check_exact_f     ("truncf_pos",       truncf(vf(2.9f)), 2.0f);
+    check_exact_f     ("truncf_neg_frac",  truncf(vf(-0.75f)), -0.0f);
+    check_nan_f       ("truncf_nan",       truncf(vf(NAN)));
+    check_exact_f     ("roundf_half_pos",  roundf(vf(2.5f)), 3.0f);
+    check_exact_f     ("roundf_half_neg",  roundf(vf(-2.5f)), -3.0f);
+    check_exact_f     ("roundf_below_half",roundf(vf(0x1.fffffep-2f)), 0.0f);
+    check_exact_f     ("roundf_neg_inf",   roundf(vf(-INFINITY)), -INFINITY);
+    check_exact_f     ("fmodf_basic",      fmodf(vf(5.5f), vf(2.0f)), 1.5f);
+    check_exact_f     ("fmodf_neg_zero",   fmodf(vf(-4.0f), vf(2.0f)), -0.0f);
+    check_nan_f       ("fmodf_div0",       fmodf(vf(1.0f), vf(0.0f)));
 
     if (g_first_fail == 0) {
         printf("mathtest ok %d\n", g_case);

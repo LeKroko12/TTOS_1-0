@@ -3,39 +3,26 @@ Bearbeite AUSSCHLIESSLICH Dateien in deinem zugewiesenen Arbeitsordner und lies 
 
 Dein Zuständigkeitsbereich (NUR HIER SCHREIBEN): boot, kernel (Memory/Paging/Interrupts)
 Gemeinsame ABI-Header: kernel/include/ttos/abi/
-Aufgabe: Lies `.agents/state/architecture_spec.md` (Revision 4) vollständig, insbesondere §0.4, §12 und §13.0. Setze Paket §13.1 vollständig um. Keine Rückfragen.
+Aufgabe: Lies `.agents/state/architecture_spec.md` (Revision 6) vollständig, insbesondere §0.4, §12 und §13.0. Für Abschnitte mit dem Vermerk ‚unverändert (Rev 5 §x)‘ gilt `.agents/state/architecture_spec_rev5.md`. Setze Paket §13.1 vollständig um. Keine Rückfragen.
 
-Kernpunkte (§13.1):
-1. `kernel/main.cpp`: In Boot-Schritt 3 (§3.4) unmittelbar nach `Heap::init` und Heap-Prüfung genau einmal `arch_enable_sse()` aufrufen. Keine weitere Änderung der Boot-Reihenfolge.
-2. `userspace/libttos/`: Alle Standard-C-Header aus §10.5 (ohne `math.h`) neben `ttos.h` anlegen (`string.h`, `stdlib.h`, `stdio.h`, `ctype.h`, `assert.h`, `errno.h`, `setjmp.h`, `alloca.h`, `inttypes.h`, `time.h` — jeweils ohne `#include "ttos.h"`, nur clang-eigene Header wie `<stddef.h>`, `<stdint.h>`, `<stdarg.h>`, kompatibel zu `ttos.h`) und vollständig in `userspace/libttos/src/` implementieren:
-   - `src/setjmp.S` (`jmp_buf` = 8 x `uint64_t`: rbx, rbp, r12, r13, r14, r15, rsp, rip; `longjmp(env, 0)` liefert 1).
-   - `printf`-Familie (`vsnprintf` etc.) um Gleitkommaformate `%f %F %e %E %g %G` für `double` erweitern (Default-Präzision 6, Präzision <= 17, >= 15 signifikante Stellen, kaufmännisch gerundet, `inf`/`nan`/`-0.0` korrekt, §10.3).
-   - `strtod`, `strtof`, `atof` (dezimal mit Exponent, `inf`/`infinity`/`nan` ohne Groß-/Kleinschreibung, hexadezimale Gleitkommazahlen, Fehler <= 1 ULP, Überlauf `errno = ERANGE`), `qsort`, `bsearch`, `abort` (Exit -6), `exit` (leert `stdout`, Exit-Code), `_Exit`, `atexit` (<= 8), `__ttos_assert_fail` (Meldung auf fd 2, Exit -6), `errno`, `time`, `clock` (`CLOCKS_PER_SEC 1000`), `ttos_time` (Syscall 27).
-   - Veraltete Kommentare („no floating point“) in `crt0.S` und den Quellen entfernen.
-3. `scripts/build_iso.py`:
-   - Userspace-Flags und Link nach §2.2 aktualisieren: `-mno-80387 -mno-mmx -mno-sse -mno-sse2` entfernen, `-Iuserspace/tt_ui/include` ergänzen, beim Linken `userspace/tt_ui/src/*.c` und `userspace/libttos/src/math/*.c` mit `--gc-sections` einbinden.
-   - `bin/python.elf` über `build_micropython.build_objects(build_dir, clang, user_cflags)` (§2.6) plus TT-UI-, libm- und libttos-Objekte linken und `userspace/runtimes/micropython/app.manifest` als `bin/python.manifest` einpacken. Eine `RuntimeError` bricht den Build mit ihrer Meldung und Exit != 0 ab.
-   - `userspace/share/python/**` nach `share/python/**` in `initrd.tar` aufnehmen (max. 256 Einträge beachten).
-   - Marker-Liste (inkl. `TTOS_FPU_OK mode=fxsave`) und Pflichtzeilen nach §11.3 sowie Test-Timeout 150 s (§11.2) aktualisieren. `Makefile` delegiert weiterhin nur.
-4. Selbstprüfung (§2.5, nichts nach `build/` schreiben): C++-Syntaxprüfung (`kernel/main.cpp`), Header-Prüfung (C++ und C11), alle User-C/`.S`-Dateien nach `<TEMP>` kompilieren, sowie ein kleines Testprogramm in `<TEMP>` gegen die neuen libc-Funktionen mit §2.2 kompilieren und linken (nicht in die Initrd). Keine Regresse gegenüber M5a.
+Kernpunkte (Paket §13.1):
+1. Zuerst FROZEN-Header `userspace/libttos/include/ttos.h` wörtlich nach §10.8 anpassen (Kopfkommentar `spec rev 6 §10`, `#include "ttos/abi/net.h"` nach `caps.h`, Deklarationen `ttos_net_socket` bis `ttos_net_killswitch`, `ttos_ai_ask`, `ttos_net_parse_ipv4`, `ttos_net_format_ipv4`, `ttos_err_to_errno`).
+2. MMIO-Mapping (§5.1): `Vmm::map_mmio(uint64_t phys, size_t size) -> uint64_t` in `kernel/mm/vmm.{hpp,cpp}` (Fenster ab `0xFFFF_C000_0000_0000`, PML4-Index 384, max. 16 MiB, `PRESENT|WRITABLE|PCD|PWT|NX`, nur Kernel).
+3. PCI & E1000 (§5.8): neu `kernel/drivers/pci.{hpp,cpp}` (Config #1 Ports `0xCF8`/`0xCFC`, Scan Bus 0-255/Dev 0-31/Fn 0-7, Treffer Vendor `0x8086`, Device `0x100E` oder `0x100F`) und `kernel/drivers/e1000.{hpp,cpp}` (`E1000::init()`, BAR0 128 KiB über `Vmm::map_mmio`, Reset mit `io_wait`-Schleife ohne Timer-Ticks, MAC aus `RAL0`/`RAH0` bzw. EEPROM `EERD`, 32 RX-/32 TX-Legacy-Deskriptoren aus PMM über HHDM, kein Promiscuous-Modus, IRQ über `Idt::register_irq_handler` oder Polling `irq=none`, IRQ-Handler liest nur `ICR` und zählt, Log `TTOS_NET_OK nic=e1000 mac=<mac> irq=<n|none>` oder `TTOS_NET_NONE`, Section-B-Funktionen `c_net_present`, `c_net_link_up`, `c_net_rx`, `c_net_tx`).
+4. COM2-UART (§5.9): in `kernel/drivers/serial.{hpp,cpp}` `Serial::init_com2() -> bool` (16550 Port `0x2F8`, IRQ 3, Scratch-Erkennung, 115200 8N1, FIFO `0xC7`, `MCR=0x0B`, `IER=0x01`, SPSC-RX/TX-Ringe je 4096 B, `c_com2_write` mit kurzem `pushf; cli ... popf` für `IER.THRE`, Log `TTOS_COM2_OK` oder `TTOS_COM2_NONE`, Section-B-Funktionen `c_com2_present`, `c_com2_read`, `c_com2_write`). COM1 unverändert lassen.
+5. `kernel/main.cpp`: Cmdline-Tokens `net=off`, `nettest=<port>`, `aitest=1` (§3.3), Boot-Schritte 7b (`ttcrypto_selftest()`), 8b (`Pci::init()`, `E1000::init()`, `ttnet_init(present, mac, net_off)`), 8c (`Serial::init_com2()`, `ttai_init(present)`), 12 (`proc::boot_selftest(args)` mit vorhandenen Tokens `nettest=<port>` und `aitest=1` oder `nullptr`) nach §3.4 sowie `ttnet_poll()` und `ttai_poll()` in der Hauptschleife (§3.5). Optional Boot-Zeile auf „M6“.
+6. libttos (§5.4, §10.5, §10.7, §10.8): Syscall-Wrapper `ttos_net_*` und `ttos_ai_ask`, reine Userspace-Helfer `ttos_net_parse_ipv4`, `ttos_net_format_ipv4`, `ttos_err_to_errno`; `errno.h` um `EAFNOSUPPORT 97`, `EADDRINUSE 98`, `EADDRNOTAVAIL 99`, `ENETDOWN 100`, `ENETUNREACH 101`, `ECONNABORTED 103`, `ECONNRESET 104`, `ENOTCONN 107`, `ECONNREFUSED 111`, `EHOSTUNREACH 113` erweitern; `strerror` und `ttos_strerror` um die 7 neuen Fehlercodes (`NETDOWN` bis `BLOCKED`) mit den exakten ASCII-Texten aus §5.4 ergänzen.
+7. Host-Skripte (§7.15.2, nur Python-Standardbibliothek): `scripts/ttai_host.py` mit `BridgeSession(sock, answer_fn, model)` für Protokoll 1 (`HELLO`/`PING`/`Q`/`C`, `T`/`E`) und `scripts/ai_bridge.py` (`--host`, `--port`, `--ollama`, `--model`, `--echo`, Reconnect alle 2 s, Ollama-Streaming).
+8. `scripts/build_iso.py` (§2.4, §2.8, §11.2, §11.3): `vendor_crates.verify_offline` + `cargo build --frozen --release --target x86_64-unknown-none --target-dir <build>/rust` (`cwd=rust_modules`) und Kopie nach `<build>/libttos_rust.a`; `nettest.elf` + Manifest und neue Share-Dateien in `initrd.tar`; `--run` mit E1000 (`mac=52:54:00:12:34:56`), `hostfwd=tcp:127.0.0.1:8000-:8000`, COM2-Server `tcp:127.0.0.1:4555,server=on,wait=off` und Hinweiszeile; `--test`-Harness mit freien Ports `echo_port` (TCP+UDP identisch), `ai_port`, `in_port`, Host-Threads (TCP-Echo mit `TTOS-ECHO 1\n`, UDP-Echo, KI-Attrappe via `ttai_host.BridgeSession` Modell `ttos-test`, Inbound-Sonde bei `TTOS_NET_PROBE_IN port=7777`), `make_test_limine_conf` mit ` selftest=1 nettest=<echo_port> aitest=1`, QEMU mit E1000/hostfwd/COM2, Timeout 300 s, allen neuen Markern/Pflichtzeilen/Verboten (§11.3) und Host-Prüfung (`tcp>=3`, `udp>=3`, `ai>=1`, `probe=1`).
+9. Selbstprüfung (§2.5, §13.1.7, nichts nach `build/` schreiben): C++-Syntaxprüfung aller geänderten Kernel-Dateien, Testprogramm in `<TEMP>` gegen alle neuen libttos-Funktionen kompilieren/linken, `python -m py_compile` für alle geänderten/neuen Skripte, Host-Selbsttest für `ttai_host.py` über `socket.socketpair` (`HELLO`, `Q 1 4\nping` -> `T`/`E`). Kein Regress gegenüber M5c, Texte rein ASCII.
 
-Ownership (§12.2, exklusiv):
-- `boot/**`, `Makefile`, `scripts/**` (außer `scripts/fetch_runtimes.py` und `scripts/build_micropython.py`)
+Ownership (§12.2):
+- `boot/**`, `Makefile`, `scripts/**` (außer `fetch_runtimes.py`, `build_micropython.py`, `build_quickjs.py`, `vendor_crates.py`), inklusive `scripts/ttai_host.py` und `scripts/ai_bridge.py`
 - `kernel/main.cpp`, `kernel/linker.ld`, `kernel/include/limine.h`, `kernel/rust_glue.cpp`, `kernel/cxxrt.cpp`
 - `kernel/arch/x86_64/{boot.asm,gdt.hpp,gdt.cpp,io.hpp}`
 - `kernel/mm/**` (außer `address_space.hpp`)
-- `kernel/drivers/{serial,timer,keyboard,rtc,ata}.{hpp,cpp}` (FROZEN-Teile ausgenommen)
-- `userspace/libttos/**` (außer `include/ttos.h`, `include/math.h` und `src/math/**`)
-FROZEN-Dateien (§12.1) nicht ändern; nötige Änderungen nur in `.agents/state/cr_kernel_core.md` vermerken.
+- `kernel/drivers/{serial,timer,keyboard,rtc,ata}.{hpp,cpp}` (FROZEN-Teile ausgenommen), neu `kernel/drivers/{pci,e1000}.{hpp,cpp}`
+- `userspace/libttos/**` (außer `include/math.h` und `src/math/**`), inklusive `include/ttos.h` nur für die Änderung §10.8
 
 Symbol-Checkliste:
-- `string.h`: `memcpy`, `memmove`, `memset`, `memcmp`, `memchr`, `strlen`, `strnlen`, `strcmp`, `strncmp`, `strcpy`, `strncpy`, `strlcpy`, `strcat`, `strncat`, `strchr`, `strrchr`, `strstr`, `strspn`, `strcspn`, `strpbrk`, `strdup`, `strndup`, `strerror`
-- `stdlib.h`: `malloc`, `calloc`, `realloc`, `free`, `abs`, `labs`, `llabs`, `div`, `strtol`, `strtoul`, `strtoll`, `strtoull`, `strtod`, `strtof`, `atoi`, `atol`, `atof`, `qsort`, `bsearch`, `abort`, `exit`, `_Exit`, `atexit`, `getenv`, `rand`, `srand`
-- `stdio.h`: `stdout`, `stderr`, `printf`, `fprintf`, `vprintf`, `vfprintf`, `snprintf`, `vsnprintf` (inkl. `%f %F %e %E %g %G`), `sprintf`, `puts`, `fputs`, `putchar`, `fputc`, `putc`, `fwrite`, `fflush`
-- `ctype.h`: `isdigit`, `isalpha`, `isalnum`, `isspace`, `isupper`, `islower`, `isxdigit`, `isprint`, `isgraph`, `ispunct`, `iscntrl`, `toupper`, `tolower`
-- `assert.h`: `__ttos_assert_fail`, `assert`, `static_assert`
-- `errno.h`: `errno` (`EDOM`, `ERANGE`, `EINVAL`, `ENOMEM`, `ENOENT`, `EIO`)
-- `setjmp.h`: `setjmp`, `longjmp`
-- `alloca.h`, `inttypes.h` (LP64-Makros)
-- `time.h`: `time`, `clock`, `CLOCKS_PER_SEC`
-- `ttos_time` (Syscall 27)
+`Pci::*` (intern), `E1000::init`, `Vmm::map_mmio`, `Serial::init_com2`, `c_net_present`, `c_net_link_up`, `c_net_rx`, `c_net_tx`, `c_com2_present`, `c_com2_read`, `c_com2_write`, alle `ttos_net_*` (`socket`, `bind`, `listen`, `accept`, `connect`, `send`, `recv`, `sendto`, `recvfrom`, `close`, `info`, `conns`, `resolve`, `ping`, `killswitch`, `parse_ipv4`, `format_ipv4`), `ttos_ai_ask`, `ttos_err_to_errno`, `BridgeSession` (`scripts/ttai_host.py`), `main` (`scripts/ai_bridge.py`).

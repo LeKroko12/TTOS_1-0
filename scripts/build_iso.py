@@ -1,20 +1,27 @@
 #!/usr/bin/env python3
 """
-TTOS 1.0 Canonical Build, Initrd & Bootable ISO 9660 Builder (spec §2, §3.2, §11).
-Works natively on Windows (LLVM/Clang + Rust + Python) and Linux/WSL2.
+TTOS 1.0 Canonical Build, Initrd & Bootable ISO 9660 Builder (spec rev 6 §2, §3.2, §11).
+Works natively on Windows (LLVM/Clang + Rust/Cargo + Python) and Linux/WSL2.
+
+  python scripts/build_iso.py                 build everything (kernel, Rust via Cargo, userspace, ISO)
+  python scripts/build_iso.py --run [--stealth]   + interactive QEMU with E1000 and COM2 server
+  python scripts/build_iso.py --test [--stealth]  + test ISO, host harness, headless QEMU, checks
 """
 
 from __future__ import annotations
 
 import argparse
+import importlib
 import io
 import os
 import re
 import shutil
+import socket
 import struct
 import subprocess
 import sys
 import tarfile
+import threading
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -23,6 +30,18 @@ ROOT_DIR = Path(__file__).resolve().parent.parent
 SECTOR_SIZE = 2048
 TTFS_IMG_SIZE = 1024 * 1024  # 1 MiB (256 * 4 KiB blocks)
 APP_NAME_RE = re.compile(r"^[a-z0-9_]{1,24}$")
+INITRD_MAX_ENTRIES = 256      # initrd entry limit (spec §2.4)
+QEMU_TEST_TIMEOUT_S = 300.0   # headless test timeout (spec rev 6 §11.2)
+
+# Network / COM2 setup of QEMU (spec rev 6 §11.2)
+NIC_MAC = "52:54:00:12:34:56"
+RUN_COM2_PORT = 4555          # --run: COM2 TCP server for scripts/ai_bridge.py
+RUN_HOSTFWD_PORT = 8000       # --run: host 127.0.0.1:8000 -> guest :8000
+TEST_INBOUND_GUEST_PORT = 7777
+TEST_AI_MODEL = "ttos-test"
+ECHO_GREETING = b"TTOS-ECHO 1\n"
+ECHO_IDLE_TIMEOUT_S = 10.0
+PROBE_MARKER = "TTOS_NET_PROBE_IN port=7777"
 
 LLVM_DIRS = [Path(r"C:\Program Files\LLVM\bin")]
 NASM_DIRS = [Path(r"C:\Program Files\NASM")]
@@ -112,6 +131,77 @@ def nasm_to_gas(nasm_path: Path, gas_path: Path) -> None:
     gas_path.write_text("\n".join(out_lines), encoding="utf-8")
 
 
+def _import_script(module_name: str):
+    """Import a sibling module from scripts/ (vendor_crates, build_*, ttai_host)."""
+    scripts_dir = str(Path(__file__).resolve().parent)
+    if scripts_dir not in sys.path:
+        sys.path.insert(0, scripts_dir)
+    try:
+        return importlib.import_module(module_name)
+    except ImportError as exc:
+        raise RuntimeError(f"scripts/{module_name}.py fehlt oder ist fehlerhaft: {exc}") from exc
+
+
+def rust_target_dir(build_dir: Path) -> Path:
+    """Cargo target directory.
+
+    Default is <build>/rust (spec §2.4). On Windows it lives under
+    %LOCALAPPDATA%\\TTOS_1-0\\rust-target instead: ransomware/folder-protection
+    features of anti-virus suites (e.g. Trend Micro Folder Shield, Defender
+    Controlled Folder Access) protect the Documents folder and deny freshly
+    compiled Cargo build scripts (smoltcp build.rs writes OUT_DIR/config.rs)
+    write access there ("Zugriff verweigert", os error 5).
+    TTOS_RUST_TARGET_DIR overrides both.
+    """
+    override = os.environ.get("TTOS_RUST_TARGET_DIR", "").strip()
+    if override:
+        return Path(override)
+    if os.name == "nt":
+        base = os.environ.get("LOCALAPPDATA", "").strip()
+        if base:
+            return Path(base) / "TTOS_1-0" / "rust-target"
+    return build_dir / "rust"
+
+
+def build_rust(build_dir: Path) -> Path:
+    """Verify the vendored crates offline, build rust_modules with Cargo, copy the staticlib.
+
+    1. vendor_crates.verify_offline (RuntimeError aborts the build with its message)
+    2. cargo build --frozen --release --target x86_64-unknown-none --target-dir <target>
+       with cwd = rust_modules (so rust_modules/.cargo/config.toml applies);
+       <target> see rust_target_dir() (<build>/rust, on Windows outside Documents)
+    3. <target>/x86_64-unknown-none/release/libttos_rust.a -> <build>/libttos_rust.a
+    """
+    rust_dir = ROOT_DIR / "rust_modules"
+    vendor_crates = _import_script("vendor_crates")
+    crates = vendor_crates.verify_offline(rust_dir, ROOT_DIR / "userspace" / "runtimes" / "runtimes.lock")
+    print(f"[TTOS] Vendored Rust crates verified offline: {len(crates)}")
+
+    cargo = find_tool(["cargo"], [Path.home() / ".cargo" / "bin"])
+    if not cargo:
+        raise RuntimeError(
+            "cargo (Rust nightly with target x86_64-unknown-none) is required for TTOS Rust kernel modules."
+        )
+    target_dir = rust_target_dir(build_dir)
+    target_dir.mkdir(parents=True, exist_ok=True)
+    print(f"[TTOS] Cargo target dir: {target_dir}")
+    run_cmd(
+        [
+            cargo, "build", "--frozen", "--release",
+            "--target", "x86_64-unknown-none",
+            "--target-dir", str(target_dir),
+        ],
+        cwd=rust_dir,
+    )
+    built = target_dir / "x86_64-unknown-none" / "release" / "libttos_rust.a"
+    if not built.is_file():
+        raise RuntimeError(f"Cargo hat {built} nicht erzeugt.")
+    rust_lib = build_dir / "libttos_rust.a"
+    shutil.copy2(built, rust_lib)
+    print(f"[TTOS] Rust staticlib: {rust_lib} ({rust_lib.stat().st_size} bytes)")
+    return rust_lib
+
+
 def build_kernel(build_dir: Path) -> Path:
     cxx = find_tool(["clang++"], LLVM_DIRS)
     ld = find_tool(["ld.lld"], LLVM_DIRS)
@@ -169,28 +259,8 @@ def build_kernel(build_dir: Path) -> Path:
         run_cmd([cxx, *cxx_flags, "-c", str(cpp_src), "-o", str(obj)])
         objects.append(obj)
 
-    # Compile Rust #![no_std] kernel modules into static library
-    rustc = find_tool(["rustc"], [Path.home() / ".cargo" / "bin"])
-    if not rustc:
-        raise RuntimeError(
-            "rustc with target x86_64-unknown-none is required for TTOS Rust kernel modules."
-        )
-    rust_lib = build_dir / "libttos_rust.a"
-    rust_lib.parent.mkdir(parents=True, exist_ok=True)
-    run_cmd([
-        rustc,
-        "--edition=2021",
-        "--target=x86_64-unknown-none",
-        "--crate-type=staticlib",
-        "--crate-name=ttos_rust",
-        "-C", "opt-level=2",
-        "-C", "panic=abort",
-        "-C", "code-model=kernel",
-        "-C", "relocation-model=static",
-        "-C", "target-feature=-sse,-sse2",
-        "-o", str(rust_lib),
-        str(ROOT_DIR / "rust_modules" / "lib.rs"),
-    ])
+    # Rust #![no_std] kernel modules via the Cargo workspace (spec rev 6 §2.8)
+    rust_lib = build_rust(build_dir)
 
     # Link ELF64 Higher-Half kernel
     kernel_elf = build_dir / "ttos.elf"
@@ -211,7 +281,7 @@ def build_kernel(build_dir: Path) -> Path:
 
 
 def build_userspace(build_dir: Path) -> list[tuple[str, Path, Path | None]]:
-    """Build libttos, libm, TT-UI, all C11 apps and MicroPython (spec rev 4 §2.2, §2.4, §2.6)."""
+    """Build libttos, libm, TT-UI, all C11 apps, MicroPython and QuickJS (spec rev 5 §2.2, §2.4, §2.6, §2.7)."""
     cc = find_tool(["clang"], LLVM_DIRS)
     ld = find_tool(["ld.lld"], LLVM_DIRS)
     if not cc or not ld:
@@ -321,6 +391,10 @@ def build_userspace(build_dir: Path) -> list[tuple[str, Path, Path | None]]:
             manifest = app_dir / "app.manifest"
             built_apps.append((name, elf_out, manifest if manifest.is_file() else None))
 
+    # nettest.elf (spec rev 6 §2.4, §11.4) is built by the generic loop above.
+    if not any(name == "nettest" for name, _, _ in built_apps):
+        print("[TTOS][WARN] userspace/apps/nettest fehlt: /bin/nettest.elf wird nicht gebaut.")
+
     # Build MicroPython runtime /bin/python.elf (spec §2.6, §7.7)
     scripts_dir = str(Path(__file__).resolve().parent)
     if scripts_dir not in sys.path:
@@ -332,11 +406,28 @@ def build_userspace(build_dir: Path) -> list[tuple[str, Path, Path | None]]:
     mp_manifest = ROOT_DIR / "userspace" / "runtimes" / "micropython" / "app.manifest"
     built_apps.append(("python", python_elf, mp_manifest if mp_manifest.is_file() else None))
 
+    # Build QuickJS runtime /bin/qjs.elf (spec §2.7, §7.9). A RuntimeError of
+    # build_objects (e.g. missing upstream/) aborts the build with its message.
+    try:
+        import build_quickjs  # noqa: PLC0415
+    except ImportError as exc:
+        raise RuntimeError(f"scripts/build_quickjs.py fehlt oder ist fehlerhaft: {exc}") from exc
+
+    qjs_objs = build_quickjs.build_objects(build_dir, cc, list(user_cflags))
+    qjs_elf = link_user_elf("qjs", qjs_objs)
+    qjs_manifest = ROOT_DIR / "userspace" / "runtimes" / "quickjs" / "app.manifest"
+    built_apps.append(("qjs", qjs_elf, qjs_manifest if qjs_manifest.is_file() else None))
+    print(f"[TTOS] qjs.elf size: {qjs_elf.stat().st_size} bytes ({qjs_elf.stat().st_size / 1024:.1f} KiB)")
+
     return built_apps
 
 
 def build_initrd(build_dir: Path, built_apps: list[tuple[str, Path, Path | None]]) -> Path:
-    """Create reproducible sorted POSIX USTAR initrd.tar (spec §2.4)."""
+    """Create reproducible sorted POSIX USTAR initrd.tar (spec §2.4).
+
+    userspace/share/** (including share/js/**) is copied to share/**.
+    More than INITRD_MAX_ENTRIES entries abort the build.
+    """
     initrd_path = build_dir / "initrd.tar"
     initrd_path.parent.mkdir(parents=True, exist_ok=True)
 
@@ -376,8 +467,11 @@ def build_initrd(build_dir: Path, built_apps: list[tuple[str, Path, Path | None]
                 entries.append((f"share/{rel}", False, item.read_bytes(), 0o644))
 
     entries.sort(key=lambda e: e[0])
-    if len(entries) > 256:
-        raise RuntimeError(f"initrd.tar exceeds 256 entries ({len(entries)} entries, spec §2.4)")
+    print(f"[TTOS] Initrd entries: {len(entries)} (max {INITRD_MAX_ENTRIES})")
+    if len(entries) > INITRD_MAX_ENTRIES:
+        raise RuntimeError(
+            f"initrd.tar exceeds {INITRD_MAX_ENTRIES} entries ({len(entries)} entries, spec §2.4)"
+        )
 
     with tarfile.open(initrd_path, "w", format=tarfile.USTAR_FORMAT) as tf:
         for arcname, is_dir, data, mode in entries:
@@ -855,9 +949,17 @@ def build_iso(
     return iso_path
 
 
-def make_test_limine_conf(base_conf_text: str, stealth: bool) -> bytes:
-    """Create test limine.conf with timeout: 0, default_entry: 1|2, and selftest=1 (spec §3.2)."""
+def make_test_limine_conf(base_conf_text: str, stealth: bool, echo_port: int) -> bytes:
+    """Create the test limine.conf (spec rev 6 §3.2, §11.2).
+
+    timeout: 0, default_entry: 1 (normal) | 2 (stealth), and every cmdline gets
+    " selftest=1 nettest=<echo_port> aitest=1" appended (tokens already present
+    in the base line are replaced, so the result never carries duplicates).
+    """
+    if not 1 <= echo_port <= 65535:
+        raise RuntimeError(f"invalid echo port for the test cmdline: {echo_port}")
     default_entry = 2 if stealth else 1
+    extra_tokens = ["selftest=1", f"nettest={echo_port}", "aitest=1"]
     out_lines: list[str] = []
     inserted_default = False
 
@@ -870,10 +972,13 @@ def make_test_limine_conf(base_conf_text: str, stealth: bool) -> bytes:
         elif stripped.startswith("default_entry:"):
             continue
         elif stripped.startswith("cmdline:"):
-            if "selftest=1" not in stripped:
-                out_lines.append(f"{line} selftest=1")
-            else:
-                out_lines.append(line)
+            indent = line[: len(line) - len(line.lstrip())]
+            tokens = stripped[len("cmdline:"):].split()
+            tokens = [
+                t for t in tokens
+                if t != "selftest=1" and t != "aitest=1" and not t.startswith("nettest=")
+            ]
+            out_lines.append(f"{indent}cmdline: {' '.join([*tokens, *extra_tokens])}")
         else:
             out_lines.append(line)
 
@@ -890,6 +995,8 @@ def run_qemu_interactive(iso_path: Path, ttfs_img: Path, stealth: bool) -> int:
         raise RuntimeError("qemu-system-x86_64 not found.")
     if stealth:
         print("[TTOS] Select 'Stealth / RAM-Only Privacy Mode' in the Limine boot menu.")
+    # COM1 = serial log on stdio, COM2 = TCP server for the AI host bridge,
+    # E1000 with slirp user networking and an inbound forward of port 8000.
     cmd = [
         qemu,
         "-M", "pc",
@@ -897,11 +1004,237 @@ def run_qemu_interactive(iso_path: Path, ttfs_img: Path, stealth: bool) -> int:
         "-cdrom", str(iso_path),
         "-drive", f"file={ttfs_img},format=raw,if=ide,index=0",
         "-serial", "stdio",
+        "-serial", f"tcp:127.0.0.1:{RUN_COM2_PORT},server=on,wait=off",
+        "-netdev", f"user,id=net0,hostfwd=tcp:127.0.0.1:{RUN_HOSTFWD_PORT}-:{RUN_HOSTFWD_PORT}",
+        "-device", f"e1000,netdev=net0,mac={NIC_MAC}",
         "-rtc", "base=localtime",
         "-vga", "std",
     ]
+    print("[TTOS] KI-Bridge: python scripts/ai_bridge.py (--echo ohne Ollama)")
     run_cmd(cmd)
     return 0
+
+
+class HostHarness:
+    """Host services of the M6 test (spec rev 6 §11.2), all bound to 127.0.0.1.
+
+    - TCP echo on echo_port: sends "TTOS-ECHO 1\\n" after accept, then mirrors every
+      byte, closes after 10 s idle, connections in parallel, counts connections.
+    - UDP echo on the same echo_port: returns every datagram unchanged, counts.
+    - AI bridge mock on ai_port: accepts the COM2 connection of QEMU and serves it
+      with ttai_host.BridgeSession in echo mode, model "ttos-test"; counts Q requests.
+    - Inbound probe: after the guest logs TTOS_NET_PROBE_IN port=7777, up to 3 TCP
+      connects (1 s apart, 1 s timeout) to 127.0.0.1:<in_port>, which QEMU forwards
+      to guest port 7777. Failures are expected (the firewall must block).
+    """
+
+    PORT_ATTEMPTS = 10
+
+    def __init__(self) -> None:
+        self.ttai_host = _import_script("ttai_host")
+        self.stop_event = threading.Event()
+        self.lock = threading.Lock()
+        self.echo_port = 0
+        self.ai_port = 0
+        self.in_port = 0
+        self.tcp_connections = 0
+        self.udp_datagrams = 0
+        self.probe_done = False
+        self.probe_attempts = 0
+        self.sessions: list = []
+        self.threads: list[threading.Thread] = []
+        self.conn_sockets: list[socket.socket] = []
+        self._tcp_srv: socket.socket | None = None
+        self._udp_srv: socket.socket | None = None
+        self._ai_srv: socket.socket | None = None
+        self._probe_thread: threading.Thread | None = None
+
+    # ---- setup ---------------------------------------------------------------------
+
+    def choose_ports(self) -> None:
+        """echo_port: TCP and UDP bound with the same number (max. 10 attempts);
+        ai_port: listening socket of the AI mock (kept open so QEMU can connect);
+        in_port: free port (bind to 0, close) for the hostfwd rule."""
+        for _ in range(self.PORT_ATTEMPTS):
+            tcp = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+            udp = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+            try:
+                tcp.bind(("127.0.0.1", 0))
+                port = tcp.getsockname()[1]
+                udp.bind(("127.0.0.1", port))
+            except OSError:
+                tcp.close()
+                udp.close()
+                continue
+            self._tcp_srv, self._udp_srv, self.echo_port = tcp, udp, port
+            break
+        else:
+            raise RuntimeError("no free TCP+UDP echo port on 127.0.0.1 after 10 attempts")
+
+        ai = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        ai.bind(("127.0.0.1", 0))
+        self._ai_srv = ai
+        self.ai_port = ai.getsockname()[1]
+
+        for _ in range(self.PORT_ATTEMPTS):
+            probe = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+            try:
+                probe.bind(("127.0.0.1", 0))
+                port = probe.getsockname()[1]
+            finally:
+                probe.close()
+            if port not in (self.echo_port, self.ai_port):
+                self.in_port = port
+                break
+        else:
+            raise RuntimeError("no free inbound forward port on 127.0.0.1")
+
+    def start(self) -> None:
+        """Start all services; they are ready when this returns."""
+        if self._tcp_srv is None or self._udp_srv is None or self._ai_srv is None:
+            raise RuntimeError("host harness: choose_ports() must run before start()")
+        self._tcp_srv.listen(8)
+        self._tcp_srv.settimeout(0.5)
+        self._udp_srv.settimeout(0.5)
+        self._ai_srv.listen(2)
+        self._ai_srv.settimeout(0.5)
+        for target, name in (
+            (self._tcp_accept_loop, "echo-tcp"),
+            (self._udp_loop, "echo-udp"),
+            (self._ai_accept_loop, "ai-mock"),
+        ):
+            self._spawn(target, name)
+        print(f"[TTOS] Host harness: echo_port={self.echo_port} (tcp+udp) ai_port={self.ai_port} "
+              f"in_port={self.in_port} -> guest :{TEST_INBOUND_GUEST_PORT}")
+
+    # ---- services --------------------------------------------------------------------
+
+    def _spawn(self, target, name: str, *args) -> threading.Thread:
+        t = threading.Thread(target=target, args=args, name=name, daemon=True)
+        with self.lock:
+            self.threads.append(t)
+        t.start()
+        return t
+
+    def _tcp_accept_loop(self) -> None:
+        srv = self._tcp_srv
+        while not self.stop_event.is_set():
+            try:
+                conn, _ = srv.accept()
+            except socket.timeout:
+                continue
+            except OSError:
+                return
+            with self.lock:
+                self.tcp_connections += 1
+                self.conn_sockets.append(conn)
+            self._spawn(self._tcp_echo_conn, "echo-tcp-conn", conn)
+
+    def _tcp_echo_conn(self, conn: socket.socket) -> None:
+        try:
+            conn.settimeout(ECHO_IDLE_TIMEOUT_S)
+            conn.sendall(ECHO_GREETING)
+            while not self.stop_event.is_set():
+                try:
+                    data = conn.recv(4096)
+                except socket.timeout:
+                    return          # 10 s idle
+                if not data:
+                    return
+                conn.sendall(data)
+        except OSError:
+            return
+        finally:
+            try:
+                conn.close()
+            except OSError:
+                pass
+
+    def _udp_loop(self) -> None:
+        srv = self._udp_srv
+        while not self.stop_event.is_set():
+            try:
+                data, addr = srv.recvfrom(65535)
+            except socket.timeout:
+                continue
+            except ConnectionResetError:
+                continue            # Windows: ICMP port unreachable of an earlier send
+            except OSError:
+                return
+            with self.lock:
+                self.udp_datagrams += 1
+            try:
+                srv.sendto(data, addr)
+            except OSError:
+                pass
+
+    def _ai_accept_loop(self) -> None:
+        srv = self._ai_srv
+        while not self.stop_event.is_set():
+            try:
+                conn, _ = srv.accept()
+            except socket.timeout:
+                continue
+            except OSError:
+                return
+            session = self.ttai_host.BridgeSession(conn, self.ttai_host.echo_answer, TEST_AI_MODEL)
+            with self.lock:
+                self.sessions.append(session)
+                self.conn_sockets.append(conn)
+            self._spawn(session.serve_forever, "ai-mock-session")
+
+    @property
+    def ai_questions(self) -> int:
+        with self.lock:
+            return sum(s.questions for s in self.sessions)
+
+    # ---- inbound probe -------------------------------------------------------------------
+
+    def trigger_probe(self) -> None:
+        """Start the inbound probe thread once."""
+        if self._probe_thread is None:
+            self._probe_thread = self._spawn(self._probe, "inbound-probe")
+
+    def _probe(self) -> None:
+        for attempt in range(3):
+            if self.stop_event.is_set():
+                return
+            if attempt > 0:
+                time.sleep(1.0)
+            try:
+                with socket.create_connection(("127.0.0.1", self.in_port), timeout=1.0) as s:
+                    s.sendall(b"probe\n")
+            except OSError:
+                pass                # expected: the guest firewall drops the SYN
+            with self.lock:
+                self.probe_attempts += 1
+                self.probe_done = True
+
+    def wait_probe(self, timeout: float) -> None:
+        if self._probe_thread is not None:
+            self._probe_thread.join(timeout)
+
+    # ---- teardown ---------------------------------------------------------------------------
+
+    def close(self) -> None:
+        """Close every service and connection (also after errors)."""
+        self.stop_event.set()
+        with self.lock:
+            sessions = list(self.sessions)
+            conns = list(self.conn_sockets)
+            threads = list(self.threads)
+        for s in sessions:
+            s.stop()
+        for sock in (self._tcp_srv, self._udp_srv, self._ai_srv, *conns):
+            if sock is None:
+                continue
+            try:
+                sock.close()
+            except OSError:
+                pass
+        for t in threads:
+            if t is not threading.current_thread():
+                t.join(2.0)
 
 
 def run_qemu_test(
@@ -916,69 +1249,106 @@ def run_qemu_test(
     if not qemu:
         raise RuntimeError("qemu-system-x86_64 not found.")
 
-    base_conf = (ROOT_DIR / "boot" / "limine.conf").read_text(encoding="utf-8")
-    test_conf = make_test_limine_conf(base_conf, stealth=stealth)
-    test_iso = build_dir / "ttos-test.iso"
-    build_iso(build_dir, test_iso, kernel_elf, initrd_tar, limine_dir, limine_cli, test_conf)
-
-    test_img = ensure_ttfs_img(build_dir / "ttfs-test.img", overwrite=True)
-    serial_log = build_dir / "serial-test.log"
-    if serial_log.exists():
-        serial_log.unlink()
-
-    cmd = [
-        qemu,
-        "-M", "pc",
-        "-m", "512M",
-        "-cdrom", str(test_iso),
-        "-drive", f"file={test_img},format=raw,if=ide,index=0",
-        "-serial", f"file:{serial_log}",
-        "-rtc", "base=localtime",
-        "-vga", "std",
-        "-display", "none",
-        "-no-reboot",
-    ]
-    print(f"[TTOS] Running headless QEMU test ({'stealth' if stealth else 'normal'}):")
-    print(f"[TTOS]   {' '.join(cmd)}")
-
-    proc = subprocess.Popen(cmd, cwd=str(ROOT_DIR))
-    timeout_s = 150.0
-    deadline = time.monotonic() + timeout_s
-    stop_markers = ("TTOS_USER_OK", "TTOS_USER_FAIL", "TTOS_PANIC")
+    harness = HostHarness()
     log_text = ""
-
+    timed_out = True
     try:
-        while time.monotonic() < deadline:
-            if serial_log.exists():
-                log_text = serial_log.read_text(encoding="utf-8", errors="replace")
-                if any(m in log_text for m in stop_markers):
-                    time.sleep(0.3)
-                    log_text = serial_log.read_text(encoding="utf-8", errors="replace")
-                    break
-            if proc.poll() is not None:
+        # 1./2. Ports and host services (ready before QEMU starts)
+        harness.choose_ports()
+        harness.start()
+
+        # 3. Test limine.conf with the extra cmdline tokens
+        base_conf = (ROOT_DIR / "boot" / "limine.conf").read_text(encoding="utf-8")
+        test_conf = make_test_limine_conf(base_conf, stealth=stealth, echo_port=harness.echo_port)
+        test_iso = build_dir / "ttos-test.iso"
+        build_iso(build_dir, test_iso, kernel_elf, initrd_tar, limine_dir, limine_cli, test_conf)
+
+        test_img = ensure_ttfs_img(build_dir / "ttfs-test.img", overwrite=True)
+        serial_log = build_dir / "serial-test.log"
+        if serial_log.exists():
+            serial_log.unlink()
+
+        # 4. QEMU: COM1 -> log file, COM2 -> AI mock, E1000 + slirp with inbound forward
+        cmd = [
+            qemu,
+            "-M", "pc",
+            "-m", "512M",
+            "-cdrom", str(test_iso),
+            "-drive", f"file={test_img},format=raw,if=ide,index=0",
+            "-serial", f"file:{serial_log}",
+            "-serial", f"tcp:127.0.0.1:{harness.ai_port}",
+            "-netdev", f"user,id=net0,hostfwd=tcp:127.0.0.1:{harness.in_port}-:{TEST_INBOUND_GUEST_PORT}",
+            "-device", f"e1000,netdev=net0,mac={NIC_MAC}",
+            "-rtc", "base=localtime",
+            "-vga", "std",
+            "-display", "none",
+            "-no-reboot",
+        ]
+        print(f"[TTOS] Running headless QEMU test ({'stealth' if stealth else 'normal'}):")
+        print(f"[TTOS]   {' '.join(cmd)}")
+
+        proc = subprocess.Popen(cmd, cwd=str(ROOT_DIR))
+        deadline = time.monotonic() + QEMU_TEST_TIMEOUT_S
+        stop_markers = ("TTOS_USER_OK", "TTOS_USER_FAIL", "TTOS_PANIC")
+
+        try:
+            # 5./6. Log loop every 250 ms: inbound probe trigger, stop markers, timeout
+            while time.monotonic() < deadline:
                 if serial_log.exists():
                     log_text = serial_log.read_text(encoding="utf-8", errors="replace")
-                break
-            time.sleep(0.25)
+                    if PROBE_MARKER in log_text:
+                        harness.trigger_probe()
+                    if any(m in log_text for m in stop_markers):
+                        time.sleep(0.3)
+                        log_text = serial_log.read_text(encoding="utf-8", errors="replace")
+                        timed_out = False
+                        break
+                if proc.poll() is not None:
+                    if serial_log.exists():
+                        log_text = serial_log.read_text(encoding="utf-8", errors="replace")
+                    timed_out = False
+                    break
+                time.sleep(0.25)
+        finally:
+            if proc.poll() is None:
+                proc.terminate()
+                try:
+                    proc.wait(timeout=5)
+                except subprocess.TimeoutExpired:
+                    proc.kill()
+                    proc.wait()
+
+        harness.wait_probe(5.0)
+        tcp_n = harness.tcp_connections
+        udp_n = harness.udp_datagrams
+        ai_n = harness.ai_questions
+        probe_ok = harness.probe_done
     finally:
-        if proc.poll() is None:
-            proc.terminate()
-            try:
-                proc.wait(timeout=5)
-            except subprocess.TimeoutExpired:
-                proc.kill()
-                proc.wait()
+        # 8. Close every host service, also on errors
+        harness.close()
 
     print("[TTOS] --- Serial Log ---")
     print(log_text.rstrip())
     print("[TTOS] --- End Serial Log ---")
+    if timed_out:
+        print(f"[TTOS][WARN] QEMU test timed out after {QEMU_TEST_TIMEOUT_S:.0f} s.")
 
+    # 7. Marker check (spec rev 6 §11.3)
     forbidden = [
         "TTOS_PANIC",
         "CPU EXCEPTION",
         "TTOS_USER_FAIL",
         "TTOS_TTFS_CORRUPT",
         "PY_SELFTEST FAIL",
+        "JS_SELFTEST FAIL",
+        "TS_SELFTEST FAIL",
+        "strip-check: Abweichung",
+        "TTOS_CRYPTO_FAIL",
+        "TTOS_NET_NONE",
+        "TTOS_COM2_NONE",
+        "PY_NET_FAIL",
+        "JS_NET_FAIL",
+        "[nettest] FAIL",
     ]
     for bad in forbidden:
         if bad in log_text:
@@ -988,31 +1358,24 @@ def run_qemu_test(
         print("[TTOS][FAIL] Forbidden mathtest FAIL found in serial log")
         return 1
 
+    required = ["TTOS_INITRD_OK files="]
     if stealth:
-        required = [
-            "TTOS_INITRD_OK files=",
-            "TTOS_TTFS_OK mode=stealth disk=0 unlocked=1",
-            "TTOS_SANDBOX_OK",
-            "TTOS_FPU_OK mode=fxsave",
-            "TTOS_SCHED_OK",
-            "TTOS_WM_OK",
-            "TTOS_BOOT_OK",
-            "TTOS_PROC_SPAWN pid=1 name=selftest",
-            "TTOS_USER_OK",
-        ]
+        required.append("TTOS_TTFS_OK mode=stealth disk=0 unlocked=1")
     else:
-        required = [
-            "TTOS_INITRD_OK files=",
-            "TTOS_TTFS_FORMAT reason=empty",
-            "TTOS_TTFS_OK mode=normal disk=1 unlocked=0",
-            "TTOS_SANDBOX_OK",
-            "TTOS_FPU_OK mode=fxsave",
-            "TTOS_SCHED_OK",
-            "TTOS_WM_OK",
-            "TTOS_BOOT_OK",
-            "TTOS_PROC_SPAWN pid=1 name=selftest",
-            "TTOS_USER_OK",
-        ]
+        required.append("TTOS_TTFS_FORMAT reason=empty")
+        required.append("TTOS_TTFS_OK mode=normal disk=1 unlocked=0")
+    required += [
+        "TTOS_SANDBOX_OK",
+        "TTOS_CRYPTO_OK sha256=ok blake3=ok chacha20=ok",
+        f"TTOS_NET_OK nic=e1000 mac={NIC_MAC}",
+        "TTOS_COM2_OK",
+        "TTOS_FPU_OK mode=fxsave",
+        "TTOS_SCHED_OK",
+        "TTOS_WM_OK",
+        "TTOS_BOOT_OK",
+        "TTOS_PROC_SPAWN pid=1 name=selftest",
+        "TTOS_USER_OK",
+    ]
 
     cursor = 0
     for marker in required:
@@ -1028,12 +1391,37 @@ def run_qemu_test(
     user_ok_pos = log_text.find("TTOS_USER_OK")
     before_ok = log_text[:user_ok_pos] if user_ok_pos >= 0 else ""
     mandatory_lines = [
+        # M5b / M5c (unchanged)
         "[selftest] 16 fpu_basic ok",
         "[selftest] 17 fpu_isolation ok",
         "[selftest] 19 tt_ui ok",
         "[selftest] 20 libm ok",
         "[selftest] 21 python ok",
         "PY_SELFTEST OK",
+        "[py] 14 json ok",
+        "[py] 15 re ok",
+        "[selftest] 22 stdio_file ok",
+        "[selftest] 23 js ok",
+        "[selftest] 24 ts ok",
+        "[selftest] 25 ts_strip ok",
+        "JS_SELFTEST OK",
+        "TS_SELFTEST OK",
+        # M6
+        "TTOS_NET_DHCP ip=10.0.2.15/24 gw=10.0.2.2",
+        f"TTOS_AI_BRIDGE state=connected model={TEST_AI_MODEL}",
+        f"TTOS_FW_BLOCK dir=in proto=tcp dport={TEST_INBOUND_GUEST_PORT}",
+        "TTOS_NET_KILLSWITCH on=1",
+        "[selftest] 26 net_up ok",
+        "[selftest] 27 net_ping ok",
+        "[selftest] 28 net_tcp ok",
+        "[selftest] 29 net_udp ok",
+        "[selftest] 30 fw_inbound ok",
+        "[selftest] 31 py_socket ok",
+        "[selftest] 32 js_socket ok",
+        "[selftest] 33 ai_bridge ok",
+        "[selftest] 34 killswitch ok",
+        "PY_NET_OK",
+        "JS_NET_OK",
     ]
     for req_line in mandatory_lines:
         if req_line not in before_ok:
@@ -1042,6 +1430,22 @@ def run_qemu_test(
 
     mode_str = "stealth" if stealth else "normal"
     print(f"[TTOS][PASS] All {len(required)} markers and {len(mandatory_lines)} mandatory lines verified ({mode_str}).")
+
+    # 7. Host check (spec rev 6 §11.2)
+    host_failures: list[str] = []
+    if tcp_n < 3:
+        host_failures.append(f"tcp echo connections {tcp_n} < 3")
+    if udp_n < 3:
+        host_failures.append(f"udp echo datagrams {udp_n} < 3")
+    if ai_n < 1:
+        host_failures.append(f"ai requests {ai_n} < 1")
+    if not probe_ok:
+        host_failures.append("inbound probe not executed")
+    if host_failures:
+        for what in host_failures:
+            print(f"[TTOS][FAIL] host check: {what}")
+        return 1
+    print(f"[TTOS][PASS] host checks: tcp={tcp_n} udp={udp_n} ai={ai_n} probe=1")
     return 0
 
 
