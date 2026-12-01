@@ -28,6 +28,9 @@ public:
     static uint64_t com2_write(const uint8_t* buf, uint64_t len);
     // RX bytes dropped because the RX ring was full.
     static uint64_t com2_rx_dropped();
+    // Zero-trace shutdown (spec rev 7 §5.1, §5.12 step 8, IF = 0): disables
+    // the COM2 interrupts and zero-fills both rings and their indices.
+    static void wipe_com2();
 
     static bool init();
     static bool is_ready();

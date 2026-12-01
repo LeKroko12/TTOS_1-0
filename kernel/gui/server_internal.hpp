@@ -117,6 +117,8 @@ struct WinSlot {
     // User window state
     int           u_content_w;
     int           u_content_h;
+    int           u_stride_px;
+    bool          u_resizable;
     uint64_t      surface_phys;
     size_t        surface_pages;
     ttos_event_t  ev_queue[TTOS_WIN_EVENT_QUEUE];
@@ -140,7 +142,18 @@ struct PromptEntry {
     char     app_name[32];
     uint64_t cap;
     uint64_t created_ms;
-    int32_t  state;        // 0 = pending, 1 = allowed, 2 = denied
+    int32_t  state;        // 0 = pending, 1 = allowed once / vault ok, 2 = denied, 3 = allowed permanently
+    bool     can_persist;
+    bool     is_vault;
+    uint32_t vault_mode;   // 1 = access, 2 = unlock, 3 = setup
+    uint32_t vault_tries;
+};
+
+struct ProgramAppEntry {
+    bool     active;
+    char     app_id[16];
+    uint32_t pid;
+    bool     window_logged;
 };
 
 // Utility helpers (defined in compositor.cpp)
@@ -187,8 +200,31 @@ void    server_notify(NotifyLevel level, const char* text);
 void    server_show_unlock_dialog();
 void    server_open_spotlight(const char* initial_query);
 size_t  server_list_windows(WinListEntry* out, size_t max);
-int32_t server_prompt_open(uint32_t pid, const char* app_name, uint64_t cap);
-int32_t server_prompt_state(int32_t prompt_id);
-void    server_proc_exited(uint32_t pid);
+int32_t  server_prompt_open(uint32_t pid, const char* app_name, uint64_t cap);
+int32_t  server_vault_prompt_open(uint32_t pid, const char* app_name, uint32_t mode);
+int32_t  server_prompt_state(int32_t prompt_id);
+void     server_proc_exited(uint32_t pid);
+uint32_t server_focused_pid();
+void     server_show_power_dialog(bool reboot);
+void     server_shutdown_begin(bool reboot);
+void     server_shutdown_final();
+void     server_perf(WmPerf* out);
+
+// Program-apps & desktop queue (spec rev 9 §4.13, §6.13)
+ProgramAppEntry* find_prog_app_by_id(const char* app_id);
+ProgramAppEntry* find_prog_app_by_pid(uint32_t pid);
+void             register_prog_app(const char* app_id, uint32_t pid);
+void             set_open_path_for_pid(uint32_t pid, const char* path);
+size_t           server_take_open_path(uint32_t pid, char* out, size_t cap);
+WinSlot*         find_first_uwin_for_pid(uint32_t pid);
+int64_t          server_queue_launch(uint32_t from_pid, const char* app_id, const char* abs_path_or_null);
+int64_t          server_queue_open_path(uint32_t from_pid, const char* abs_path);
+int64_t          server_queue_close_window(uint32_t win_id);
+
+// Rev 10: handoffs & session actions (spec rev 10 §6.16)
+int64_t          server_set_handoff_for_pid(uint32_t pid, uint32_t from_pid, const ttos_desk_handoff_t& h);
+int64_t          server_take_handoff(uint32_t pid, ttos_desk_handoff_t* out);
+int64_t          server_queue_handoff(uint32_t from_pid, const ttos_desk_handoff_t& h);
+int64_t          server_queue_session(uint32_t action, int64_t arg);
 
 } // namespace ttos::gui::detail

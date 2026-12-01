@@ -7,6 +7,8 @@ using namespace ttos::arch;
 
 PciAddress Pci::e1000_ = {0, 0, 0, 0, 0, 0};
 bool Pci::e1000_found_ = false;
+PciAddress Pci::virtio_net_ = {0, 0, 0, 0, 0, 0};
+bool Pci::virtio_net_found_ = false;
 uint32_t Pci::device_count_ = 0;
 
 namespace {
@@ -49,10 +51,23 @@ void Pci::probe_function(uint8_t bus, uint8_t device, uint8_t function) {
         e1000_.device_id = dev_id;
         e1000_found_ = true;
     }
+    if (!virtio_net_found_ && vendor == VENDOR_VIRTIO && dev_id == DEVICE_VIRTIO_NET) {
+        const uint32_t subsys = read32(bus, device, function, REG_SUBSYSTEM);
+        if (static_cast<uint16_t>(subsys >> 16) == SUBSYS_VIRTIO_NET) {
+            virtio_net_.bus = bus;
+            virtio_net_.device = device;
+            virtio_net_.function = function;
+            virtio_net_._pad = 0;
+            virtio_net_.vendor_id = vendor;
+            virtio_net_.device_id = dev_id;
+            virtio_net_found_ = true;
+        }
+    }
 }
 
 bool Pci::init() {
     e1000_found_ = false;
+    virtio_net_found_ = false;
     device_count_ = 0;
     for (uint32_t bus = 0; bus < 256; ++bus) {
         for (uint8_t dev = 0; dev < 32; ++dev) {
@@ -71,7 +86,7 @@ bool Pci::init() {
             }
         }
     }
-    return e1000_found_;
+    return e1000_found_ || virtio_net_found_;
 }
 
 uint32_t Pci::device_count() {
@@ -84,6 +99,16 @@ bool Pci::find_e1000(PciAddress* out) {
     }
     if (out) {
         *out = e1000_;
+    }
+    return true;
+}
+
+bool Pci::find_virtio_net(PciAddress* out) {
+    if (!virtio_net_found_) {
+        return false;
+    }
+    if (out) {
+        *out = virtio_net_;
     }
     return true;
 }

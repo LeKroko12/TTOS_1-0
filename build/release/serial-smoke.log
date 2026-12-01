@@ -1,0 +1,43 @@
+[TTOS][INFO] ============================================================
+[TTOS][INFO] TTOS 1.0 Kernel Booting
+[TTOS][INFO] ============================================================
+[TTOS][ OK ] TTOS_BUILD kind=release version=1.0.0 spec=10
+[TTOS][ OK ] Limine base revision verified.
+[TTOS][INFO] Bootloader: Limine 8.7.0
+[TTOS][INFO] Kernel cmdline: mode=normal
+[TTOS][INFO] Boot Mode: NORMAL (Persistent TTFS)
+[TTOS][ OK ] GDT & 64-bit TSS initialized (Ring 0/3 + IST1).
+[TTOS][ OK ] IDT & 8259 PIC initialized (incl. syscall gate 0x80).
+[TTOS][ OK ] PMM initialized: 492 MiB usable, 492 MiB free (HHDM=0xffff800000000000)
+[TTOS][ OK ] VMM initialized: PML4=0x000000001ff83000, NX=enabled, SMEP=enabled, SMAP=enabled
+[TTOS][ OK ] Kernel Heap verified: 1023 KiB ready.
+[TTOS][ OK ] CPU: x87/SSE enabled for user mode (FXSAVE).
+[TTOS][ OK ] TTOS_CPU nx=1 smep=1 smap=1
+[TTOS][ OK ] RTC: 2026-11-30 21:52:03
+[TTOS][ OK ] TTOS_INITRD_OK files=64
+[TTOS][ OK ] TTOS_MODELS_OK files=6 models=1 bytes=1075200
+[TTOS][RUST] TTOS_TTFS_FORMAT reason=empty
+[TTOS][ OK ] TTOS_TTFS_OK mode=normal disk=1 unlocked=0
+[TTOS][ OK ] TTOS_SANDBOX_OK
+[TTOS][RUST] TTOS_CRYPTO_OK sha256=ok blake3=ok chacha20=ok
+[TTOS][ OK ] Linear Framebuffer initialized: 1280x800 @ 32 bpp (pitch=5120)
+[TTOS][ OK ] PIT Timer initialized at 1000 Hz, TSC 2917117 kHz.
+[TTOS][ OK ] PS/2 Keyboard initialized (Layout: DE-QWERTZ).
+[TTOS][ OK ] PS/2 Mouse & Graphical Cursor initialized.
+[TTOS][ OK ] TTOS_ACPI_OK rev=0 sci=9 pm1a_cnt=0x604 s5=0 reset=0
+[TTOS][INFO] PCI: 6 functions scanned.
+[TTOS][ OK ] TTOS_NET_OK nic=e1000 mac=52:54:00:12:34:56 irq=11
+[TTOS][WARN] TTOS_COM2_NONE
+[TTOS][RUST] TTOS_AI_ROUTE route=local source=default local=idle
+[TTOS][ OK ] TTOS_FPU_OK mode=fxsave
+[TTOS][ OK ] TTOS_SCHED_OK
+[TTOS][ OK ] TTOS_WM_OK windows=16 apps=7
+[TTOS][ OK ] TTOS_BOOT_OK
+[TTOS][ OK ] TTOS_DESKTOP_READY ms=21
+[TTOS][RUST] TTOS_NET_DHCP ip=10.0.2.15/24 gw=10.0.2.2 dns=10.0.2.3
+[TTOS][ OK ] TTOS_SHUTDOWN action=poweroff reason=button mode=normal
+[TTOS][INFO] TTOS_WM_PERF frames=3 fps=2 avg_us=6388 max_us=10310
+[TTOS][RUST] TTOS_NET_KILLSWITCH on=1 by=0
+[TTOS][RUST] TTOS_RUST_WIPE ok
+[TTOS][ OK ] TTOS_ZERO_TRACE ok free_frames=125527 heap_free=1047856 ramdisk=0
+[TTOS][ OK ] TTOS_POWEROFF method=acpi slp_typ=0

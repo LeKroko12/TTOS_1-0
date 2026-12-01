@@ -61090,7 +61090,7 @@ const mp_print_t mp_sys_stdout_print = {&mp_sys_stdout_obj, mp_stream_write_adap
 
 
 
-static const mp_obj_str_t mp_sys_version_obj = {{&mp_type_str}, 0, sizeof("3.4.0; " "MicroPython " "v1.24.1" " on " "2026-11-29") - 1, (const byte *)"3.4.0; " "MicroPython " "v1.24.1" " on " "2026-11-29"};
+static const mp_obj_str_t mp_sys_version_obj = {{&mp_type_str}, 0, sizeof("3.4.0; " "MicroPython " "v1.24.1" " on " "2026-11-30") - 1, (const byte *)"3.4.0; " "MicroPython " "v1.24.1" " on " "2026-11-30"};
 
 
 
@@ -204097,7 +204097,7 @@ typedef struct ttos_sysinfo {
 _Static_assert(sizeof(ttos_sysinfo_t) == 80, "ttos_sysinfo_t must be 80 bytes");
 # 25 "C:\\Users\\bened\\Documents\\GitHub\\TTOS_1-0\\userspace\\libttos\\include\\ttos.h" 2
 # 1 "C:\\Users\\bened\\Documents\\GitHub\\TTOS_1-0\\kernel\\include\\ttos/abi/win.h" 1
-# 22 "C:\\Users\\bened\\Documents\\GitHub\\TTOS_1-0\\kernel\\include\\ttos/abi/win.h"
+# 24 "C:\\Users\\bened\\Documents\\GitHub\\TTOS_1-0\\kernel\\include\\ttos/abi/win.h"
 typedef struct ttos_rect {
     int32_t x;
     int32_t y;
@@ -204115,6 +204115,8 @@ typedef struct ttos_win_desc {
 } ttos_win_desc_t;
 _Static_assert(sizeof(ttos_win_desc_t) == 72, "ttos_win_desc_t must be 72 bytes");
 
+
+
 typedef struct ttos_win_info {
     uint64_t surface;
     int32_t width;
@@ -204124,7 +204126,7 @@ typedef struct ttos_win_info {
     uint64_t _reserved;
 } ttos_win_info_t;
 _Static_assert(sizeof(ttos_win_info_t) == 32, "ttos_win_info_t must be 32 bytes");
-# 100 "C:\\Users\\bened\\Documents\\GitHub\\TTOS_1-0\\kernel\\include\\ttos/abi/win.h"
+# 108 "C:\\Users\\bened\\Documents\\GitHub\\TTOS_1-0\\kernel\\include\\ttos/abi/win.h"
 typedef struct ttos_event {
     uint32_t type;
     uint16_t buttons;
@@ -204140,7 +204142,7 @@ _Static_assert(sizeof(ttos_event_t) == 32, "ttos_event_t must be 32 bytes");
 # 1 "C:\\Users\\bened\\Documents\\GitHub\\TTOS_1-0\\kernel\\include\\ttos/abi/caps.h" 1
 # 27 "C:\\Users\\bened\\Documents\\GitHub\\TTOS_1-0\\userspace\\libttos\\include\\ttos.h" 2
 # 1 "C:\\Users\\bened\\Documents\\GitHub\\TTOS_1-0\\kernel\\include\\ttos/abi/net.h" 1
-# 55 "C:\\Users\\bened\\Documents\\GitHub\\TTOS_1-0\\kernel\\include\\ttos/abi/net.h"
+# 56 "C:\\Users\\bened\\Documents\\GitHub\\TTOS_1-0\\kernel\\include\\ttos/abi/net.h"
 typedef struct ttos_sockaddr {
     uint8_t addr[4];
     uint16_t port;
@@ -204191,7 +204193,267 @@ typedef struct ttos_net_conn {
     char app[32];
 } ttos_net_conn_t;
 _Static_assert(sizeof(ttos_net_conn_t) == 72, "ttos_net_conn_t must be 72 bytes");
+# 118 "C:\\Users\\bened\\Documents\\GitHub\\TTOS_1-0\\kernel\\include\\ttos/abi/net.h"
+typedef struct ttos_poll_item {
+    int64_t handle;
+    uint16_t kind;
+    uint16_t events;
+    uint16_t revents;
+    uint16_t _pad;
+} ttos_poll_item_t;
+_Static_assert(sizeof(ttos_poll_item_t) == 16, "ttos_poll_item_t must be 16 bytes");
+# 147 "C:\\Users\\bened\\Documents\\GitHub\\TTOS_1-0\\kernel\\include\\ttos/abi/net.h"
+typedef struct ttos_capture_filter {
+    uint8_t proto;
+    uint8_t has_addr;
+    uint16_t port;
+    uint8_t addr[4];
+} ttos_capture_filter_t;
+_Static_assert(sizeof(ttos_capture_filter_t) == 8, "ttos_capture_filter_t must be 8 bytes");
+
+
+
+typedef struct ttos_capture_meta {
+    uint32_t seq;
+    uint32_t len;
+    uint64_t time_ms;
+    uint8_t dir;
+    uint8_t proto;
+    uint8_t verdict;
+    uint8_t _pad;
+    uint8_t src_addr[4];
+    uint8_t dst_addr[4];
+    uint16_t src_port;
+    uint16_t dst_port;
+} ttos_capture_meta_t;
+_Static_assert(sizeof(ttos_capture_meta_t) == 32, "ttos_capture_meta_t must be 32 bytes");
+
+typedef struct ttos_scan_req {
+    uint8_t first_addr[4];
+    uint16_t host_count;
+    uint8_t mode;
+    uint8_t parallel;
+    uint16_t timeout_ms;
+    uint8_t range_count;
+    uint8_t grab_banner;
+    uint16_t port_lo[8];
+    uint16_t port_hi[8];
+} ttos_scan_req_t;
+_Static_assert(sizeof(ttos_scan_req_t) == 44, "ttos_scan_req_t must be 44 bytes");
+
+typedef struct ttos_scan_status {
+    uint8_t running;
+    uint8_t _pad[3];
+    uint32_t probes_total;
+    uint32_t probes_done;
+    uint32_t open_count;
+} ttos_scan_status_t;
+_Static_assert(sizeof(ttos_scan_status_t) == 16, "ttos_scan_status_t must be 16 bytes");
+
+typedef struct ttos_scan_result {
+    uint8_t addr[4];
+    uint16_t port;
+    uint8_t state;
+    uint8_t banner_len;
+    uint32_t rtt_ms;
+    char banner[64];
+} ttos_scan_result_t;
+_Static_assert(sizeof(ttos_scan_result_t) == 76, "ttos_scan_result_t must be 76 bytes");
+
+typedef struct ttos_fw_rule {
+    uint32_t id;
+    uint8_t dir;
+    uint8_t action;
+    uint8_t proto;
+    uint8_t flags;
+    uint16_t port;
+    uint16_t _pad1;
+    uint32_t pid;
+    char app[32];
+    uint64_t hits;
+} ttos_fw_rule_t;
+_Static_assert(sizeof(ttos_fw_rule_t) == 56, "ttos_fw_rule_t must be 56 bytes");
+
+typedef struct ttos_fw_event {
+    uint64_t time_ms;
+    uint8_t dir;
+    uint8_t proto;
+    uint8_t reason;
+    uint8_t _pad;
+    uint8_t remote_addr[4];
+    uint16_t remote_port;
+    uint16_t local_port;
+    uint32_t pid;
+    char app[32];
+} ttos_fw_event_t;
+_Static_assert(sizeof(ttos_fw_event_t) == 56, "ttos_fw_event_t must be 56 bytes");
 # 28 "C:\\Users\\bened\\Documents\\GitHub\\TTOS_1-0\\userspace\\libttos\\include\\ttos.h" 2
+# 1 "C:\\Users\\bened\\Documents\\GitHub\\TTOS_1-0\\kernel\\include\\ttos/abi/ai.h" 1
+# 53 "C:\\Users\\bened\\Documents\\GitHub\\TTOS_1-0\\kernel\\include\\ttos/abi/ai.h"
+typedef struct ttos_ai_params {
+    uint32_t route;
+    uint32_t max_tokens;
+    uint32_t temperature_milli;
+    uint32_t top_p_milli;
+    uint64_t seed;
+    char model[24u];
+} ttos_ai_params_t;
+_Static_assert(sizeof(ttos_ai_params_t) == 48, "ttos_ai_params_t must be 48 bytes");
+
+typedef struct ttos_ai_job {
+    int32_t id;
+    uint32_t prompt_len;
+    ttos_ai_params_t params;
+} ttos_ai_job_t;
+_Static_assert(sizeof(ttos_ai_job_t) == 56, "ttos_ai_job_t must be 56 bytes");
+
+typedef struct ttos_ai_info {
+    uint8_t route;
+    uint8_t route_source;
+    uint8_t local_state;
+    uint8_t host_state;
+    uint8_t stealth;
+    uint8_t route_saved;
+    uint8_t _pad[2];
+    uint32_t local_requests;
+    uint32_t local_tok_s_x10;
+    char local_model[24u];
+    char host_model[48];
+} ttos_ai_info_t;
+_Static_assert(sizeof(ttos_ai_info_t) == 88, "ttos_ai_info_t must be 88 bytes");
+# 29 "C:\\Users\\bened\\Documents\\GitHub\\TTOS_1-0\\userspace\\libttos\\include\\ttos.h" 2
+# 1 "C:\\Users\\bened\\Documents\\GitHub\\TTOS_1-0\\kernel\\include\\ttos/abi/sys.h" 1
+# 31 "C:\\Users\\bened\\Documents\\GitHub\\TTOS_1-0\\kernel\\include\\ttos/abi/sys.h"
+typedef struct ttos_desk_launch {
+    char app_id[16];
+    char path[256];
+} ttos_desk_launch_t;
+_Static_assert(sizeof(ttos_desk_launch_t) == 272, "ttos_desk_launch_t must be 272 bytes");
+
+typedef struct ttos_win_list_entry {
+    uint32_t id;
+    uint32_t owner_pid;
+    char title[64];
+    char app_id[16];
+    uint8_t focused;
+    uint8_t minimized;
+    uint8_t _pad[6];
+} ttos_win_list_entry_t;
+_Static_assert(sizeof(ttos_win_list_entry_t) == 96, "ttos_win_list_entry_t must be 96 bytes");
+
+typedef struct ttos_wm_perf {
+    uint64_t frames;
+    uint32_t fps;
+    uint32_t frame_us_avg;
+    uint32_t frame_us_max;
+    uint32_t idle_ticks;
+} ttos_wm_perf_t;
+_Static_assert(sizeof(ttos_wm_perf_t) == 24, "ttos_wm_perf_t must be 24 bytes");
+# 69 "C:\\Users\\bened\\Documents\\GitHub\\TTOS_1-0\\kernel\\include\\ttos/abi/sys.h"
+typedef struct ttos_fs_stats {
+    uint64_t total_blocks;
+    uint64_t used_blocks;
+    uint64_t free_blocks;
+    uint64_t inode_count;
+    uint64_t used_inodes;
+    uint64_t verified_reads;
+    uint64_t encrypted_writes;
+    uint8_t stealth_mode;
+    uint8_t unlocked;
+    uint8_t _pad[6];
+} ttos_fs_stats_t;
+_Static_assert(sizeof(ttos_fs_stats_t) == 64, "ttos_fs_stats_t must be 64 bytes");
+
+
+
+
+
+
+typedef struct ttos_sb_entry {
+    char app[32];
+    char path[256];
+    uint8_t elf_sha256[32];
+    uint64_t allow;
+    uint64_t deny;
+    uint64_t updated;
+} ttos_sb_entry_t;
+_Static_assert(sizeof(ttos_sb_entry_t) == 344, "ttos_sb_entry_t must be 344 bytes");
+# 108 "C:\\Users\\bened\\Documents\\GitHub\\TTOS_1-0\\kernel\\include\\ttos/abi/sys.h"
+typedef struct ttos_app_entry {
+    char id[16];
+    char title[32];
+    uint32_t pid;
+    uint32_t flags;
+    uint32_t color;
+    uint32_t _pad;
+} ttos_app_entry_t;
+_Static_assert(sizeof(ttos_app_entry_t) == 64, "ttos_app_entry_t must be 64 bytes");
+# 132 "C:\\Users\\bened\\Documents\\GitHub\\TTOS_1-0\\kernel\\include\\ttos/abi/sys.h"
+typedef struct ttos_desk_handoff {
+    char app_id[16];
+    uint32_t kind;
+    uint32_t flags;
+    uint32_t text_len;
+    uint32_t split;
+    ttos_ai_params_t params;
+    uint32_t from_pid;
+    uint8_t _pad[12];
+    char text[4352u];
+} ttos_desk_handoff_t;
+_Static_assert(sizeof(ttos_desk_handoff_t) == 4448, "ttos_desk_handoff_t must be 4448 bytes");
+# 162 "C:\\Users\\bened\\Documents\\GitHub\\TTOS_1-0\\kernel\\include\\ttos/abi/sys.h"
+typedef struct ttos_ipcfg {
+    uint8_t mode;
+    uint8_t prefix_len;
+    uint8_t persist;
+    uint8_t source;
+    uint8_t ip[4];
+    uint8_t gateway[4];
+    uint8_t dns[4];
+} ttos_ipcfg_t;
+_Static_assert(sizeof(ttos_ipcfg_t) == 16, "ttos_ipcfg_t must be 16 bytes");
+
+typedef struct ttos_sysconfig {
+    uint8_t dark;
+    uint8_t kbd_layout;
+    uint8_t release;
+    uint8_t stealth;
+    uint8_t ttfs_unlocked;
+    uint8_t acpi;
+    uint8_t killswitch;
+    uint8_t ai_route;
+    uint32_t spec_rev;
+    uint32_t _pad;
+    ttos_ipcfg_t ipcfg;
+    char version[16];
+} ttos_sysconfig_t;
+_Static_assert(sizeof(ttos_sysconfig_t) == 48, "ttos_sysconfig_t must be 48 bytes");
+
+
+
+
+typedef struct ttos_ai_model {
+    char name[24u];
+    uint32_t flags;
+    uint32_t size_kib;
+} ttos_ai_model_t;
+_Static_assert(sizeof(ttos_ai_model_t) == 32, "ttos_ai_model_t must be 32 bytes");
+
+
+
+
+
+
+
+typedef struct ttos_proc_caps {
+    uint32_t pid;
+    uint32_t _pad;
+    uint64_t declared;
+    uint64_t granted;
+    uint64_t denied;
+} ttos_proc_caps_t;
+_Static_assert(sizeof(ttos_proc_caps_t) == 32, "ttos_proc_caps_t must be 32 bytes");
+# 30 "C:\\Users\\bened\\Documents\\GitHub\\TTOS_1-0\\userspace\\libttos\\include\\ttos.h" 2
 
 
 
@@ -204256,6 +204518,59 @@ int64_t ttos_net_resolve(const char* name, ttos_sockaddr_t* out, int64_t timeout
 int64_t ttos_net_ping(const ttos_sockaddr_t* to, int64_t timeout_ms);
 int64_t ttos_net_killswitch(uint32_t on);
 int64_t ttos_ai_ask(const char* prompt, size_t len, char* out, size_t cap, int64_t timeout_ms);
+
+
+int64_t ttos_clipboard_get(char* buf, size_t cap);
+int64_t ttos_clipboard_set(const char* data, size_t len);
+int64_t ttos_clipboard_clear(void);
+
+
+
+int64_t ttos_map_file(const char* path, const void** out_data, uint64_t* out_size);
+void ttos_ai_params_init(ttos_ai_params_t* p);
+int64_t ttos_ai_submit(const ttos_ai_params_t* p_or_null, const char* prompt, size_t len,
+                       int64_t timeout_ms);
+int64_t ttos_ai_read(int64_t id, char* buf, size_t cap, int64_t timeout_ms);
+int64_t ttos_ai_cancel(int64_t id);
+int64_t ttos_ai_info(ttos_ai_info_t* out);
+
+int64_t ttos_ai_serve_ready(const char* model);
+int64_t ttos_ai_serve_take(ttos_ai_job_t* job, char* prompt, size_t cap, int64_t timeout_ms);
+int64_t ttos_ai_serve_emit(int64_t id, const char* data, size_t len);
+int64_t ttos_ai_serve_done(int64_t id, const char* error_or_null);
+
+
+int64_t ttos_net_poll(ttos_poll_item_t* items, size_t n, int64_t timeout_ms);
+int64_t ttos_net_cap_start(const ttos_capture_filter_t* filter_or_null);
+int64_t ttos_net_cap_read(uint32_t after_seq, void* buf, size_t len);
+int64_t ttos_net_cap_stop(uint32_t flags);
+int64_t ttos_net_scan_start(const ttos_scan_req_t* req);
+int64_t ttos_net_scan_status(ttos_scan_status_t* out_or_null, uint32_t flags);
+int64_t ttos_net_scan_results(ttos_scan_result_t* out, size_t start, size_t max);
+int64_t ttos_net_fw_list(uint32_t what, void* out, size_t max);
+int64_t ttos_net_fw_add(const ttos_fw_rule_t* rule);
+int64_t ttos_net_fw_remove(uint32_t rule_id);
+int64_t ttos_sb_db_list(ttos_sb_entry_t* out, size_t max);
+int64_t ttos_sb_db_set(const ttos_sb_entry_t* entry);
+int64_t ttos_sb_db_remove(const char* path_or_null);
+int64_t ttos_power(uint32_t action);
+int64_t ttos_desk_notify(uint32_t level, const char* text);
+int64_t ttos_desk_launch(const char* app_id, const char* path_or_null);
+int64_t ttos_desk_open_path(const char* path);
+int64_t ttos_desk_take_path(char* buf, size_t cap);
+int64_t ttos_desk_list_windows(ttos_win_list_entry_t* out, size_t max);
+int64_t ttos_desk_close_window(uint32_t win_id);
+int64_t ttos_desk_perf(ttos_wm_perf_t* out);
+int64_t ttos_desk_unlock_dialog(void);
+int64_t ttos_fs_ctl(uint32_t op, void* buf, size_t len);
+
+
+int64_t ttos_sys_config(uint32_t op, int64_t arg, void* buf, size_t len);
+int64_t ttos_cfg_get(ttos_sysconfig_t* out);
+int64_t ttos_net_admin(uint32_t op, int64_t arg, void* buf, size_t len);
+int64_t ttos_desk_list_apps(ttos_app_entry_t* out, size_t max);
+int64_t ttos_desk_handoff(const ttos_desk_handoff_t* h);
+int64_t ttos_desk_take_handoff(ttos_desk_handoff_t* out);
 
 
 int64_t ttos_net_parse_ipv4(const char* s, uint8_t out[4]);
@@ -207218,7 +207533,7 @@ typedef struct ttos_sysinfo {
 _Static_assert(sizeof(ttos_sysinfo_t) == 80, "ttos_sysinfo_t must be 80 bytes");
 # 25 "C:\\Users\\bened\\Documents\\GitHub\\TTOS_1-0\\userspace\\libttos\\include\\ttos.h" 2
 # 1 "C:\\Users\\bened\\Documents\\GitHub\\TTOS_1-0\\kernel\\include\\ttos/abi/win.h" 1
-# 22 "C:\\Users\\bened\\Documents\\GitHub\\TTOS_1-0\\kernel\\include\\ttos/abi/win.h"
+# 24 "C:\\Users\\bened\\Documents\\GitHub\\TTOS_1-0\\kernel\\include\\ttos/abi/win.h"
 typedef struct ttos_rect {
     int32_t x;
     int32_t y;
@@ -207236,6 +207551,8 @@ typedef struct ttos_win_desc {
 } ttos_win_desc_t;
 _Static_assert(sizeof(ttos_win_desc_t) == 72, "ttos_win_desc_t must be 72 bytes");
 
+
+
 typedef struct ttos_win_info {
     uint64_t surface;
     int32_t width;
@@ -207245,7 +207562,7 @@ typedef struct ttos_win_info {
     uint64_t _reserved;
 } ttos_win_info_t;
 _Static_assert(sizeof(ttos_win_info_t) == 32, "ttos_win_info_t must be 32 bytes");
-# 100 "C:\\Users\\bened\\Documents\\GitHub\\TTOS_1-0\\kernel\\include\\ttos/abi/win.h"
+# 108 "C:\\Users\\bened\\Documents\\GitHub\\TTOS_1-0\\kernel\\include\\ttos/abi/win.h"
 typedef struct ttos_event {
     uint32_t type;
     uint16_t buttons;
@@ -207261,7 +207578,7 @@ _Static_assert(sizeof(ttos_event_t) == 32, "ttos_event_t must be 32 bytes");
 # 1 "C:\\Users\\bened\\Documents\\GitHub\\TTOS_1-0\\kernel\\include\\ttos/abi/caps.h" 1
 # 27 "C:\\Users\\bened\\Documents\\GitHub\\TTOS_1-0\\userspace\\libttos\\include\\ttos.h" 2
 # 1 "C:\\Users\\bened\\Documents\\GitHub\\TTOS_1-0\\kernel\\include\\ttos/abi/net.h" 1
-# 55 "C:\\Users\\bened\\Documents\\GitHub\\TTOS_1-0\\kernel\\include\\ttos/abi/net.h"
+# 56 "C:\\Users\\bened\\Documents\\GitHub\\TTOS_1-0\\kernel\\include\\ttos/abi/net.h"
 typedef struct ttos_sockaddr {
     uint8_t addr[4];
     uint16_t port;
@@ -207312,7 +207629,267 @@ typedef struct ttos_net_conn {
     char app[32];
 } ttos_net_conn_t;
 _Static_assert(sizeof(ttos_net_conn_t) == 72, "ttos_net_conn_t must be 72 bytes");
+# 118 "C:\\Users\\bened\\Documents\\GitHub\\TTOS_1-0\\kernel\\include\\ttos/abi/net.h"
+typedef struct ttos_poll_item {
+    int64_t handle;
+    uint16_t kind;
+    uint16_t events;
+    uint16_t revents;
+    uint16_t _pad;
+} ttos_poll_item_t;
+_Static_assert(sizeof(ttos_poll_item_t) == 16, "ttos_poll_item_t must be 16 bytes");
+# 147 "C:\\Users\\bened\\Documents\\GitHub\\TTOS_1-0\\kernel\\include\\ttos/abi/net.h"
+typedef struct ttos_capture_filter {
+    uint8_t proto;
+    uint8_t has_addr;
+    uint16_t port;
+    uint8_t addr[4];
+} ttos_capture_filter_t;
+_Static_assert(sizeof(ttos_capture_filter_t) == 8, "ttos_capture_filter_t must be 8 bytes");
+
+
+
+typedef struct ttos_capture_meta {
+    uint32_t seq;
+    uint32_t len;
+    uint64_t time_ms;
+    uint8_t dir;
+    uint8_t proto;
+    uint8_t verdict;
+    uint8_t _pad;
+    uint8_t src_addr[4];
+    uint8_t dst_addr[4];
+    uint16_t src_port;
+    uint16_t dst_port;
+} ttos_capture_meta_t;
+_Static_assert(sizeof(ttos_capture_meta_t) == 32, "ttos_capture_meta_t must be 32 bytes");
+
+typedef struct ttos_scan_req {
+    uint8_t first_addr[4];
+    uint16_t host_count;
+    uint8_t mode;
+    uint8_t parallel;
+    uint16_t timeout_ms;
+    uint8_t range_count;
+    uint8_t grab_banner;
+    uint16_t port_lo[8];
+    uint16_t port_hi[8];
+} ttos_scan_req_t;
+_Static_assert(sizeof(ttos_scan_req_t) == 44, "ttos_scan_req_t must be 44 bytes");
+
+typedef struct ttos_scan_status {
+    uint8_t running;
+    uint8_t _pad[3];
+    uint32_t probes_total;
+    uint32_t probes_done;
+    uint32_t open_count;
+} ttos_scan_status_t;
+_Static_assert(sizeof(ttos_scan_status_t) == 16, "ttos_scan_status_t must be 16 bytes");
+
+typedef struct ttos_scan_result {
+    uint8_t addr[4];
+    uint16_t port;
+    uint8_t state;
+    uint8_t banner_len;
+    uint32_t rtt_ms;
+    char banner[64];
+} ttos_scan_result_t;
+_Static_assert(sizeof(ttos_scan_result_t) == 76, "ttos_scan_result_t must be 76 bytes");
+
+typedef struct ttos_fw_rule {
+    uint32_t id;
+    uint8_t dir;
+    uint8_t action;
+    uint8_t proto;
+    uint8_t flags;
+    uint16_t port;
+    uint16_t _pad1;
+    uint32_t pid;
+    char app[32];
+    uint64_t hits;
+} ttos_fw_rule_t;
+_Static_assert(sizeof(ttos_fw_rule_t) == 56, "ttos_fw_rule_t must be 56 bytes");
+
+typedef struct ttos_fw_event {
+    uint64_t time_ms;
+    uint8_t dir;
+    uint8_t proto;
+    uint8_t reason;
+    uint8_t _pad;
+    uint8_t remote_addr[4];
+    uint16_t remote_port;
+    uint16_t local_port;
+    uint32_t pid;
+    char app[32];
+} ttos_fw_event_t;
+_Static_assert(sizeof(ttos_fw_event_t) == 56, "ttos_fw_event_t must be 56 bytes");
 # 28 "C:\\Users\\bened\\Documents\\GitHub\\TTOS_1-0\\userspace\\libttos\\include\\ttos.h" 2
+# 1 "C:\\Users\\bened\\Documents\\GitHub\\TTOS_1-0\\kernel\\include\\ttos/abi/ai.h" 1
+# 53 "C:\\Users\\bened\\Documents\\GitHub\\TTOS_1-0\\kernel\\include\\ttos/abi/ai.h"
+typedef struct ttos_ai_params {
+    uint32_t route;
+    uint32_t max_tokens;
+    uint32_t temperature_milli;
+    uint32_t top_p_milli;
+    uint64_t seed;
+    char model[24u];
+} ttos_ai_params_t;
+_Static_assert(sizeof(ttos_ai_params_t) == 48, "ttos_ai_params_t must be 48 bytes");
+
+typedef struct ttos_ai_job {
+    int32_t id;
+    uint32_t prompt_len;
+    ttos_ai_params_t params;
+} ttos_ai_job_t;
+_Static_assert(sizeof(ttos_ai_job_t) == 56, "ttos_ai_job_t must be 56 bytes");
+
+typedef struct ttos_ai_info {
+    uint8_t route;
+    uint8_t route_source;
+    uint8_t local_state;
+    uint8_t host_state;
+    uint8_t stealth;
+    uint8_t route_saved;
+    uint8_t _pad[2];
+    uint32_t local_requests;
+    uint32_t local_tok_s_x10;
+    char local_model[24u];
+    char host_model[48];
+} ttos_ai_info_t;
+_Static_assert(sizeof(ttos_ai_info_t) == 88, "ttos_ai_info_t must be 88 bytes");
+# 29 "C:\\Users\\bened\\Documents\\GitHub\\TTOS_1-0\\userspace\\libttos\\include\\ttos.h" 2
+# 1 "C:\\Users\\bened\\Documents\\GitHub\\TTOS_1-0\\kernel\\include\\ttos/abi/sys.h" 1
+# 31 "C:\\Users\\bened\\Documents\\GitHub\\TTOS_1-0\\kernel\\include\\ttos/abi/sys.h"
+typedef struct ttos_desk_launch {
+    char app_id[16];
+    char path[256];
+} ttos_desk_launch_t;
+_Static_assert(sizeof(ttos_desk_launch_t) == 272, "ttos_desk_launch_t must be 272 bytes");
+
+typedef struct ttos_win_list_entry {
+    uint32_t id;
+    uint32_t owner_pid;
+    char title[64];
+    char app_id[16];
+    uint8_t focused;
+    uint8_t minimized;
+    uint8_t _pad[6];
+} ttos_win_list_entry_t;
+_Static_assert(sizeof(ttos_win_list_entry_t) == 96, "ttos_win_list_entry_t must be 96 bytes");
+
+typedef struct ttos_wm_perf {
+    uint64_t frames;
+    uint32_t fps;
+    uint32_t frame_us_avg;
+    uint32_t frame_us_max;
+    uint32_t idle_ticks;
+} ttos_wm_perf_t;
+_Static_assert(sizeof(ttos_wm_perf_t) == 24, "ttos_wm_perf_t must be 24 bytes");
+# 69 "C:\\Users\\bened\\Documents\\GitHub\\TTOS_1-0\\kernel\\include\\ttos/abi/sys.h"
+typedef struct ttos_fs_stats {
+    uint64_t total_blocks;
+    uint64_t used_blocks;
+    uint64_t free_blocks;
+    uint64_t inode_count;
+    uint64_t used_inodes;
+    uint64_t verified_reads;
+    uint64_t encrypted_writes;
+    uint8_t stealth_mode;
+    uint8_t unlocked;
+    uint8_t _pad[6];
+} ttos_fs_stats_t;
+_Static_assert(sizeof(ttos_fs_stats_t) == 64, "ttos_fs_stats_t must be 64 bytes");
+
+
+
+
+
+
+typedef struct ttos_sb_entry {
+    char app[32];
+    char path[256];
+    uint8_t elf_sha256[32];
+    uint64_t allow;
+    uint64_t deny;
+    uint64_t updated;
+} ttos_sb_entry_t;
+_Static_assert(sizeof(ttos_sb_entry_t) == 344, "ttos_sb_entry_t must be 344 bytes");
+# 108 "C:\\Users\\bened\\Documents\\GitHub\\TTOS_1-0\\kernel\\include\\ttos/abi/sys.h"
+typedef struct ttos_app_entry {
+    char id[16];
+    char title[32];
+    uint32_t pid;
+    uint32_t flags;
+    uint32_t color;
+    uint32_t _pad;
+} ttos_app_entry_t;
+_Static_assert(sizeof(ttos_app_entry_t) == 64, "ttos_app_entry_t must be 64 bytes");
+# 132 "C:\\Users\\bened\\Documents\\GitHub\\TTOS_1-0\\kernel\\include\\ttos/abi/sys.h"
+typedef struct ttos_desk_handoff {
+    char app_id[16];
+    uint32_t kind;
+    uint32_t flags;
+    uint32_t text_len;
+    uint32_t split;
+    ttos_ai_params_t params;
+    uint32_t from_pid;
+    uint8_t _pad[12];
+    char text[4352u];
+} ttos_desk_handoff_t;
+_Static_assert(sizeof(ttos_desk_handoff_t) == 4448, "ttos_desk_handoff_t must be 4448 bytes");
+# 162 "C:\\Users\\bened\\Documents\\GitHub\\TTOS_1-0\\kernel\\include\\ttos/abi/sys.h"
+typedef struct ttos_ipcfg {
+    uint8_t mode;
+    uint8_t prefix_len;
+    uint8_t persist;
+    uint8_t source;
+    uint8_t ip[4];
+    uint8_t gateway[4];
+    uint8_t dns[4];
+} ttos_ipcfg_t;
+_Static_assert(sizeof(ttos_ipcfg_t) == 16, "ttos_ipcfg_t must be 16 bytes");
+
+typedef struct ttos_sysconfig {
+    uint8_t dark;
+    uint8_t kbd_layout;
+    uint8_t release;
+    uint8_t stealth;
+    uint8_t ttfs_unlocked;
+    uint8_t acpi;
+    uint8_t killswitch;
+    uint8_t ai_route;
+    uint32_t spec_rev;
+    uint32_t _pad;
+    ttos_ipcfg_t ipcfg;
+    char version[16];
+} ttos_sysconfig_t;
+_Static_assert(sizeof(ttos_sysconfig_t) == 48, "ttos_sysconfig_t must be 48 bytes");
+
+
+
+
+typedef struct ttos_ai_model {
+    char name[24u];
+    uint32_t flags;
+    uint32_t size_kib;
+} ttos_ai_model_t;
+_Static_assert(sizeof(ttos_ai_model_t) == 32, "ttos_ai_model_t must be 32 bytes");
+
+
+
+
+
+
+
+typedef struct ttos_proc_caps {
+    uint32_t pid;
+    uint32_t _pad;
+    uint64_t declared;
+    uint64_t granted;
+    uint64_t denied;
+} ttos_proc_caps_t;
+_Static_assert(sizeof(ttos_proc_caps_t) == 32, "ttos_proc_caps_t must be 32 bytes");
+# 30 "C:\\Users\\bened\\Documents\\GitHub\\TTOS_1-0\\userspace\\libttos\\include\\ttos.h" 2
 
 
 
@@ -207377,6 +207954,59 @@ int64_t ttos_net_resolve(const char* name, ttos_sockaddr_t* out, int64_t timeout
 int64_t ttos_net_ping(const ttos_sockaddr_t* to, int64_t timeout_ms);
 int64_t ttos_net_killswitch(uint32_t on);
 int64_t ttos_ai_ask(const char* prompt, size_t len, char* out, size_t cap, int64_t timeout_ms);
+
+
+int64_t ttos_clipboard_get(char* buf, size_t cap);
+int64_t ttos_clipboard_set(const char* data, size_t len);
+int64_t ttos_clipboard_clear(void);
+
+
+
+int64_t ttos_map_file(const char* path, const void** out_data, uint64_t* out_size);
+void ttos_ai_params_init(ttos_ai_params_t* p);
+int64_t ttos_ai_submit(const ttos_ai_params_t* p_or_null, const char* prompt, size_t len,
+                       int64_t timeout_ms);
+int64_t ttos_ai_read(int64_t id, char* buf, size_t cap, int64_t timeout_ms);
+int64_t ttos_ai_cancel(int64_t id);
+int64_t ttos_ai_info(ttos_ai_info_t* out);
+
+int64_t ttos_ai_serve_ready(const char* model);
+int64_t ttos_ai_serve_take(ttos_ai_job_t* job, char* prompt, size_t cap, int64_t timeout_ms);
+int64_t ttos_ai_serve_emit(int64_t id, const char* data, size_t len);
+int64_t ttos_ai_serve_done(int64_t id, const char* error_or_null);
+
+
+int64_t ttos_net_poll(ttos_poll_item_t* items, size_t n, int64_t timeout_ms);
+int64_t ttos_net_cap_start(const ttos_capture_filter_t* filter_or_null);
+int64_t ttos_net_cap_read(uint32_t after_seq, void* buf, size_t len);
+int64_t ttos_net_cap_stop(uint32_t flags);
+int64_t ttos_net_scan_start(const ttos_scan_req_t* req);
+int64_t ttos_net_scan_status(ttos_scan_status_t* out_or_null, uint32_t flags);
+int64_t ttos_net_scan_results(ttos_scan_result_t* out, size_t start, size_t max);
+int64_t ttos_net_fw_list(uint32_t what, void* out, size_t max);
+int64_t ttos_net_fw_add(const ttos_fw_rule_t* rule);
+int64_t ttos_net_fw_remove(uint32_t rule_id);
+int64_t ttos_sb_db_list(ttos_sb_entry_t* out, size_t max);
+int64_t ttos_sb_db_set(const ttos_sb_entry_t* entry);
+int64_t ttos_sb_db_remove(const char* path_or_null);
+int64_t ttos_power(uint32_t action);
+int64_t ttos_desk_notify(uint32_t level, const char* text);
+int64_t ttos_desk_launch(const char* app_id, const char* path_or_null);
+int64_t ttos_desk_open_path(const char* path);
+int64_t ttos_desk_take_path(char* buf, size_t cap);
+int64_t ttos_desk_list_windows(ttos_win_list_entry_t* out, size_t max);
+int64_t ttos_desk_close_window(uint32_t win_id);
+int64_t ttos_desk_perf(ttos_wm_perf_t* out);
+int64_t ttos_desk_unlock_dialog(void);
+int64_t ttos_fs_ctl(uint32_t op, void* buf, size_t len);
+
+
+int64_t ttos_sys_config(uint32_t op, int64_t arg, void* buf, size_t len);
+int64_t ttos_cfg_get(ttos_sysconfig_t* out);
+int64_t ttos_net_admin(uint32_t op, int64_t arg, void* buf, size_t len);
+int64_t ttos_desk_list_apps(ttos_app_entry_t* out, size_t max);
+int64_t ttos_desk_handoff(const ttos_desk_handoff_t* h);
+int64_t ttos_desk_take_handoff(ttos_desk_handoff_t* out);
 
 
 int64_t ttos_net_parse_ipv4(const char* s, uint8_t out[4]);
@@ -209182,7 +209812,7 @@ typedef struct ttos_sysinfo {
 _Static_assert(sizeof(ttos_sysinfo_t) == 80, "ttos_sysinfo_t must be 80 bytes");
 # 25 "C:\\Users\\bened\\Documents\\GitHub\\TTOS_1-0\\userspace\\libttos\\include\\ttos.h" 2
 # 1 "C:\\Users\\bened\\Documents\\GitHub\\TTOS_1-0\\kernel\\include\\ttos/abi/win.h" 1
-# 22 "C:\\Users\\bened\\Documents\\GitHub\\TTOS_1-0\\kernel\\include\\ttos/abi/win.h"
+# 24 "C:\\Users\\bened\\Documents\\GitHub\\TTOS_1-0\\kernel\\include\\ttos/abi/win.h"
 typedef struct ttos_rect {
     int32_t x;
     int32_t y;
@@ -209200,6 +209830,8 @@ typedef struct ttos_win_desc {
 } ttos_win_desc_t;
 _Static_assert(sizeof(ttos_win_desc_t) == 72, "ttos_win_desc_t must be 72 bytes");
 
+
+
 typedef struct ttos_win_info {
     uint64_t surface;
     int32_t width;
@@ -209209,7 +209841,7 @@ typedef struct ttos_win_info {
     uint64_t _reserved;
 } ttos_win_info_t;
 _Static_assert(sizeof(ttos_win_info_t) == 32, "ttos_win_info_t must be 32 bytes");
-# 100 "C:\\Users\\bened\\Documents\\GitHub\\TTOS_1-0\\kernel\\include\\ttos/abi/win.h"
+# 108 "C:\\Users\\bened\\Documents\\GitHub\\TTOS_1-0\\kernel\\include\\ttos/abi/win.h"
 typedef struct ttos_event {
     uint32_t type;
     uint16_t buttons;
@@ -209225,7 +209857,7 @@ _Static_assert(sizeof(ttos_event_t) == 32, "ttos_event_t must be 32 bytes");
 # 1 "C:\\Users\\bened\\Documents\\GitHub\\TTOS_1-0\\kernel\\include\\ttos/abi/caps.h" 1
 # 27 "C:\\Users\\bened\\Documents\\GitHub\\TTOS_1-0\\userspace\\libttos\\include\\ttos.h" 2
 # 1 "C:\\Users\\bened\\Documents\\GitHub\\TTOS_1-0\\kernel\\include\\ttos/abi/net.h" 1
-# 55 "C:\\Users\\bened\\Documents\\GitHub\\TTOS_1-0\\kernel\\include\\ttos/abi/net.h"
+# 56 "C:\\Users\\bened\\Documents\\GitHub\\TTOS_1-0\\kernel\\include\\ttos/abi/net.h"
 typedef struct ttos_sockaddr {
     uint8_t addr[4];
     uint16_t port;
@@ -209276,7 +209908,267 @@ typedef struct ttos_net_conn {
     char app[32];
 } ttos_net_conn_t;
 _Static_assert(sizeof(ttos_net_conn_t) == 72, "ttos_net_conn_t must be 72 bytes");
+# 118 "C:\\Users\\bened\\Documents\\GitHub\\TTOS_1-0\\kernel\\include\\ttos/abi/net.h"
+typedef struct ttos_poll_item {
+    int64_t handle;
+    uint16_t kind;
+    uint16_t events;
+    uint16_t revents;
+    uint16_t _pad;
+} ttos_poll_item_t;
+_Static_assert(sizeof(ttos_poll_item_t) == 16, "ttos_poll_item_t must be 16 bytes");
+# 147 "C:\\Users\\bened\\Documents\\GitHub\\TTOS_1-0\\kernel\\include\\ttos/abi/net.h"
+typedef struct ttos_capture_filter {
+    uint8_t proto;
+    uint8_t has_addr;
+    uint16_t port;
+    uint8_t addr[4];
+} ttos_capture_filter_t;
+_Static_assert(sizeof(ttos_capture_filter_t) == 8, "ttos_capture_filter_t must be 8 bytes");
+
+
+
+typedef struct ttos_capture_meta {
+    uint32_t seq;
+    uint32_t len;
+    uint64_t time_ms;
+    uint8_t dir;
+    uint8_t proto;
+    uint8_t verdict;
+    uint8_t _pad;
+    uint8_t src_addr[4];
+    uint8_t dst_addr[4];
+    uint16_t src_port;
+    uint16_t dst_port;
+} ttos_capture_meta_t;
+_Static_assert(sizeof(ttos_capture_meta_t) == 32, "ttos_capture_meta_t must be 32 bytes");
+
+typedef struct ttos_scan_req {
+    uint8_t first_addr[4];
+    uint16_t host_count;
+    uint8_t mode;
+    uint8_t parallel;
+    uint16_t timeout_ms;
+    uint8_t range_count;
+    uint8_t grab_banner;
+    uint16_t port_lo[8];
+    uint16_t port_hi[8];
+} ttos_scan_req_t;
+_Static_assert(sizeof(ttos_scan_req_t) == 44, "ttos_scan_req_t must be 44 bytes");
+
+typedef struct ttos_scan_status {
+    uint8_t running;
+    uint8_t _pad[3];
+    uint32_t probes_total;
+    uint32_t probes_done;
+    uint32_t open_count;
+} ttos_scan_status_t;
+_Static_assert(sizeof(ttos_scan_status_t) == 16, "ttos_scan_status_t must be 16 bytes");
+
+typedef struct ttos_scan_result {
+    uint8_t addr[4];
+    uint16_t port;
+    uint8_t state;
+    uint8_t banner_len;
+    uint32_t rtt_ms;
+    char banner[64];
+} ttos_scan_result_t;
+_Static_assert(sizeof(ttos_scan_result_t) == 76, "ttos_scan_result_t must be 76 bytes");
+
+typedef struct ttos_fw_rule {
+    uint32_t id;
+    uint8_t dir;
+    uint8_t action;
+    uint8_t proto;
+    uint8_t flags;
+    uint16_t port;
+    uint16_t _pad1;
+    uint32_t pid;
+    char app[32];
+    uint64_t hits;
+} ttos_fw_rule_t;
+_Static_assert(sizeof(ttos_fw_rule_t) == 56, "ttos_fw_rule_t must be 56 bytes");
+
+typedef struct ttos_fw_event {
+    uint64_t time_ms;
+    uint8_t dir;
+    uint8_t proto;
+    uint8_t reason;
+    uint8_t _pad;
+    uint8_t remote_addr[4];
+    uint16_t remote_port;
+    uint16_t local_port;
+    uint32_t pid;
+    char app[32];
+} ttos_fw_event_t;
+_Static_assert(sizeof(ttos_fw_event_t) == 56, "ttos_fw_event_t must be 56 bytes");
 # 28 "C:\\Users\\bened\\Documents\\GitHub\\TTOS_1-0\\userspace\\libttos\\include\\ttos.h" 2
+# 1 "C:\\Users\\bened\\Documents\\GitHub\\TTOS_1-0\\kernel\\include\\ttos/abi/ai.h" 1
+# 53 "C:\\Users\\bened\\Documents\\GitHub\\TTOS_1-0\\kernel\\include\\ttos/abi/ai.h"
+typedef struct ttos_ai_params {
+    uint32_t route;
+    uint32_t max_tokens;
+    uint32_t temperature_milli;
+    uint32_t top_p_milli;
+    uint64_t seed;
+    char model[24u];
+} ttos_ai_params_t;
+_Static_assert(sizeof(ttos_ai_params_t) == 48, "ttos_ai_params_t must be 48 bytes");
+
+typedef struct ttos_ai_job {
+    int32_t id;
+    uint32_t prompt_len;
+    ttos_ai_params_t params;
+} ttos_ai_job_t;
+_Static_assert(sizeof(ttos_ai_job_t) == 56, "ttos_ai_job_t must be 56 bytes");
+
+typedef struct ttos_ai_info {
+    uint8_t route;
+    uint8_t route_source;
+    uint8_t local_state;
+    uint8_t host_state;
+    uint8_t stealth;
+    uint8_t route_saved;
+    uint8_t _pad[2];
+    uint32_t local_requests;
+    uint32_t local_tok_s_x10;
+    char local_model[24u];
+    char host_model[48];
+} ttos_ai_info_t;
+_Static_assert(sizeof(ttos_ai_info_t) == 88, "ttos_ai_info_t must be 88 bytes");
+# 29 "C:\\Users\\bened\\Documents\\GitHub\\TTOS_1-0\\userspace\\libttos\\include\\ttos.h" 2
+# 1 "C:\\Users\\bened\\Documents\\GitHub\\TTOS_1-0\\kernel\\include\\ttos/abi/sys.h" 1
+# 31 "C:\\Users\\bened\\Documents\\GitHub\\TTOS_1-0\\kernel\\include\\ttos/abi/sys.h"
+typedef struct ttos_desk_launch {
+    char app_id[16];
+    char path[256];
+} ttos_desk_launch_t;
+_Static_assert(sizeof(ttos_desk_launch_t) == 272, "ttos_desk_launch_t must be 272 bytes");
+
+typedef struct ttos_win_list_entry {
+    uint32_t id;
+    uint32_t owner_pid;
+    char title[64];
+    char app_id[16];
+    uint8_t focused;
+    uint8_t minimized;
+    uint8_t _pad[6];
+} ttos_win_list_entry_t;
+_Static_assert(sizeof(ttos_win_list_entry_t) == 96, "ttos_win_list_entry_t must be 96 bytes");
+
+typedef struct ttos_wm_perf {
+    uint64_t frames;
+    uint32_t fps;
+    uint32_t frame_us_avg;
+    uint32_t frame_us_max;
+    uint32_t idle_ticks;
+} ttos_wm_perf_t;
+_Static_assert(sizeof(ttos_wm_perf_t) == 24, "ttos_wm_perf_t must be 24 bytes");
+# 69 "C:\\Users\\bened\\Documents\\GitHub\\TTOS_1-0\\kernel\\include\\ttos/abi/sys.h"
+typedef struct ttos_fs_stats {
+    uint64_t total_blocks;
+    uint64_t used_blocks;
+    uint64_t free_blocks;
+    uint64_t inode_count;
+    uint64_t used_inodes;
+    uint64_t verified_reads;
+    uint64_t encrypted_writes;
+    uint8_t stealth_mode;
+    uint8_t unlocked;
+    uint8_t _pad[6];
+} ttos_fs_stats_t;
+_Static_assert(sizeof(ttos_fs_stats_t) == 64, "ttos_fs_stats_t must be 64 bytes");
+
+
+
+
+
+
+typedef struct ttos_sb_entry {
+    char app[32];
+    char path[256];
+    uint8_t elf_sha256[32];
+    uint64_t allow;
+    uint64_t deny;
+    uint64_t updated;
+} ttos_sb_entry_t;
+_Static_assert(sizeof(ttos_sb_entry_t) == 344, "ttos_sb_entry_t must be 344 bytes");
+# 108 "C:\\Users\\bened\\Documents\\GitHub\\TTOS_1-0\\kernel\\include\\ttos/abi/sys.h"
+typedef struct ttos_app_entry {
+    char id[16];
+    char title[32];
+    uint32_t pid;
+    uint32_t flags;
+    uint32_t color;
+    uint32_t _pad;
+} ttos_app_entry_t;
+_Static_assert(sizeof(ttos_app_entry_t) == 64, "ttos_app_entry_t must be 64 bytes");
+# 132 "C:\\Users\\bened\\Documents\\GitHub\\TTOS_1-0\\kernel\\include\\ttos/abi/sys.h"
+typedef struct ttos_desk_handoff {
+    char app_id[16];
+    uint32_t kind;
+    uint32_t flags;
+    uint32_t text_len;
+    uint32_t split;
+    ttos_ai_params_t params;
+    uint32_t from_pid;
+    uint8_t _pad[12];
+    char text[4352u];
+} ttos_desk_handoff_t;
+_Static_assert(sizeof(ttos_desk_handoff_t) == 4448, "ttos_desk_handoff_t must be 4448 bytes");
+# 162 "C:\\Users\\bened\\Documents\\GitHub\\TTOS_1-0\\kernel\\include\\ttos/abi/sys.h"
+typedef struct ttos_ipcfg {
+    uint8_t mode;
+    uint8_t prefix_len;
+    uint8_t persist;
+    uint8_t source;
+    uint8_t ip[4];
+    uint8_t gateway[4];
+    uint8_t dns[4];
+} ttos_ipcfg_t;
+_Static_assert(sizeof(ttos_ipcfg_t) == 16, "ttos_ipcfg_t must be 16 bytes");
+
+typedef struct ttos_sysconfig {
+    uint8_t dark;
+    uint8_t kbd_layout;
+    uint8_t release;
+    uint8_t stealth;
+    uint8_t ttfs_unlocked;
+    uint8_t acpi;
+    uint8_t killswitch;
+    uint8_t ai_route;
+    uint32_t spec_rev;
+    uint32_t _pad;
+    ttos_ipcfg_t ipcfg;
+    char version[16];
+} ttos_sysconfig_t;
+_Static_assert(sizeof(ttos_sysconfig_t) == 48, "ttos_sysconfig_t must be 48 bytes");
+
+
+
+
+typedef struct ttos_ai_model {
+    char name[24u];
+    uint32_t flags;
+    uint32_t size_kib;
+} ttos_ai_model_t;
+_Static_assert(sizeof(ttos_ai_model_t) == 32, "ttos_ai_model_t must be 32 bytes");
+
+
+
+
+
+
+
+typedef struct ttos_proc_caps {
+    uint32_t pid;
+    uint32_t _pad;
+    uint64_t declared;
+    uint64_t granted;
+    uint64_t denied;
+} ttos_proc_caps_t;
+_Static_assert(sizeof(ttos_proc_caps_t) == 32, "ttos_proc_caps_t must be 32 bytes");
+# 30 "C:\\Users\\bened\\Documents\\GitHub\\TTOS_1-0\\userspace\\libttos\\include\\ttos.h" 2
 
 
 
@@ -209341,6 +210233,59 @@ int64_t ttos_net_resolve(const char* name, ttos_sockaddr_t* out, int64_t timeout
 int64_t ttos_net_ping(const ttos_sockaddr_t* to, int64_t timeout_ms);
 int64_t ttos_net_killswitch(uint32_t on);
 int64_t ttos_ai_ask(const char* prompt, size_t len, char* out, size_t cap, int64_t timeout_ms);
+
+
+int64_t ttos_clipboard_get(char* buf, size_t cap);
+int64_t ttos_clipboard_set(const char* data, size_t len);
+int64_t ttos_clipboard_clear(void);
+
+
+
+int64_t ttos_map_file(const char* path, const void** out_data, uint64_t* out_size);
+void ttos_ai_params_init(ttos_ai_params_t* p);
+int64_t ttos_ai_submit(const ttos_ai_params_t* p_or_null, const char* prompt, size_t len,
+                       int64_t timeout_ms);
+int64_t ttos_ai_read(int64_t id, char* buf, size_t cap, int64_t timeout_ms);
+int64_t ttos_ai_cancel(int64_t id);
+int64_t ttos_ai_info(ttos_ai_info_t* out);
+
+int64_t ttos_ai_serve_ready(const char* model);
+int64_t ttos_ai_serve_take(ttos_ai_job_t* job, char* prompt, size_t cap, int64_t timeout_ms);
+int64_t ttos_ai_serve_emit(int64_t id, const char* data, size_t len);
+int64_t ttos_ai_serve_done(int64_t id, const char* error_or_null);
+
+
+int64_t ttos_net_poll(ttos_poll_item_t* items, size_t n, int64_t timeout_ms);
+int64_t ttos_net_cap_start(const ttos_capture_filter_t* filter_or_null);
+int64_t ttos_net_cap_read(uint32_t after_seq, void* buf, size_t len);
+int64_t ttos_net_cap_stop(uint32_t flags);
+int64_t ttos_net_scan_start(const ttos_scan_req_t* req);
+int64_t ttos_net_scan_status(ttos_scan_status_t* out_or_null, uint32_t flags);
+int64_t ttos_net_scan_results(ttos_scan_result_t* out, size_t start, size_t max);
+int64_t ttos_net_fw_list(uint32_t what, void* out, size_t max);
+int64_t ttos_net_fw_add(const ttos_fw_rule_t* rule);
+int64_t ttos_net_fw_remove(uint32_t rule_id);
+int64_t ttos_sb_db_list(ttos_sb_entry_t* out, size_t max);
+int64_t ttos_sb_db_set(const ttos_sb_entry_t* entry);
+int64_t ttos_sb_db_remove(const char* path_or_null);
+int64_t ttos_power(uint32_t action);
+int64_t ttos_desk_notify(uint32_t level, const char* text);
+int64_t ttos_desk_launch(const char* app_id, const char* path_or_null);
+int64_t ttos_desk_open_path(const char* path);
+int64_t ttos_desk_take_path(char* buf, size_t cap);
+int64_t ttos_desk_list_windows(ttos_win_list_entry_t* out, size_t max);
+int64_t ttos_desk_close_window(uint32_t win_id);
+int64_t ttos_desk_perf(ttos_wm_perf_t* out);
+int64_t ttos_desk_unlock_dialog(void);
+int64_t ttos_fs_ctl(uint32_t op, void* buf, size_t len);
+
+
+int64_t ttos_sys_config(uint32_t op, int64_t arg, void* buf, size_t len);
+int64_t ttos_cfg_get(ttos_sysconfig_t* out);
+int64_t ttos_net_admin(uint32_t op, int64_t arg, void* buf, size_t len);
+int64_t ttos_desk_list_apps(ttos_app_entry_t* out, size_t max);
+int64_t ttos_desk_handoff(const ttos_desk_handoff_t* h);
+int64_t ttos_desk_take_handoff(ttos_desk_handoff_t* out);
 
 
 int64_t ttos_net_parse_ipv4(const char* s, uint8_t out[4]);
@@ -212304,7 +213249,7 @@ typedef struct ttos_sysinfo {
 _Static_assert(sizeof(ttos_sysinfo_t) == 80, "ttos_sysinfo_t must be 80 bytes");
 # 25 "C:\\Users\\bened\\Documents\\GitHub\\TTOS_1-0\\userspace\\libttos\\include\\ttos.h" 2
 # 1 "C:\\Users\\bened\\Documents\\GitHub\\TTOS_1-0\\kernel\\include\\ttos/abi/win.h" 1
-# 22 "C:\\Users\\bened\\Documents\\GitHub\\TTOS_1-0\\kernel\\include\\ttos/abi/win.h"
+# 24 "C:\\Users\\bened\\Documents\\GitHub\\TTOS_1-0\\kernel\\include\\ttos/abi/win.h"
 typedef struct ttos_rect {
     int32_t x;
     int32_t y;
@@ -212322,6 +213267,8 @@ typedef struct ttos_win_desc {
 } ttos_win_desc_t;
 _Static_assert(sizeof(ttos_win_desc_t) == 72, "ttos_win_desc_t must be 72 bytes");
 
+
+
 typedef struct ttos_win_info {
     uint64_t surface;
     int32_t width;
@@ -212331,7 +213278,7 @@ typedef struct ttos_win_info {
     uint64_t _reserved;
 } ttos_win_info_t;
 _Static_assert(sizeof(ttos_win_info_t) == 32, "ttos_win_info_t must be 32 bytes");
-# 100 "C:\\Users\\bened\\Documents\\GitHub\\TTOS_1-0\\kernel\\include\\ttos/abi/win.h"
+# 108 "C:\\Users\\bened\\Documents\\GitHub\\TTOS_1-0\\kernel\\include\\ttos/abi/win.h"
 typedef struct ttos_event {
     uint32_t type;
     uint16_t buttons;
@@ -212347,7 +213294,7 @@ _Static_assert(sizeof(ttos_event_t) == 32, "ttos_event_t must be 32 bytes");
 # 1 "C:\\Users\\bened\\Documents\\GitHub\\TTOS_1-0\\kernel\\include\\ttos/abi/caps.h" 1
 # 27 "C:\\Users\\bened\\Documents\\GitHub\\TTOS_1-0\\userspace\\libttos\\include\\ttos.h" 2
 # 1 "C:\\Users\\bened\\Documents\\GitHub\\TTOS_1-0\\kernel\\include\\ttos/abi/net.h" 1
-# 55 "C:\\Users\\bened\\Documents\\GitHub\\TTOS_1-0\\kernel\\include\\ttos/abi/net.h"
+# 56 "C:\\Users\\bened\\Documents\\GitHub\\TTOS_1-0\\kernel\\include\\ttos/abi/net.h"
 typedef struct ttos_sockaddr {
     uint8_t addr[4];
     uint16_t port;
@@ -212398,7 +213345,267 @@ typedef struct ttos_net_conn {
     char app[32];
 } ttos_net_conn_t;
 _Static_assert(sizeof(ttos_net_conn_t) == 72, "ttos_net_conn_t must be 72 bytes");
+# 118 "C:\\Users\\bened\\Documents\\GitHub\\TTOS_1-0\\kernel\\include\\ttos/abi/net.h"
+typedef struct ttos_poll_item {
+    int64_t handle;
+    uint16_t kind;
+    uint16_t events;
+    uint16_t revents;
+    uint16_t _pad;
+} ttos_poll_item_t;
+_Static_assert(sizeof(ttos_poll_item_t) == 16, "ttos_poll_item_t must be 16 bytes");
+# 147 "C:\\Users\\bened\\Documents\\GitHub\\TTOS_1-0\\kernel\\include\\ttos/abi/net.h"
+typedef struct ttos_capture_filter {
+    uint8_t proto;
+    uint8_t has_addr;
+    uint16_t port;
+    uint8_t addr[4];
+} ttos_capture_filter_t;
+_Static_assert(sizeof(ttos_capture_filter_t) == 8, "ttos_capture_filter_t must be 8 bytes");
+
+
+
+typedef struct ttos_capture_meta {
+    uint32_t seq;
+    uint32_t len;
+    uint64_t time_ms;
+    uint8_t dir;
+    uint8_t proto;
+    uint8_t verdict;
+    uint8_t _pad;
+    uint8_t src_addr[4];
+    uint8_t dst_addr[4];
+    uint16_t src_port;
+    uint16_t dst_port;
+} ttos_capture_meta_t;
+_Static_assert(sizeof(ttos_capture_meta_t) == 32, "ttos_capture_meta_t must be 32 bytes");
+
+typedef struct ttos_scan_req {
+    uint8_t first_addr[4];
+    uint16_t host_count;
+    uint8_t mode;
+    uint8_t parallel;
+    uint16_t timeout_ms;
+    uint8_t range_count;
+    uint8_t grab_banner;
+    uint16_t port_lo[8];
+    uint16_t port_hi[8];
+} ttos_scan_req_t;
+_Static_assert(sizeof(ttos_scan_req_t) == 44, "ttos_scan_req_t must be 44 bytes");
+
+typedef struct ttos_scan_status {
+    uint8_t running;
+    uint8_t _pad[3];
+    uint32_t probes_total;
+    uint32_t probes_done;
+    uint32_t open_count;
+} ttos_scan_status_t;
+_Static_assert(sizeof(ttos_scan_status_t) == 16, "ttos_scan_status_t must be 16 bytes");
+
+typedef struct ttos_scan_result {
+    uint8_t addr[4];
+    uint16_t port;
+    uint8_t state;
+    uint8_t banner_len;
+    uint32_t rtt_ms;
+    char banner[64];
+} ttos_scan_result_t;
+_Static_assert(sizeof(ttos_scan_result_t) == 76, "ttos_scan_result_t must be 76 bytes");
+
+typedef struct ttos_fw_rule {
+    uint32_t id;
+    uint8_t dir;
+    uint8_t action;
+    uint8_t proto;
+    uint8_t flags;
+    uint16_t port;
+    uint16_t _pad1;
+    uint32_t pid;
+    char app[32];
+    uint64_t hits;
+} ttos_fw_rule_t;
+_Static_assert(sizeof(ttos_fw_rule_t) == 56, "ttos_fw_rule_t must be 56 bytes");
+
+typedef struct ttos_fw_event {
+    uint64_t time_ms;
+    uint8_t dir;
+    uint8_t proto;
+    uint8_t reason;
+    uint8_t _pad;
+    uint8_t remote_addr[4];
+    uint16_t remote_port;
+    uint16_t local_port;
+    uint32_t pid;
+    char app[32];
+} ttos_fw_event_t;
+_Static_assert(sizeof(ttos_fw_event_t) == 56, "ttos_fw_event_t must be 56 bytes");
 # 28 "C:\\Users\\bened\\Documents\\GitHub\\TTOS_1-0\\userspace\\libttos\\include\\ttos.h" 2
+# 1 "C:\\Users\\bened\\Documents\\GitHub\\TTOS_1-0\\kernel\\include\\ttos/abi/ai.h" 1
+# 53 "C:\\Users\\bened\\Documents\\GitHub\\TTOS_1-0\\kernel\\include\\ttos/abi/ai.h"
+typedef struct ttos_ai_params {
+    uint32_t route;
+    uint32_t max_tokens;
+    uint32_t temperature_milli;
+    uint32_t top_p_milli;
+    uint64_t seed;
+    char model[24u];
+} ttos_ai_params_t;
+_Static_assert(sizeof(ttos_ai_params_t) == 48, "ttos_ai_params_t must be 48 bytes");
+
+typedef struct ttos_ai_job {
+    int32_t id;
+    uint32_t prompt_len;
+    ttos_ai_params_t params;
+} ttos_ai_job_t;
+_Static_assert(sizeof(ttos_ai_job_t) == 56, "ttos_ai_job_t must be 56 bytes");
+
+typedef struct ttos_ai_info {
+    uint8_t route;
+    uint8_t route_source;
+    uint8_t local_state;
+    uint8_t host_state;
+    uint8_t stealth;
+    uint8_t route_saved;
+    uint8_t _pad[2];
+    uint32_t local_requests;
+    uint32_t local_tok_s_x10;
+    char local_model[24u];
+    char host_model[48];
+} ttos_ai_info_t;
+_Static_assert(sizeof(ttos_ai_info_t) == 88, "ttos_ai_info_t must be 88 bytes");
+# 29 "C:\\Users\\bened\\Documents\\GitHub\\TTOS_1-0\\userspace\\libttos\\include\\ttos.h" 2
+# 1 "C:\\Users\\bened\\Documents\\GitHub\\TTOS_1-0\\kernel\\include\\ttos/abi/sys.h" 1
+# 31 "C:\\Users\\bened\\Documents\\GitHub\\TTOS_1-0\\kernel\\include\\ttos/abi/sys.h"
+typedef struct ttos_desk_launch {
+    char app_id[16];
+    char path[256];
+} ttos_desk_launch_t;
+_Static_assert(sizeof(ttos_desk_launch_t) == 272, "ttos_desk_launch_t must be 272 bytes");
+
+typedef struct ttos_win_list_entry {
+    uint32_t id;
+    uint32_t owner_pid;
+    char title[64];
+    char app_id[16];
+    uint8_t focused;
+    uint8_t minimized;
+    uint8_t _pad[6];
+} ttos_win_list_entry_t;
+_Static_assert(sizeof(ttos_win_list_entry_t) == 96, "ttos_win_list_entry_t must be 96 bytes");
+
+typedef struct ttos_wm_perf {
+    uint64_t frames;
+    uint32_t fps;
+    uint32_t frame_us_avg;
+    uint32_t frame_us_max;
+    uint32_t idle_ticks;
+} ttos_wm_perf_t;
+_Static_assert(sizeof(ttos_wm_perf_t) == 24, "ttos_wm_perf_t must be 24 bytes");
+# 69 "C:\\Users\\bened\\Documents\\GitHub\\TTOS_1-0\\kernel\\include\\ttos/abi/sys.h"
+typedef struct ttos_fs_stats {
+    uint64_t total_blocks;
+    uint64_t used_blocks;
+    uint64_t free_blocks;
+    uint64_t inode_count;
+    uint64_t used_inodes;
+    uint64_t verified_reads;
+    uint64_t encrypted_writes;
+    uint8_t stealth_mode;
+    uint8_t unlocked;
+    uint8_t _pad[6];
+} ttos_fs_stats_t;
+_Static_assert(sizeof(ttos_fs_stats_t) == 64, "ttos_fs_stats_t must be 64 bytes");
+
+
+
+
+
+
+typedef struct ttos_sb_entry {
+    char app[32];
+    char path[256];
+    uint8_t elf_sha256[32];
+    uint64_t allow;
+    uint64_t deny;
+    uint64_t updated;
+} ttos_sb_entry_t;
+_Static_assert(sizeof(ttos_sb_entry_t) == 344, "ttos_sb_entry_t must be 344 bytes");
+# 108 "C:\\Users\\bened\\Documents\\GitHub\\TTOS_1-0\\kernel\\include\\ttos/abi/sys.h"
+typedef struct ttos_app_entry {
+    char id[16];
+    char title[32];
+    uint32_t pid;
+    uint32_t flags;
+    uint32_t color;
+    uint32_t _pad;
+} ttos_app_entry_t;
+_Static_assert(sizeof(ttos_app_entry_t) == 64, "ttos_app_entry_t must be 64 bytes");
+# 132 "C:\\Users\\bened\\Documents\\GitHub\\TTOS_1-0\\kernel\\include\\ttos/abi/sys.h"
+typedef struct ttos_desk_handoff {
+    char app_id[16];
+    uint32_t kind;
+    uint32_t flags;
+    uint32_t text_len;
+    uint32_t split;
+    ttos_ai_params_t params;
+    uint32_t from_pid;
+    uint8_t _pad[12];
+    char text[4352u];
+} ttos_desk_handoff_t;
+_Static_assert(sizeof(ttos_desk_handoff_t) == 4448, "ttos_desk_handoff_t must be 4448 bytes");
+# 162 "C:\\Users\\bened\\Documents\\GitHub\\TTOS_1-0\\kernel\\include\\ttos/abi/sys.h"
+typedef struct ttos_ipcfg {
+    uint8_t mode;
+    uint8_t prefix_len;
+    uint8_t persist;
+    uint8_t source;
+    uint8_t ip[4];
+    uint8_t gateway[4];
+    uint8_t dns[4];
+} ttos_ipcfg_t;
+_Static_assert(sizeof(ttos_ipcfg_t) == 16, "ttos_ipcfg_t must be 16 bytes");
+
+typedef struct ttos_sysconfig {
+    uint8_t dark;
+    uint8_t kbd_layout;
+    uint8_t release;
+    uint8_t stealth;
+    uint8_t ttfs_unlocked;
+    uint8_t acpi;
+    uint8_t killswitch;
+    uint8_t ai_route;
+    uint32_t spec_rev;
+    uint32_t _pad;
+    ttos_ipcfg_t ipcfg;
+    char version[16];
+} ttos_sysconfig_t;
+_Static_assert(sizeof(ttos_sysconfig_t) == 48, "ttos_sysconfig_t must be 48 bytes");
+
+
+
+
+typedef struct ttos_ai_model {
+    char name[24u];
+    uint32_t flags;
+    uint32_t size_kib;
+} ttos_ai_model_t;
+_Static_assert(sizeof(ttos_ai_model_t) == 32, "ttos_ai_model_t must be 32 bytes");
+
+
+
+
+
+
+
+typedef struct ttos_proc_caps {
+    uint32_t pid;
+    uint32_t _pad;
+    uint64_t declared;
+    uint64_t granted;
+    uint64_t denied;
+} ttos_proc_caps_t;
+_Static_assert(sizeof(ttos_proc_caps_t) == 32, "ttos_proc_caps_t must be 32 bytes");
+# 30 "C:\\Users\\bened\\Documents\\GitHub\\TTOS_1-0\\userspace\\libttos\\include\\ttos.h" 2
 
 
 
@@ -212463,6 +213670,59 @@ int64_t ttos_net_resolve(const char* name, ttos_sockaddr_t* out, int64_t timeout
 int64_t ttos_net_ping(const ttos_sockaddr_t* to, int64_t timeout_ms);
 int64_t ttos_net_killswitch(uint32_t on);
 int64_t ttos_ai_ask(const char* prompt, size_t len, char* out, size_t cap, int64_t timeout_ms);
+
+
+int64_t ttos_clipboard_get(char* buf, size_t cap);
+int64_t ttos_clipboard_set(const char* data, size_t len);
+int64_t ttos_clipboard_clear(void);
+
+
+
+int64_t ttos_map_file(const char* path, const void** out_data, uint64_t* out_size);
+void ttos_ai_params_init(ttos_ai_params_t* p);
+int64_t ttos_ai_submit(const ttos_ai_params_t* p_or_null, const char* prompt, size_t len,
+                       int64_t timeout_ms);
+int64_t ttos_ai_read(int64_t id, char* buf, size_t cap, int64_t timeout_ms);
+int64_t ttos_ai_cancel(int64_t id);
+int64_t ttos_ai_info(ttos_ai_info_t* out);
+
+int64_t ttos_ai_serve_ready(const char* model);
+int64_t ttos_ai_serve_take(ttos_ai_job_t* job, char* prompt, size_t cap, int64_t timeout_ms);
+int64_t ttos_ai_serve_emit(int64_t id, const char* data, size_t len);
+int64_t ttos_ai_serve_done(int64_t id, const char* error_or_null);
+
+
+int64_t ttos_net_poll(ttos_poll_item_t* items, size_t n, int64_t timeout_ms);
+int64_t ttos_net_cap_start(const ttos_capture_filter_t* filter_or_null);
+int64_t ttos_net_cap_read(uint32_t after_seq, void* buf, size_t len);
+int64_t ttos_net_cap_stop(uint32_t flags);
+int64_t ttos_net_scan_start(const ttos_scan_req_t* req);
+int64_t ttos_net_scan_status(ttos_scan_status_t* out_or_null, uint32_t flags);
+int64_t ttos_net_scan_results(ttos_scan_result_t* out, size_t start, size_t max);
+int64_t ttos_net_fw_list(uint32_t what, void* out, size_t max);
+int64_t ttos_net_fw_add(const ttos_fw_rule_t* rule);
+int64_t ttos_net_fw_remove(uint32_t rule_id);
+int64_t ttos_sb_db_list(ttos_sb_entry_t* out, size_t max);
+int64_t ttos_sb_db_set(const ttos_sb_entry_t* entry);
+int64_t ttos_sb_db_remove(const char* path_or_null);
+int64_t ttos_power(uint32_t action);
+int64_t ttos_desk_notify(uint32_t level, const char* text);
+int64_t ttos_desk_launch(const char* app_id, const char* path_or_null);
+int64_t ttos_desk_open_path(const char* path);
+int64_t ttos_desk_take_path(char* buf, size_t cap);
+int64_t ttos_desk_list_windows(ttos_win_list_entry_t* out, size_t max);
+int64_t ttos_desk_close_window(uint32_t win_id);
+int64_t ttos_desk_perf(ttos_wm_perf_t* out);
+int64_t ttos_desk_unlock_dialog(void);
+int64_t ttos_fs_ctl(uint32_t op, void* buf, size_t len);
+
+
+int64_t ttos_sys_config(uint32_t op, int64_t arg, void* buf, size_t len);
+int64_t ttos_cfg_get(ttos_sysconfig_t* out);
+int64_t ttos_net_admin(uint32_t op, int64_t arg, void* buf, size_t len);
+int64_t ttos_desk_list_apps(ttos_app_entry_t* out, size_t max);
+int64_t ttos_desk_handoff(const ttos_desk_handoff_t* h);
+int64_t ttos_desk_take_handoff(ttos_desk_handoff_t* out);
 
 
 int64_t ttos_net_parse_ipv4(const char* s, uint8_t out[4]);
@@ -215307,7 +216567,7 @@ typedef struct ttos_sysinfo {
 _Static_assert(sizeof(ttos_sysinfo_t) == 80, "ttos_sysinfo_t must be 80 bytes");
 # 25 "C:\\Users\\bened\\Documents\\GitHub\\TTOS_1-0\\userspace\\libttos\\include\\ttos.h" 2
 # 1 "C:\\Users\\bened\\Documents\\GitHub\\TTOS_1-0\\kernel\\include\\ttos/abi/win.h" 1
-# 22 "C:\\Users\\bened\\Documents\\GitHub\\TTOS_1-0\\kernel\\include\\ttos/abi/win.h"
+# 24 "C:\\Users\\bened\\Documents\\GitHub\\TTOS_1-0\\kernel\\include\\ttos/abi/win.h"
 typedef struct ttos_rect {
     int32_t x;
     int32_t y;
@@ -215325,6 +216585,8 @@ typedef struct ttos_win_desc {
 } ttos_win_desc_t;
 _Static_assert(sizeof(ttos_win_desc_t) == 72, "ttos_win_desc_t must be 72 bytes");
 
+
+
 typedef struct ttos_win_info {
     uint64_t surface;
     int32_t width;
@@ -215334,7 +216596,7 @@ typedef struct ttos_win_info {
     uint64_t _reserved;
 } ttos_win_info_t;
 _Static_assert(sizeof(ttos_win_info_t) == 32, "ttos_win_info_t must be 32 bytes");
-# 100 "C:\\Users\\bened\\Documents\\GitHub\\TTOS_1-0\\kernel\\include\\ttos/abi/win.h"
+# 108 "C:\\Users\\bened\\Documents\\GitHub\\TTOS_1-0\\kernel\\include\\ttos/abi/win.h"
 typedef struct ttos_event {
     uint32_t type;
     uint16_t buttons;
@@ -215350,7 +216612,7 @@ _Static_assert(sizeof(ttos_event_t) == 32, "ttos_event_t must be 32 bytes");
 # 1 "C:\\Users\\bened\\Documents\\GitHub\\TTOS_1-0\\kernel\\include\\ttos/abi/caps.h" 1
 # 27 "C:\\Users\\bened\\Documents\\GitHub\\TTOS_1-0\\userspace\\libttos\\include\\ttos.h" 2
 # 1 "C:\\Users\\bened\\Documents\\GitHub\\TTOS_1-0\\kernel\\include\\ttos/abi/net.h" 1
-# 55 "C:\\Users\\bened\\Documents\\GitHub\\TTOS_1-0\\kernel\\include\\ttos/abi/net.h"
+# 56 "C:\\Users\\bened\\Documents\\GitHub\\TTOS_1-0\\kernel\\include\\ttos/abi/net.h"
 typedef struct ttos_sockaddr {
     uint8_t addr[4];
     uint16_t port;
@@ -215401,7 +216663,267 @@ typedef struct ttos_net_conn {
     char app[32];
 } ttos_net_conn_t;
 _Static_assert(sizeof(ttos_net_conn_t) == 72, "ttos_net_conn_t must be 72 bytes");
+# 118 "C:\\Users\\bened\\Documents\\GitHub\\TTOS_1-0\\kernel\\include\\ttos/abi/net.h"
+typedef struct ttos_poll_item {
+    int64_t handle;
+    uint16_t kind;
+    uint16_t events;
+    uint16_t revents;
+    uint16_t _pad;
+} ttos_poll_item_t;
+_Static_assert(sizeof(ttos_poll_item_t) == 16, "ttos_poll_item_t must be 16 bytes");
+# 147 "C:\\Users\\bened\\Documents\\GitHub\\TTOS_1-0\\kernel\\include\\ttos/abi/net.h"
+typedef struct ttos_capture_filter {
+    uint8_t proto;
+    uint8_t has_addr;
+    uint16_t port;
+    uint8_t addr[4];
+} ttos_capture_filter_t;
+_Static_assert(sizeof(ttos_capture_filter_t) == 8, "ttos_capture_filter_t must be 8 bytes");
+
+
+
+typedef struct ttos_capture_meta {
+    uint32_t seq;
+    uint32_t len;
+    uint64_t time_ms;
+    uint8_t dir;
+    uint8_t proto;
+    uint8_t verdict;
+    uint8_t _pad;
+    uint8_t src_addr[4];
+    uint8_t dst_addr[4];
+    uint16_t src_port;
+    uint16_t dst_port;
+} ttos_capture_meta_t;
+_Static_assert(sizeof(ttos_capture_meta_t) == 32, "ttos_capture_meta_t must be 32 bytes");
+
+typedef struct ttos_scan_req {
+    uint8_t first_addr[4];
+    uint16_t host_count;
+    uint8_t mode;
+    uint8_t parallel;
+    uint16_t timeout_ms;
+    uint8_t range_count;
+    uint8_t grab_banner;
+    uint16_t port_lo[8];
+    uint16_t port_hi[8];
+} ttos_scan_req_t;
+_Static_assert(sizeof(ttos_scan_req_t) == 44, "ttos_scan_req_t must be 44 bytes");
+
+typedef struct ttos_scan_status {
+    uint8_t running;
+    uint8_t _pad[3];
+    uint32_t probes_total;
+    uint32_t probes_done;
+    uint32_t open_count;
+} ttos_scan_status_t;
+_Static_assert(sizeof(ttos_scan_status_t) == 16, "ttos_scan_status_t must be 16 bytes");
+
+typedef struct ttos_scan_result {
+    uint8_t addr[4];
+    uint16_t port;
+    uint8_t state;
+    uint8_t banner_len;
+    uint32_t rtt_ms;
+    char banner[64];
+} ttos_scan_result_t;
+_Static_assert(sizeof(ttos_scan_result_t) == 76, "ttos_scan_result_t must be 76 bytes");
+
+typedef struct ttos_fw_rule {
+    uint32_t id;
+    uint8_t dir;
+    uint8_t action;
+    uint8_t proto;
+    uint8_t flags;
+    uint16_t port;
+    uint16_t _pad1;
+    uint32_t pid;
+    char app[32];
+    uint64_t hits;
+} ttos_fw_rule_t;
+_Static_assert(sizeof(ttos_fw_rule_t) == 56, "ttos_fw_rule_t must be 56 bytes");
+
+typedef struct ttos_fw_event {
+    uint64_t time_ms;
+    uint8_t dir;
+    uint8_t proto;
+    uint8_t reason;
+    uint8_t _pad;
+    uint8_t remote_addr[4];
+    uint16_t remote_port;
+    uint16_t local_port;
+    uint32_t pid;
+    char app[32];
+} ttos_fw_event_t;
+_Static_assert(sizeof(ttos_fw_event_t) == 56, "ttos_fw_event_t must be 56 bytes");
 # 28 "C:\\Users\\bened\\Documents\\GitHub\\TTOS_1-0\\userspace\\libttos\\include\\ttos.h" 2
+# 1 "C:\\Users\\bened\\Documents\\GitHub\\TTOS_1-0\\kernel\\include\\ttos/abi/ai.h" 1
+# 53 "C:\\Users\\bened\\Documents\\GitHub\\TTOS_1-0\\kernel\\include\\ttos/abi/ai.h"
+typedef struct ttos_ai_params {
+    uint32_t route;
+    uint32_t max_tokens;
+    uint32_t temperature_milli;
+    uint32_t top_p_milli;
+    uint64_t seed;
+    char model[24u];
+} ttos_ai_params_t;
+_Static_assert(sizeof(ttos_ai_params_t) == 48, "ttos_ai_params_t must be 48 bytes");
+
+typedef struct ttos_ai_job {
+    int32_t id;
+    uint32_t prompt_len;
+    ttos_ai_params_t params;
+} ttos_ai_job_t;
+_Static_assert(sizeof(ttos_ai_job_t) == 56, "ttos_ai_job_t must be 56 bytes");
+
+typedef struct ttos_ai_info {
+    uint8_t route;
+    uint8_t route_source;
+    uint8_t local_state;
+    uint8_t host_state;
+    uint8_t stealth;
+    uint8_t route_saved;
+    uint8_t _pad[2];
+    uint32_t local_requests;
+    uint32_t local_tok_s_x10;
+    char local_model[24u];
+    char host_model[48];
+} ttos_ai_info_t;
+_Static_assert(sizeof(ttos_ai_info_t) == 88, "ttos_ai_info_t must be 88 bytes");
+# 29 "C:\\Users\\bened\\Documents\\GitHub\\TTOS_1-0\\userspace\\libttos\\include\\ttos.h" 2
+# 1 "C:\\Users\\bened\\Documents\\GitHub\\TTOS_1-0\\kernel\\include\\ttos/abi/sys.h" 1
+# 31 "C:\\Users\\bened\\Documents\\GitHub\\TTOS_1-0\\kernel\\include\\ttos/abi/sys.h"
+typedef struct ttos_desk_launch {
+    char app_id[16];
+    char path[256];
+} ttos_desk_launch_t;
+_Static_assert(sizeof(ttos_desk_launch_t) == 272, "ttos_desk_launch_t must be 272 bytes");
+
+typedef struct ttos_win_list_entry {
+    uint32_t id;
+    uint32_t owner_pid;
+    char title[64];
+    char app_id[16];
+    uint8_t focused;
+    uint8_t minimized;
+    uint8_t _pad[6];
+} ttos_win_list_entry_t;
+_Static_assert(sizeof(ttos_win_list_entry_t) == 96, "ttos_win_list_entry_t must be 96 bytes");
+
+typedef struct ttos_wm_perf {
+    uint64_t frames;
+    uint32_t fps;
+    uint32_t frame_us_avg;
+    uint32_t frame_us_max;
+    uint32_t idle_ticks;
+} ttos_wm_perf_t;
+_Static_assert(sizeof(ttos_wm_perf_t) == 24, "ttos_wm_perf_t must be 24 bytes");
+# 69 "C:\\Users\\bened\\Documents\\GitHub\\TTOS_1-0\\kernel\\include\\ttos/abi/sys.h"
+typedef struct ttos_fs_stats {
+    uint64_t total_blocks;
+    uint64_t used_blocks;
+    uint64_t free_blocks;
+    uint64_t inode_count;
+    uint64_t used_inodes;
+    uint64_t verified_reads;
+    uint64_t encrypted_writes;
+    uint8_t stealth_mode;
+    uint8_t unlocked;
+    uint8_t _pad[6];
+} ttos_fs_stats_t;
+_Static_assert(sizeof(ttos_fs_stats_t) == 64, "ttos_fs_stats_t must be 64 bytes");
+
+
+
+
+
+
+typedef struct ttos_sb_entry {
+    char app[32];
+    char path[256];
+    uint8_t elf_sha256[32];
+    uint64_t allow;
+    uint64_t deny;
+    uint64_t updated;
+} ttos_sb_entry_t;
+_Static_assert(sizeof(ttos_sb_entry_t) == 344, "ttos_sb_entry_t must be 344 bytes");
+# 108 "C:\\Users\\bened\\Documents\\GitHub\\TTOS_1-0\\kernel\\include\\ttos/abi/sys.h"
+typedef struct ttos_app_entry {
+    char id[16];
+    char title[32];
+    uint32_t pid;
+    uint32_t flags;
+    uint32_t color;
+    uint32_t _pad;
+} ttos_app_entry_t;
+_Static_assert(sizeof(ttos_app_entry_t) == 64, "ttos_app_entry_t must be 64 bytes");
+# 132 "C:\\Users\\bened\\Documents\\GitHub\\TTOS_1-0\\kernel\\include\\ttos/abi/sys.h"
+typedef struct ttos_desk_handoff {
+    char app_id[16];
+    uint32_t kind;
+    uint32_t flags;
+    uint32_t text_len;
+    uint32_t split;
+    ttos_ai_params_t params;
+    uint32_t from_pid;
+    uint8_t _pad[12];
+    char text[4352u];
+} ttos_desk_handoff_t;
+_Static_assert(sizeof(ttos_desk_handoff_t) == 4448, "ttos_desk_handoff_t must be 4448 bytes");
+# 162 "C:\\Users\\bened\\Documents\\GitHub\\TTOS_1-0\\kernel\\include\\ttos/abi/sys.h"
+typedef struct ttos_ipcfg {
+    uint8_t mode;
+    uint8_t prefix_len;
+    uint8_t persist;
+    uint8_t source;
+    uint8_t ip[4];
+    uint8_t gateway[4];
+    uint8_t dns[4];
+} ttos_ipcfg_t;
+_Static_assert(sizeof(ttos_ipcfg_t) == 16, "ttos_ipcfg_t must be 16 bytes");
+
+typedef struct ttos_sysconfig {
+    uint8_t dark;
+    uint8_t kbd_layout;
+    uint8_t release;
+    uint8_t stealth;
+    uint8_t ttfs_unlocked;
+    uint8_t acpi;
+    uint8_t killswitch;
+    uint8_t ai_route;
+    uint32_t spec_rev;
+    uint32_t _pad;
+    ttos_ipcfg_t ipcfg;
+    char version[16];
+} ttos_sysconfig_t;
+_Static_assert(sizeof(ttos_sysconfig_t) == 48, "ttos_sysconfig_t must be 48 bytes");
+
+
+
+
+typedef struct ttos_ai_model {
+    char name[24u];
+    uint32_t flags;
+    uint32_t size_kib;
+} ttos_ai_model_t;
+_Static_assert(sizeof(ttos_ai_model_t) == 32, "ttos_ai_model_t must be 32 bytes");
+
+
+
+
+
+
+
+typedef struct ttos_proc_caps {
+    uint32_t pid;
+    uint32_t _pad;
+    uint64_t declared;
+    uint64_t granted;
+    uint64_t denied;
+} ttos_proc_caps_t;
+_Static_assert(sizeof(ttos_proc_caps_t) == 32, "ttos_proc_caps_t must be 32 bytes");
+# 30 "C:\\Users\\bened\\Documents\\GitHub\\TTOS_1-0\\userspace\\libttos\\include\\ttos.h" 2
 
 
 
@@ -215466,6 +216988,59 @@ int64_t ttos_net_resolve(const char* name, ttos_sockaddr_t* out, int64_t timeout
 int64_t ttos_net_ping(const ttos_sockaddr_t* to, int64_t timeout_ms);
 int64_t ttos_net_killswitch(uint32_t on);
 int64_t ttos_ai_ask(const char* prompt, size_t len, char* out, size_t cap, int64_t timeout_ms);
+
+
+int64_t ttos_clipboard_get(char* buf, size_t cap);
+int64_t ttos_clipboard_set(const char* data, size_t len);
+int64_t ttos_clipboard_clear(void);
+
+
+
+int64_t ttos_map_file(const char* path, const void** out_data, uint64_t* out_size);
+void ttos_ai_params_init(ttos_ai_params_t* p);
+int64_t ttos_ai_submit(const ttos_ai_params_t* p_or_null, const char* prompt, size_t len,
+                       int64_t timeout_ms);
+int64_t ttos_ai_read(int64_t id, char* buf, size_t cap, int64_t timeout_ms);
+int64_t ttos_ai_cancel(int64_t id);
+int64_t ttos_ai_info(ttos_ai_info_t* out);
+
+int64_t ttos_ai_serve_ready(const char* model);
+int64_t ttos_ai_serve_take(ttos_ai_job_t* job, char* prompt, size_t cap, int64_t timeout_ms);
+int64_t ttos_ai_serve_emit(int64_t id, const char* data, size_t len);
+int64_t ttos_ai_serve_done(int64_t id, const char* error_or_null);
+
+
+int64_t ttos_net_poll(ttos_poll_item_t* items, size_t n, int64_t timeout_ms);
+int64_t ttos_net_cap_start(const ttos_capture_filter_t* filter_or_null);
+int64_t ttos_net_cap_read(uint32_t after_seq, void* buf, size_t len);
+int64_t ttos_net_cap_stop(uint32_t flags);
+int64_t ttos_net_scan_start(const ttos_scan_req_t* req);
+int64_t ttos_net_scan_status(ttos_scan_status_t* out_or_null, uint32_t flags);
+int64_t ttos_net_scan_results(ttos_scan_result_t* out, size_t start, size_t max);
+int64_t ttos_net_fw_list(uint32_t what, void* out, size_t max);
+int64_t ttos_net_fw_add(const ttos_fw_rule_t* rule);
+int64_t ttos_net_fw_remove(uint32_t rule_id);
+int64_t ttos_sb_db_list(ttos_sb_entry_t* out, size_t max);
+int64_t ttos_sb_db_set(const ttos_sb_entry_t* entry);
+int64_t ttos_sb_db_remove(const char* path_or_null);
+int64_t ttos_power(uint32_t action);
+int64_t ttos_desk_notify(uint32_t level, const char* text);
+int64_t ttos_desk_launch(const char* app_id, const char* path_or_null);
+int64_t ttos_desk_open_path(const char* path);
+int64_t ttos_desk_take_path(char* buf, size_t cap);
+int64_t ttos_desk_list_windows(ttos_win_list_entry_t* out, size_t max);
+int64_t ttos_desk_close_window(uint32_t win_id);
+int64_t ttos_desk_perf(ttos_wm_perf_t* out);
+int64_t ttos_desk_unlock_dialog(void);
+int64_t ttos_fs_ctl(uint32_t op, void* buf, size_t len);
+
+
+int64_t ttos_sys_config(uint32_t op, int64_t arg, void* buf, size_t len);
+int64_t ttos_cfg_get(ttos_sysconfig_t* out);
+int64_t ttos_net_admin(uint32_t op, int64_t arg, void* buf, size_t len);
+int64_t ttos_desk_list_apps(ttos_app_entry_t* out, size_t max);
+int64_t ttos_desk_handoff(const ttos_desk_handoff_t* h);
+int64_t ttos_desk_take_handoff(ttos_desk_handoff_t* out);
 
 
 int64_t ttos_net_parse_ipv4(const char* s, uint8_t out[4]);
@@ -217335,7 +218910,7 @@ MP_REGISTER_MODULE(MP_QSTR_time, mp_module_time);
 # 1 "<command line>" 1
 # 1 "<built-in>" 2
 # 1 "C:\\Users\\bened\\Documents\\GitHub\\TTOS_1-0\\userspace\\runtimes\\micropython\\port\\modtt_ui.c" 2
-# 13 "C:\\Users\\bened\\Documents\\GitHub\\TTOS_1-0\\userspace\\runtimes\\micropython\\port\\modtt_ui.c"
+# 22 "C:\\Users\\bened\\Documents\\GitHub\\TTOS_1-0\\userspace\\runtimes\\micropython\\port\\modtt_ui.c"
 # 1 "C:\\Users\\bened\\Documents\\GitHub\\TTOS_1-0\\userspace\\libttos\\include\\stdlib.h" 1
 
 
@@ -217436,7 +219011,7 @@ char* getenv(const char* name);
 
 int rand(void);
 void srand(unsigned int seed);
-# 14 "C:\\Users\\bened\\Documents\\GitHub\\TTOS_1-0\\userspace\\runtimes\\micropython\\port\\modtt_ui.c" 2
+# 23 "C:\\Users\\bened\\Documents\\GitHub\\TTOS_1-0\\userspace\\runtimes\\micropython\\port\\modtt_ui.c" 2
 # 1 "C:\\Users\\bened\\Documents\\GitHub\\TTOS_1-0\\userspace\\libttos\\include\\string.h" 1
 
 
@@ -217491,7 +219066,7 @@ char* strpbrk(const char* s, const char* accept);
 char* strdup(const char* s);
 char* strndup(const char* s, size_t n);
 char* strerror(int errnum);
-# 15 "C:\\Users\\bened\\Documents\\GitHub\\TTOS_1-0\\userspace\\runtimes\\micropython\\port\\modtt_ui.c" 2
+# 24 "C:\\Users\\bened\\Documents\\GitHub\\TTOS_1-0\\userspace\\runtimes\\micropython\\port\\modtt_ui.c" 2
 # 1 "C:\\Users\\bened\\Documents\\GitHub\\TTOS_1-0\\userspace\\libttos\\include\\ttos.h" 1
 # 20 "C:\\Users\\bened\\Documents\\GitHub\\TTOS_1-0\\userspace\\libttos\\include\\ttos.h"
 # 1 "C:\\Program Files\\LLVM\\lib\\clang\\23\\include\\stdarg.h" 1 3
@@ -217682,7 +219257,7 @@ typedef struct ttos_sysinfo {
 _Static_assert(sizeof(ttos_sysinfo_t) == 80, "ttos_sysinfo_t must be 80 bytes");
 # 25 "C:\\Users\\bened\\Documents\\GitHub\\TTOS_1-0\\userspace\\libttos\\include\\ttos.h" 2
 # 1 "C:\\Users\\bened\\Documents\\GitHub\\TTOS_1-0\\kernel\\include\\ttos/abi/win.h" 1
-# 22 "C:\\Users\\bened\\Documents\\GitHub\\TTOS_1-0\\kernel\\include\\ttos/abi/win.h"
+# 24 "C:\\Users\\bened\\Documents\\GitHub\\TTOS_1-0\\kernel\\include\\ttos/abi/win.h"
 typedef struct ttos_rect {
     int32_t x;
     int32_t y;
@@ -217700,6 +219275,8 @@ typedef struct ttos_win_desc {
 } ttos_win_desc_t;
 _Static_assert(sizeof(ttos_win_desc_t) == 72, "ttos_win_desc_t must be 72 bytes");
 
+
+
 typedef struct ttos_win_info {
     uint64_t surface;
     int32_t width;
@@ -217709,7 +219286,7 @@ typedef struct ttos_win_info {
     uint64_t _reserved;
 } ttos_win_info_t;
 _Static_assert(sizeof(ttos_win_info_t) == 32, "ttos_win_info_t must be 32 bytes");
-# 100 "C:\\Users\\bened\\Documents\\GitHub\\TTOS_1-0\\kernel\\include\\ttos/abi/win.h"
+# 108 "C:\\Users\\bened\\Documents\\GitHub\\TTOS_1-0\\kernel\\include\\ttos/abi/win.h"
 typedef struct ttos_event {
     uint32_t type;
     uint16_t buttons;
@@ -217725,7 +219302,7 @@ _Static_assert(sizeof(ttos_event_t) == 32, "ttos_event_t must be 32 bytes");
 # 1 "C:\\Users\\bened\\Documents\\GitHub\\TTOS_1-0\\kernel\\include\\ttos/abi/caps.h" 1
 # 27 "C:\\Users\\bened\\Documents\\GitHub\\TTOS_1-0\\userspace\\libttos\\include\\ttos.h" 2
 # 1 "C:\\Users\\bened\\Documents\\GitHub\\TTOS_1-0\\kernel\\include\\ttos/abi/net.h" 1
-# 55 "C:\\Users\\bened\\Documents\\GitHub\\TTOS_1-0\\kernel\\include\\ttos/abi/net.h"
+# 56 "C:\\Users\\bened\\Documents\\GitHub\\TTOS_1-0\\kernel\\include\\ttos/abi/net.h"
 typedef struct ttos_sockaddr {
     uint8_t addr[4];
     uint16_t port;
@@ -217776,7 +219353,267 @@ typedef struct ttos_net_conn {
     char app[32];
 } ttos_net_conn_t;
 _Static_assert(sizeof(ttos_net_conn_t) == 72, "ttos_net_conn_t must be 72 bytes");
+# 118 "C:\\Users\\bened\\Documents\\GitHub\\TTOS_1-0\\kernel\\include\\ttos/abi/net.h"
+typedef struct ttos_poll_item {
+    int64_t handle;
+    uint16_t kind;
+    uint16_t events;
+    uint16_t revents;
+    uint16_t _pad;
+} ttos_poll_item_t;
+_Static_assert(sizeof(ttos_poll_item_t) == 16, "ttos_poll_item_t must be 16 bytes");
+# 147 "C:\\Users\\bened\\Documents\\GitHub\\TTOS_1-0\\kernel\\include\\ttos/abi/net.h"
+typedef struct ttos_capture_filter {
+    uint8_t proto;
+    uint8_t has_addr;
+    uint16_t port;
+    uint8_t addr[4];
+} ttos_capture_filter_t;
+_Static_assert(sizeof(ttos_capture_filter_t) == 8, "ttos_capture_filter_t must be 8 bytes");
+
+
+
+typedef struct ttos_capture_meta {
+    uint32_t seq;
+    uint32_t len;
+    uint64_t time_ms;
+    uint8_t dir;
+    uint8_t proto;
+    uint8_t verdict;
+    uint8_t _pad;
+    uint8_t src_addr[4];
+    uint8_t dst_addr[4];
+    uint16_t src_port;
+    uint16_t dst_port;
+} ttos_capture_meta_t;
+_Static_assert(sizeof(ttos_capture_meta_t) == 32, "ttos_capture_meta_t must be 32 bytes");
+
+typedef struct ttos_scan_req {
+    uint8_t first_addr[4];
+    uint16_t host_count;
+    uint8_t mode;
+    uint8_t parallel;
+    uint16_t timeout_ms;
+    uint8_t range_count;
+    uint8_t grab_banner;
+    uint16_t port_lo[8];
+    uint16_t port_hi[8];
+} ttos_scan_req_t;
+_Static_assert(sizeof(ttos_scan_req_t) == 44, "ttos_scan_req_t must be 44 bytes");
+
+typedef struct ttos_scan_status {
+    uint8_t running;
+    uint8_t _pad[3];
+    uint32_t probes_total;
+    uint32_t probes_done;
+    uint32_t open_count;
+} ttos_scan_status_t;
+_Static_assert(sizeof(ttos_scan_status_t) == 16, "ttos_scan_status_t must be 16 bytes");
+
+typedef struct ttos_scan_result {
+    uint8_t addr[4];
+    uint16_t port;
+    uint8_t state;
+    uint8_t banner_len;
+    uint32_t rtt_ms;
+    char banner[64];
+} ttos_scan_result_t;
+_Static_assert(sizeof(ttos_scan_result_t) == 76, "ttos_scan_result_t must be 76 bytes");
+
+typedef struct ttos_fw_rule {
+    uint32_t id;
+    uint8_t dir;
+    uint8_t action;
+    uint8_t proto;
+    uint8_t flags;
+    uint16_t port;
+    uint16_t _pad1;
+    uint32_t pid;
+    char app[32];
+    uint64_t hits;
+} ttos_fw_rule_t;
+_Static_assert(sizeof(ttos_fw_rule_t) == 56, "ttos_fw_rule_t must be 56 bytes");
+
+typedef struct ttos_fw_event {
+    uint64_t time_ms;
+    uint8_t dir;
+    uint8_t proto;
+    uint8_t reason;
+    uint8_t _pad;
+    uint8_t remote_addr[4];
+    uint16_t remote_port;
+    uint16_t local_port;
+    uint32_t pid;
+    char app[32];
+} ttos_fw_event_t;
+_Static_assert(sizeof(ttos_fw_event_t) == 56, "ttos_fw_event_t must be 56 bytes");
 # 28 "C:\\Users\\bened\\Documents\\GitHub\\TTOS_1-0\\userspace\\libttos\\include\\ttos.h" 2
+# 1 "C:\\Users\\bened\\Documents\\GitHub\\TTOS_1-0\\kernel\\include\\ttos/abi/ai.h" 1
+# 53 "C:\\Users\\bened\\Documents\\GitHub\\TTOS_1-0\\kernel\\include\\ttos/abi/ai.h"
+typedef struct ttos_ai_params {
+    uint32_t route;
+    uint32_t max_tokens;
+    uint32_t temperature_milli;
+    uint32_t top_p_milli;
+    uint64_t seed;
+    char model[24u];
+} ttos_ai_params_t;
+_Static_assert(sizeof(ttos_ai_params_t) == 48, "ttos_ai_params_t must be 48 bytes");
+
+typedef struct ttos_ai_job {
+    int32_t id;
+    uint32_t prompt_len;
+    ttos_ai_params_t params;
+} ttos_ai_job_t;
+_Static_assert(sizeof(ttos_ai_job_t) == 56, "ttos_ai_job_t must be 56 bytes");
+
+typedef struct ttos_ai_info {
+    uint8_t route;
+    uint8_t route_source;
+    uint8_t local_state;
+    uint8_t host_state;
+    uint8_t stealth;
+    uint8_t route_saved;
+    uint8_t _pad[2];
+    uint32_t local_requests;
+    uint32_t local_tok_s_x10;
+    char local_model[24u];
+    char host_model[48];
+} ttos_ai_info_t;
+_Static_assert(sizeof(ttos_ai_info_t) == 88, "ttos_ai_info_t must be 88 bytes");
+# 29 "C:\\Users\\bened\\Documents\\GitHub\\TTOS_1-0\\userspace\\libttos\\include\\ttos.h" 2
+# 1 "C:\\Users\\bened\\Documents\\GitHub\\TTOS_1-0\\kernel\\include\\ttos/abi/sys.h" 1
+# 31 "C:\\Users\\bened\\Documents\\GitHub\\TTOS_1-0\\kernel\\include\\ttos/abi/sys.h"
+typedef struct ttos_desk_launch {
+    char app_id[16];
+    char path[256];
+} ttos_desk_launch_t;
+_Static_assert(sizeof(ttos_desk_launch_t) == 272, "ttos_desk_launch_t must be 272 bytes");
+
+typedef struct ttos_win_list_entry {
+    uint32_t id;
+    uint32_t owner_pid;
+    char title[64];
+    char app_id[16];
+    uint8_t focused;
+    uint8_t minimized;
+    uint8_t _pad[6];
+} ttos_win_list_entry_t;
+_Static_assert(sizeof(ttos_win_list_entry_t) == 96, "ttos_win_list_entry_t must be 96 bytes");
+
+typedef struct ttos_wm_perf {
+    uint64_t frames;
+    uint32_t fps;
+    uint32_t frame_us_avg;
+    uint32_t frame_us_max;
+    uint32_t idle_ticks;
+} ttos_wm_perf_t;
+_Static_assert(sizeof(ttos_wm_perf_t) == 24, "ttos_wm_perf_t must be 24 bytes");
+# 69 "C:\\Users\\bened\\Documents\\GitHub\\TTOS_1-0\\kernel\\include\\ttos/abi/sys.h"
+typedef struct ttos_fs_stats {
+    uint64_t total_blocks;
+    uint64_t used_blocks;
+    uint64_t free_blocks;
+    uint64_t inode_count;
+    uint64_t used_inodes;
+    uint64_t verified_reads;
+    uint64_t encrypted_writes;
+    uint8_t stealth_mode;
+    uint8_t unlocked;
+    uint8_t _pad[6];
+} ttos_fs_stats_t;
+_Static_assert(sizeof(ttos_fs_stats_t) == 64, "ttos_fs_stats_t must be 64 bytes");
+
+
+
+
+
+
+typedef struct ttos_sb_entry {
+    char app[32];
+    char path[256];
+    uint8_t elf_sha256[32];
+    uint64_t allow;
+    uint64_t deny;
+    uint64_t updated;
+} ttos_sb_entry_t;
+_Static_assert(sizeof(ttos_sb_entry_t) == 344, "ttos_sb_entry_t must be 344 bytes");
+# 108 "C:\\Users\\bened\\Documents\\GitHub\\TTOS_1-0\\kernel\\include\\ttos/abi/sys.h"
+typedef struct ttos_app_entry {
+    char id[16];
+    char title[32];
+    uint32_t pid;
+    uint32_t flags;
+    uint32_t color;
+    uint32_t _pad;
+} ttos_app_entry_t;
+_Static_assert(sizeof(ttos_app_entry_t) == 64, "ttos_app_entry_t must be 64 bytes");
+# 132 "C:\\Users\\bened\\Documents\\GitHub\\TTOS_1-0\\kernel\\include\\ttos/abi/sys.h"
+typedef struct ttos_desk_handoff {
+    char app_id[16];
+    uint32_t kind;
+    uint32_t flags;
+    uint32_t text_len;
+    uint32_t split;
+    ttos_ai_params_t params;
+    uint32_t from_pid;
+    uint8_t _pad[12];
+    char text[4352u];
+} ttos_desk_handoff_t;
+_Static_assert(sizeof(ttos_desk_handoff_t) == 4448, "ttos_desk_handoff_t must be 4448 bytes");
+# 162 "C:\\Users\\bened\\Documents\\GitHub\\TTOS_1-0\\kernel\\include\\ttos/abi/sys.h"
+typedef struct ttos_ipcfg {
+    uint8_t mode;
+    uint8_t prefix_len;
+    uint8_t persist;
+    uint8_t source;
+    uint8_t ip[4];
+    uint8_t gateway[4];
+    uint8_t dns[4];
+} ttos_ipcfg_t;
+_Static_assert(sizeof(ttos_ipcfg_t) == 16, "ttos_ipcfg_t must be 16 bytes");
+
+typedef struct ttos_sysconfig {
+    uint8_t dark;
+    uint8_t kbd_layout;
+    uint8_t release;
+    uint8_t stealth;
+    uint8_t ttfs_unlocked;
+    uint8_t acpi;
+    uint8_t killswitch;
+    uint8_t ai_route;
+    uint32_t spec_rev;
+    uint32_t _pad;
+    ttos_ipcfg_t ipcfg;
+    char version[16];
+} ttos_sysconfig_t;
+_Static_assert(sizeof(ttos_sysconfig_t) == 48, "ttos_sysconfig_t must be 48 bytes");
+
+
+
+
+typedef struct ttos_ai_model {
+    char name[24u];
+    uint32_t flags;
+    uint32_t size_kib;
+} ttos_ai_model_t;
+_Static_assert(sizeof(ttos_ai_model_t) == 32, "ttos_ai_model_t must be 32 bytes");
+
+
+
+
+
+
+
+typedef struct ttos_proc_caps {
+    uint32_t pid;
+    uint32_t _pad;
+    uint64_t declared;
+    uint64_t granted;
+    uint64_t denied;
+} ttos_proc_caps_t;
+_Static_assert(sizeof(ttos_proc_caps_t) == 32, "ttos_proc_caps_t must be 32 bytes");
+# 30 "C:\\Users\\bened\\Documents\\GitHub\\TTOS_1-0\\userspace\\libttos\\include\\ttos.h" 2
 
 
 
@@ -217843,6 +219680,59 @@ int64_t ttos_net_killswitch(uint32_t on);
 int64_t ttos_ai_ask(const char* prompt, size_t len, char* out, size_t cap, int64_t timeout_ms);
 
 
+int64_t ttos_clipboard_get(char* buf, size_t cap);
+int64_t ttos_clipboard_set(const char* data, size_t len);
+int64_t ttos_clipboard_clear(void);
+
+
+
+int64_t ttos_map_file(const char* path, const void** out_data, uint64_t* out_size);
+void ttos_ai_params_init(ttos_ai_params_t* p);
+int64_t ttos_ai_submit(const ttos_ai_params_t* p_or_null, const char* prompt, size_t len,
+                       int64_t timeout_ms);
+int64_t ttos_ai_read(int64_t id, char* buf, size_t cap, int64_t timeout_ms);
+int64_t ttos_ai_cancel(int64_t id);
+int64_t ttos_ai_info(ttos_ai_info_t* out);
+
+int64_t ttos_ai_serve_ready(const char* model);
+int64_t ttos_ai_serve_take(ttos_ai_job_t* job, char* prompt, size_t cap, int64_t timeout_ms);
+int64_t ttos_ai_serve_emit(int64_t id, const char* data, size_t len);
+int64_t ttos_ai_serve_done(int64_t id, const char* error_or_null);
+
+
+int64_t ttos_net_poll(ttos_poll_item_t* items, size_t n, int64_t timeout_ms);
+int64_t ttos_net_cap_start(const ttos_capture_filter_t* filter_or_null);
+int64_t ttos_net_cap_read(uint32_t after_seq, void* buf, size_t len);
+int64_t ttos_net_cap_stop(uint32_t flags);
+int64_t ttos_net_scan_start(const ttos_scan_req_t* req);
+int64_t ttos_net_scan_status(ttos_scan_status_t* out_or_null, uint32_t flags);
+int64_t ttos_net_scan_results(ttos_scan_result_t* out, size_t start, size_t max);
+int64_t ttos_net_fw_list(uint32_t what, void* out, size_t max);
+int64_t ttos_net_fw_add(const ttos_fw_rule_t* rule);
+int64_t ttos_net_fw_remove(uint32_t rule_id);
+int64_t ttos_sb_db_list(ttos_sb_entry_t* out, size_t max);
+int64_t ttos_sb_db_set(const ttos_sb_entry_t* entry);
+int64_t ttos_sb_db_remove(const char* path_or_null);
+int64_t ttos_power(uint32_t action);
+int64_t ttos_desk_notify(uint32_t level, const char* text);
+int64_t ttos_desk_launch(const char* app_id, const char* path_or_null);
+int64_t ttos_desk_open_path(const char* path);
+int64_t ttos_desk_take_path(char* buf, size_t cap);
+int64_t ttos_desk_list_windows(ttos_win_list_entry_t* out, size_t max);
+int64_t ttos_desk_close_window(uint32_t win_id);
+int64_t ttos_desk_perf(ttos_wm_perf_t* out);
+int64_t ttos_desk_unlock_dialog(void);
+int64_t ttos_fs_ctl(uint32_t op, void* buf, size_t len);
+
+
+int64_t ttos_sys_config(uint32_t op, int64_t arg, void* buf, size_t len);
+int64_t ttos_cfg_get(ttos_sysconfig_t* out);
+int64_t ttos_net_admin(uint32_t op, int64_t arg, void* buf, size_t len);
+int64_t ttos_desk_list_apps(ttos_app_entry_t* out, size_t max);
+int64_t ttos_desk_handoff(const ttos_desk_handoff_t* h);
+int64_t ttos_desk_take_handoff(ttos_desk_handoff_t* out);
+
+
 int64_t ttos_net_parse_ipv4(const char* s, uint8_t out[4]);
 size_t ttos_net_format_ipv4(const uint8_t addr[4], char* out, size_t cap);
 
@@ -217885,7 +219775,7 @@ int snprintf(char* buf, size_t cap, const char* fmt, ...);
 int vsnprintf(char* buf, size_t cap, const char* fmt, va_list ap);
 int puts(const char* s);
 int putchar(int c);
-# 16 "C:\\Users\\bened\\Documents\\GitHub\\TTOS_1-0\\userspace\\runtimes\\micropython\\port\\modtt_ui.c" 2
+# 25 "C:\\Users\\bened\\Documents\\GitHub\\TTOS_1-0\\userspace\\runtimes\\micropython\\port\\modtt_ui.c" 2
 # 1 "C:\\Users\\bened\\Documents\\GitHub\\TTOS_1-0\\userspace\\tt_ui\\include\\tt_ui.h" 1
 # 67 "C:\\Users\\bened\\Documents\\GitHub\\TTOS_1-0\\userspace\\tt_ui\\include\\tt_ui.h"
 typedef struct ttui_window ttui_window_t;
@@ -217962,6 +219852,17 @@ int64_t ttui_focus(ttui_window_t* win, ttui_id_t id);
 
 
 
+int64_t ttui_copy(ttui_window_t* win, ttui_id_t id);
+
+int64_t ttui_cut(ttui_window_t* win, ttui_id_t id);
+
+int64_t ttui_paste(ttui_window_t* win, ttui_id_t id);
+int64_t ttui_clipboard_set(const char* text, size_t len);
+
+int64_t ttui_clipboard_get(char* buf, size_t cap);
+
+
+
 int64_t ttui_canvas_clear(ttui_window_t* win, ttui_id_t id, uint32_t rgb);
 int64_t ttui_canvas_pixel(ttui_window_t* win, ttui_id_t id, int32_t x, int32_t y, uint32_t rgb);
 int64_t ttui_canvas_rect(ttui_window_t* win, ttui_id_t id, int32_t x, int32_t y, int32_t w, int32_t h,
@@ -217980,7 +219881,95 @@ int64_t ttui_run(ttui_window_t* win);
 
 
 int64_t ttui_pump(int64_t timeout_ms);
-# 17 "C:\\Users\\bened\\Documents\\GitHub\\TTOS_1-0\\userspace\\runtimes\\micropython\\port\\modtt_ui.c" 2
+# 195 "C:\\Users\\bened\\Documents\\GitHub\\TTOS_1-0\\userspace\\tt_ui\\include\\tt_ui.h"
+typedef void (*ttui_list_fn)(ttui_window_t* win, ttui_id_t id, int32_t row, void* user);
+typedef void (*ttui_menu_fn)(ttui_window_t* win, int32_t item, void* user);
+typedef void (*ttui_text_fn)(ttui_window_t* win, const char* text_or_null, void* user);
+typedef void (*ttui_choice_fn)(ttui_window_t* win, int32_t button, void* user);
+typedef void (*ttui_resize_fn)(ttui_window_t* win, int32_t width, int32_t height, void* user);
+
+
+ttui_window_t* ttui_window_create_ex(const char* title, int32_t width, int32_t height, uint32_t flags);
+int64_t ttui_on_resize(ttui_window_t* win, ttui_resize_fn fn, void* user);
+int64_t ttui_set_rect(ttui_window_t* win, ttui_id_t id, int32_t x, int32_t y, int32_t w, int32_t h);
+int64_t ttui_set_anchor(ttui_window_t* win, ttui_id_t id, uint32_t anchors);
+
+int64_t ttui_set_parent(ttui_window_t* win, ttui_id_t id, ttui_id_t parent, int32_t page);
+
+
+ttui_id_t ttui_add_list(ttui_window_t* win, int32_t x, int32_t y, int32_t width, int32_t height,
+                        ttui_list_fn on_select, ttui_list_fn on_activate, void* user);
+int64_t ttui_list_set_columns(ttui_window_t* win, ttui_id_t id, const char* const* titles,
+                                const int32_t* widths, int32_t count);
+int64_t ttui_list_add_row(ttui_window_t* win, ttui_id_t id, const char* const* cells, int64_t data);
+int64_t ttui_list_set_cell(ttui_window_t* win, ttui_id_t id, int32_t row, int32_t col, const char* text);
+int64_t ttui_list_get_cell(const ttui_window_t* win, ttui_id_t id, int32_t row, int32_t col,
+                             char* buf, size_t cap);
+int64_t ttui_list_get_data(const ttui_window_t* win, ttui_id_t id, int32_t row, int64_t* out);
+int64_t ttui_list_remove_row(ttui_window_t* win, ttui_id_t id, int32_t row);
+int64_t ttui_list_clear(ttui_window_t* win, ttui_id_t id);
+int64_t ttui_list_count(const ttui_window_t* win, ttui_id_t id);
+int64_t ttui_list_selected(const ttui_window_t* win, ttui_id_t id);
+int64_t ttui_list_select(ttui_window_t* win, ttui_id_t id, int32_t row);
+int64_t ttui_list_sort(ttui_window_t* win, ttui_id_t id, int32_t col, _Bool ascending);
+int64_t ttui_list_on_context(ttui_window_t* win, ttui_id_t id, ttui_list_fn fn, void* user);
+
+
+ttui_id_t ttui_add_tabs(ttui_window_t* win, int32_t x, int32_t y, int32_t width, int32_t height,
+                        const char* const* labels, int32_t count, ttui_event_fn on_change, void* user);
+ttui_id_t ttui_add_scroll(ttui_window_t* win, int32_t x, int32_t y, int32_t width, int32_t height);
+int64_t ttui_scroll_set_content(ttui_window_t* win, ttui_id_t id, int32_t content_height);
+int64_t ttui_scroll_to(ttui_window_t* win, ttui_id_t id, int32_t offset);
+
+
+int64_t ttui_popup_menu(ttui_window_t* win, int32_t x, int32_t y, const char* const* items,
+                          int32_t count, ttui_menu_fn on_pick, void* user);
+ttui_id_t ttui_add_menu_button(ttui_window_t* win, const char* text, int32_t x, int32_t y, int32_t width,
+                               const char* const* items, int32_t count, ttui_menu_fn on_pick, void* user);
+
+
+int64_t ttui_file_dialog(ttui_window_t* win, int mode, const char* title, const char* start_dir,
+                           const char* extensions_or_null, ttui_text_fn on_done, void* user);
+int64_t ttui_confirm(ttui_window_t* win, const char* title, const char* text,
+                       const char* const* buttons, int32_t count, ttui_choice_fn on_done, void* user);
+int64_t ttui_input_dialog(ttui_window_t* win, const char* title, const char* label,
+                            const char* initial, ttui_text_fn on_done, void* user);
+
+
+int64_t ttui_get_selection(const ttui_window_t* win, ttui_id_t id, size_t* start, size_t* end);
+int64_t ttui_set_selection(ttui_window_t* win, ttui_id_t id, size_t start, size_t end);
+
+
+size_t ttui_poll_items(ttos_poll_item_t* out, size_t max);
+int64_t ttui_next_timer_ms(void);
+# 283 "C:\\Users\\bened\\Documents\\GitHub\\TTOS_1-0\\userspace\\tt_ui\\include\\tt_ui.h"
+typedef void (*ttui_highlight_fn)(const char* line, size_t len, uint8_t* classes, void* user);
+
+typedef void (*ttui_watch_fn)(int32_t watch_id, uint32_t revents, void* user);
+
+
+ttui_id_t ttui_add_editor(ttui_window_t* win, int32_t x, int32_t y, int32_t width, int32_t height,
+                          uint32_t flags, ttui_event_fn on_change, void* user);
+int64_t ttui_editor_set_text(ttui_window_t* win, ttui_id_t id, const char* text, size_t len);
+int64_t ttui_editor_get_text(const ttui_window_t* win, ttui_id_t id, char* buf, size_t cap);
+int64_t ttui_editor_insert(ttui_window_t* win, ttui_id_t id, const char* text, size_t len);
+int64_t ttui_editor_set_cursor(ttui_window_t* win, ttui_id_t id, int32_t line, int32_t col);
+int64_t ttui_editor_get_cursor(const ttui_window_t* win, ttui_id_t id, int32_t* line, int32_t* col);
+int64_t ttui_editor_line_count(const ttui_window_t* win, ttui_id_t id);
+int64_t ttui_editor_set_flags(ttui_window_t* win, ttui_id_t id, uint32_t flags);
+int64_t ttui_editor_set_language(ttui_window_t* win, ttui_id_t id, uint32_t lang);
+int64_t ttui_editor_set_highlighter(ttui_window_t* win, ttui_id_t id, ttui_highlight_fn fn, void* user);
+int64_t ttui_editor_modified(const ttui_window_t* win, ttui_id_t id);
+int64_t ttui_editor_set_modified(ttui_window_t* win, ttui_id_t id, _Bool modified);
+int64_t ttui_editor_scroll_to_end(ttui_window_t* win, ttui_id_t id);
+
+
+int64_t ttui_highlight_line(uint32_t lang, const char* line, size_t len, uint8_t* classes);
+
+
+int32_t ttui_watch(uint32_t kind, int64_t handle, uint32_t events, ttui_watch_fn fn, void* user);
+int64_t ttui_unwatch(int32_t watch_id);
+# 26 "C:\\Users\\bened\\Documents\\GitHub\\TTOS_1-0\\userspace\\runtimes\\micropython\\port\\modtt_ui.c" 2
 
 # 1 "C:\\Users\\bened\\Documents\\GitHub\\TTOS_1-0\\userspace\\runtimes\\micropython\\upstream\\py/mphal.h" 1
 # 30 "C:\\Users\\bened\\Documents\\GitHub\\TTOS_1-0\\userspace\\runtimes\\micropython\\upstream\\py/mphal.h"
@@ -219172,7 +221161,7 @@ mp_uint_t mp_hal_ticks_cpu(void);
 
 
 uint64_t mp_hal_time_ns(void);
-# 19 "C:\\Users\\bened\\Documents\\GitHub\\TTOS_1-0\\userspace\\runtimes\\micropython\\port\\modtt_ui.c" 2
+# 28 "C:\\Users\\bened\\Documents\\GitHub\\TTOS_1-0\\userspace\\runtimes\\micropython\\port\\modtt_ui.c" 2
 # 1 "C:\\Users\\bened\\Documents\\GitHub\\TTOS_1-0\\userspace\\runtimes\\micropython\\upstream\\py/mpstate.h" 1
 # 32 "C:\\Users\\bened\\Documents\\GitHub\\TTOS_1-0\\userspace\\runtimes\\micropython\\upstream\\py/mpstate.h"
 # 1 "C:\\Users\\bened\\Documents\\GitHub\\TTOS_1-0\\userspace\\runtimes\\micropython\\upstream\\py/mpthread.h" 1
@@ -219429,7 +221418,7 @@ typedef struct _mp_state_ctx_t {
 } mp_state_ctx_t;
 
 extern mp_state_ctx_t mp_state_ctx;
-# 20 "C:\\Users\\bened\\Documents\\GitHub\\TTOS_1-0\\userspace\\runtimes\\micropython\\port\\modtt_ui.c" 2
+# 29 "C:\\Users\\bened\\Documents\\GitHub\\TTOS_1-0\\userspace\\runtimes\\micropython\\port\\modtt_ui.c" 2
 
 
 
@@ -219507,7 +221496,7 @@ extern const mp_obj_dict_t mp_obj_bytearray_locals_dict;
 
 
 extern const mp_obj_dict_t mp_obj_array_locals_dict;
-# 24 "C:\\Users\\bened\\Documents\\GitHub\\TTOS_1-0\\userspace\\runtimes\\micropython\\port\\modtt_ui.c" 2
+# 33 "C:\\Users\\bened\\Documents\\GitHub\\TTOS_1-0\\userspace\\runtimes\\micropython\\port\\modtt_ui.c" 2
 # 1 "C:\\Users\\bened\\Documents\\GitHub\\TTOS_1-0\\userspace\\runtimes\\micropython\\upstream\\py/runtime.h" 1
 # 30 "C:\\Users\\bened\\Documents\\GitHub\\TTOS_1-0\\userspace\\runtimes\\micropython\\upstream\\py/runtime.h"
 # 1 "C:\\Users\\bened\\Documents\\GitHub\\TTOS_1-0\\userspace\\runtimes\\micropython\\upstream\\py/pystack.h" 1
@@ -219739,7 +221728,7 @@ __attribute__((noreturn)) void mp_raise_recursion_depth(void);
 int mp_native_type_from_qstr(qstr qst);
 mp_uint_t mp_native_from_obj(mp_obj_t obj, mp_uint_t type);
 mp_obj_t mp_native_to_obj(mp_uint_t val, mp_uint_t type);
-# 25 "C:\\Users\\bened\\Documents\\GitHub\\TTOS_1-0\\userspace\\runtimes\\micropython\\port\\modtt_ui.c" 2
+# 34 "C:\\Users\\bened\\Documents\\GitHub\\TTOS_1-0\\userspace\\runtimes\\micropython\\port\\modtt_ui.c" 2
 
 typedef struct _ttui_py_window_t ttui_py_window_t;
 
@@ -219748,8 +221737,10 @@ struct _ttui_py_window_t {
     ttui_window_t *win;
     mp_obj_t widgets;
     mp_obj_t timers;
+    mp_obj_t extras;
     mp_obj_t on_key_cb;
     mp_obj_t on_close_cb;
+    mp_obj_t on_resize_cb;
     _Bool in_list;
     ttui_py_window_t *next;
 };
@@ -219760,6 +221751,8 @@ typedef struct _ttui_py_widget_t {
     ttui_id_t id;
     int kind;
     mp_obj_t callback;
+    mp_obj_t callback2;
+    mp_obj_t callback3;
 } ttui_py_widget_t;
 
 typedef struct _ttui_py_timer_t {
@@ -219768,6 +221761,16 @@ typedef struct _ttui_py_timer_t {
     int64_t timer_id;
     mp_obj_t callback;
 } ttui_py_timer_t;
+
+
+typedef struct _ttui_py_cb_t {
+    mp_obj_base_t base;
+    ttui_py_window_t *parent;
+    mp_obj_t callback;
+} ttui_py_cb_t;
+
+
+static int g_cb_suppress;
 
 MP_REGISTER_ROOT_POINTER(void *ttui_win_head);
 MP_REGISTER_ROOT_POINTER(mp_obj_t ttui_pending_sysexit);
@@ -219800,6 +221803,7 @@ static void win_list_remove(ttui_py_window_t *w) {
 }
 
 static void close_all_open_windows(void) {
+    ++g_cb_suppress;
     ttui_py_window_t *cur = (ttui_py_window_t *)(mp_state_ctx.vm.ttui_win_head);
     while (cur) {
         ttui_py_window_t *next = cur->next;
@@ -219808,9 +221812,11 @@ static void close_all_open_windows(void) {
         }
         cur = next;
     }
+    --g_cb_suppress;
 }
 
 void mp_ttui_cleanup_all(void) {
+    ++g_cb_suppress;
     ttui_py_window_t *cur = (ttui_py_window_t *)(mp_state_ctx.vm.ttui_win_head);
     (mp_state_ctx.vm.ttui_win_head) = ((void*)0);
     while (cur) {
@@ -219824,6 +221830,7 @@ void mp_ttui_cleanup_all(void) {
         cur = next;
     }
     (mp_state_ctx.vm.ttui_pending_sysexit) = (((mp_obj_t)((void *)0)));
+    --g_cb_suppress;
 }
 
 static void check_rc(int64_t rc) {
@@ -219870,7 +221877,7 @@ static void cb_button_click(ttui_window_t *win, ttui_id_t id, void *user) {
     (void)win;
     (void)id;
     ttui_py_widget_t *w = (ttui_py_widget_t *)user;
-    if (!w || w->callback == ((mp_obj_t)(((0) << 3) | 6))) {
+    if (g_cb_suppress || !w || w->callback == ((mp_obj_t)(((0) << 3) | 6))) {
         return;
     }
     nlr_buf_t nlr;
@@ -219884,7 +221891,7 @@ static void cb_button_click(ttui_window_t *win, ttui_id_t id, void *user) {
 
 static void cb_input_submit(ttui_window_t *win, ttui_id_t id, void *user) {
     ttui_py_widget_t *w = (ttui_py_widget_t *)user;
-    if (!w || w->callback == ((mp_obj_t)(((0) << 3) | 6))) {
+    if (g_cb_suppress || !w || w->callback == ((mp_obj_t)(((0) << 3) | 6))) {
         return;
     }
     char buf[255 + 1];
@@ -219907,7 +221914,7 @@ static void cb_input_submit(ttui_window_t *win, ttui_id_t id, void *user) {
 
 static void cb_checkbox_change(ttui_window_t *win, ttui_id_t id, void *user) {
     ttui_py_widget_t *w = (ttui_py_widget_t *)user;
-    if (!w || w->callback == ((mp_obj_t)(((0) << 3) | 6))) {
+    if (g_cb_suppress || !w || w->callback == ((mp_obj_t)(((0) << 3) | 6))) {
         return;
     }
     int64_t val = ttui_get_value(win, id);
@@ -219927,7 +221934,7 @@ static void cb_canvas_mouse(ttui_window_t *win, ttui_id_t id, const ttos_event_t
     (void)win;
     (void)id;
     ttui_py_widget_t *w = (ttui_py_widget_t *)user;
-    if (!w || !ev || w->callback == ((mp_obj_t)(((0) << 3) | 6))) {
+    if (g_cb_suppress || !w || !ev || w->callback == ((mp_obj_t)(((0) << 3) | 6))) {
         return;
     }
     qstr kind_q = MP_QSTR_move;
@@ -219951,22 +221958,47 @@ static void cb_canvas_mouse(ttui_window_t *win, ttui_id_t id, const ttos_event_t
     }
 }
 
+
+
+static size_t utf8_encode_cp(uint32_t cp, char *out) {
+    if (cp == 0u || (cp >= 0xD800u && cp <= 0xDFFFu) || cp > 0x10FFFFu) {
+        return 0;
+    }
+    if (cp < 0x80u) {
+        out[0] = (char)cp;
+        return 1;
+    }
+    if (cp < 0x800u) {
+        out[0] = (char)(0xC0u | (cp >> 6));
+        out[1] = (char)(0x80u | (cp & 0x3Fu));
+        return 2;
+    }
+    if (cp < 0x10000u) {
+        out[0] = (char)(0xE0u | (cp >> 12));
+        out[1] = (char)(0x80u | ((cp >> 6) & 0x3Fu));
+        out[2] = (char)(0x80u | (cp & 0x3Fu));
+        return 3;
+    }
+    out[0] = (char)(0xF0u | (cp >> 18));
+    out[1] = (char)(0x80u | ((cp >> 12) & 0x3Fu));
+    out[2] = (char)(0x80u | ((cp >> 6) & 0x3Fu));
+    out[3] = (char)(0x80u | (cp & 0x3Fu));
+    return 4;
+}
+
 static void cb_window_key(ttui_window_t *win, const ttos_event_t *ev, void *user) {
     (void)win;
     ttui_py_window_t *pw = (ttui_py_window_t *)user;
-    if (!pw || !ev || pw->on_key_cb == ((mp_obj_t)(((0) << 3) | 6))) {
+    if (g_cb_suppress || !pw || !ev || pw->on_key_cb == ((mp_obj_t)(((0) << 3) | 6))) {
         return;
     }
     nlr_buf_t nlr;
     if (nlr_push(&nlr) == 0) {
-        char ch_buf[1];
-        mp_obj_t ch_obj;
-        if (ev->ch >= 0x20u && ev->ch <= 0x7Eu) {
-            ch_buf[0] = (char)ev->ch;
-            ch_obj = mp_obj_new_str(ch_buf, 1);
-        } else {
-            ch_obj = mp_obj_new_str("", 0);
-        }
+
+
+        char ch_buf[4];
+        const size_t ch_len = utf8_encode_cp(ev->ch, ch_buf);
+        mp_obj_t ch_obj = mp_obj_new_str(ch_buf, ch_len);
         mp_obj_t call_args[3] = {
             mp_obj_new_int_from_uint(ev->key),
             ch_obj,
@@ -219982,7 +222014,7 @@ static void cb_window_key(ttui_window_t *win, const ttos_event_t *ev, void *user
 static _Bool cb_window_close(ttui_window_t *win, void *user) {
     (void)win;
     ttui_py_window_t *pw = (ttui_py_window_t *)user;
-    if (!pw || pw->on_close_cb == ((mp_obj_t)(((0) << 3) | 6))) {
+    if (g_cb_suppress || !pw || pw->on_close_cb == ((mp_obj_t)(((0) << 3) | 6))) {
         return 1;
     }
     _Bool allow_close = 1;
@@ -220003,7 +222035,7 @@ static void cb_timer(ttui_window_t *win, int64_t timer_id, void *user) {
     (void)win;
     (void)timer_id;
     ttui_py_timer_t *pt = (ttui_py_timer_t *)user;
-    if (!pt || pt->callback == ((mp_obj_t)(((0) << 3) | 6))) {
+    if (g_cb_suppress || !pt || pt->callback == ((mp_obj_t)(((0) << 3) | 6))) {
         return;
     }
     nlr_buf_t nlr;
@@ -220017,6 +222049,241 @@ static void cb_timer(ttui_window_t *win, int64_t timer_id, void *user) {
 
 
 
+
+static size_t utf8_cp_to_byte(const char *s, size_t len, mp_int_t cp) {
+    if (cp <= 0) {
+        return 0;
+    }
+    size_t i = 0;
+    mp_int_t n = 0;
+    while (i < len) {
+        if (n == cp) {
+            return i;
+        }
+        ++i;
+        while (i < len && (((uint8_t)s[i]) & 0xC0u) == 0x80u) {
+            ++i;
+        }
+        ++n;
+    }
+    return len;
+}
+
+
+static mp_int_t utf8_byte_to_cp(const char *s, size_t len, size_t off) {
+    if (off > len) {
+        off = len;
+    }
+    mp_int_t n = 0;
+    for (size_t i = 0; i < off; ++i) {
+        if ((((uint8_t)s[i]) & 0xC0u) != 0x80u) {
+            ++n;
+        }
+    }
+    return n;
+}
+
+
+static size_t text_cap_for(int kind) {
+    if (kind == 5) {
+        return (size_t)8192 + 1u;
+    }
+    if (kind == 12) {
+        return (size_t)49152u + 1u;
+    }
+    return (size_t)255 + 1u;
+}
+
+
+
+static char *fetch_text(ttui_window_t *win, const ttui_py_widget_t *w, size_t *len_out, size_t *cap_out) {
+    const size_t cap = text_cap_for(w->kind);
+    char *buf = ((char *)(m_malloc(sizeof(char) * (cap))));
+    int64_t len = ttui_get_text(win, w->id, buf, cap);
+    if (len < 0) {
+        ((void)(cap), m_free(buf));
+        mp_ttos_raise_oserror(len);
+    }
+    size_t actual = (size_t)len;
+    if (actual >= cap) {
+        actual = cap - 1u;
+    }
+    buf[actual] = '\0';
+    *len_out = actual;
+    *cap_out = cap;
+    return buf;
+}
+
+
+
+static size_t str_items(mp_obj_t seq, const char **out, size_t max) {
+    size_t n = 0;
+    mp_obj_t *items = ((void*)0);
+    mp_obj_get_array(seq, &n, &items);
+    if (n > max) {
+        mp_ttos_raise_oserror((-9));
+    }
+    for (size_t i = 0; i < n; ++i) {
+        out[i] = mp_obj_str_get_str(items[i]);
+    }
+    return n;
+}
+
+
+static void extras_remove(ttui_py_window_t *pw, mp_obj_t holder) {
+    if (!pw || pw->extras == (((mp_obj_t)((void *)0)))) {
+        return;
+    }
+    mp_obj_list_t *list = ((void *)(pw->extras));
+    for (size_t i = 0; i < list->len; ++i) {
+        if (list->items[i] == holder) {
+            mp_obj_list_remove(pw->extras, holder);
+            return;
+        }
+    }
+}
+
+
+
+static void call_py_ints(mp_obj_t fn, size_t n, const mp_int_t *vals) {
+    if (g_cb_suppress || fn == (((mp_obj_t)((void *)0))) || fn == ((mp_obj_t)(((0) << 3) | 6))) {
+        return;
+    }
+    nlr_buf_t nlr;
+    if (nlr_push(&nlr) == 0) {
+        mp_obj_t args[2];
+        for (size_t i = 0; i < n && i < 2; ++i) {
+            args[i] = mp_obj_new_int(vals[i]);
+        }
+        mp_call_function_n_kw(fn, n, 0, args);
+        nlr_pop();
+    } else {
+        handle_callback_exception(((mp_obj_t)(nlr.ret_val)));
+    }
+}
+
+static void cb_list_select(ttui_window_t *win, ttui_id_t id, int32_t row, void *user) {
+    (void)win;
+    (void)id;
+    ttui_py_widget_t *w = (ttui_py_widget_t *)user;
+    if (w) {
+        mp_int_t v = row;
+        call_py_ints(w->callback, 1, &v);
+    }
+}
+
+static void cb_list_activate(ttui_window_t *win, ttui_id_t id, int32_t row, void *user) {
+    (void)win;
+    (void)id;
+    ttui_py_widget_t *w = (ttui_py_widget_t *)user;
+    if (w) {
+        mp_int_t v = row;
+        call_py_ints(w->callback2, 1, &v);
+    }
+}
+
+static void cb_list_context(ttui_window_t *win, ttui_id_t id, int32_t row, void *user) {
+    (void)win;
+    (void)id;
+    ttui_py_widget_t *w = (ttui_py_widget_t *)user;
+    if (w) {
+        mp_int_t v = row;
+        call_py_ints(w->callback3, 1, &v);
+    }
+}
+
+
+static void cb_tabs_change(ttui_window_t *win, ttui_id_t id, void *user) {
+    ttui_py_widget_t *w = (ttui_py_widget_t *)user;
+    if (!w) {
+        return;
+    }
+    int64_t v = ttui_get_value(win, id);
+    if (v < 0) {
+        return;
+    }
+    mp_int_t iv = (mp_int_t)v;
+    call_py_ints(w->callback, 1, &iv);
+}
+
+
+static void cb_editor_change(ttui_window_t *win, ttui_id_t id, void *user) {
+    (void)win;
+    (void)id;
+    ttui_py_widget_t *w = (ttui_py_widget_t *)user;
+    if (w) {
+        call_py_ints(w->callback, 0, ((void*)0));
+    }
+}
+
+
+static void cb_menu_button_pick(ttui_window_t *win, int32_t item, void *user) {
+    (void)win;
+    ttui_py_widget_t *w = (ttui_py_widget_t *)user;
+    if (w) {
+        mp_int_t v = item;
+        call_py_ints(w->callback, 1, &v);
+    }
+}
+
+
+static void cb_popup_pick(ttui_window_t *win, int32_t item, void *user) {
+    (void)win;
+    ttui_py_cb_t *h = (ttui_py_cb_t *)user;
+    if (!h) {
+        return;
+    }
+    mp_int_t v = item;
+    call_py_ints(h->callback, 1, &v);
+    extras_remove(h->parent, ((mp_obj_t)(h)));
+}
+
+static void cb_choice_done(ttui_window_t *win, int32_t button, void *user) {
+    (void)win;
+    ttui_py_cb_t *h = (ttui_py_cb_t *)user;
+    if (!h) {
+        return;
+    }
+    mp_int_t v = button;
+    call_py_ints(h->callback, 1, &v);
+    extras_remove(h->parent, ((mp_obj_t)(h)));
+}
+
+
+static void cb_text_done(ttui_window_t *win, const char *text_or_null, void *user) {
+    (void)win;
+    ttui_py_cb_t *h = (ttui_py_cb_t *)user;
+    if (!h) {
+        return;
+    }
+    if (!g_cb_suppress && h->callback != ((mp_obj_t)(((0) << 3) | 6))) {
+        nlr_buf_t nlr;
+        if (nlr_push(&nlr) == 0) {
+            mp_obj_t arg = ((mp_obj_t)(((0) << 3) | 6));
+            if (text_or_null) {
+                arg = mp_ttos_new_str_lossy((const uint8_t *)text_or_null, strlen(text_or_null));
+            }
+            mp_call_function_1(h->callback, arg);
+            nlr_pop();
+        } else {
+            handle_callback_exception(((mp_obj_t)(nlr.ret_val)));
+        }
+    }
+    extras_remove(h->parent, ((mp_obj_t)(h)));
+}
+
+
+static void cb_window_resize(ttui_window_t *win, int32_t width, int32_t height, void *user) {
+    (void)win;
+    ttui_py_window_t *pw = (ttui_py_window_t *)user;
+    if (pw) {
+        mp_int_t v[2] = { width, height };
+        call_py_ints(pw->on_resize_cb, 2, v);
+    }
+}
+
+
+
 static const mp_obj_type_t ttui_py_timer_type = { .base = { &mp_type_type }, .flags = (0x0000), .name = MP_QSTR_Timer };
 
 
@@ -220024,6 +222291,15 @@ static const mp_obj_type_t ttui_py_timer_type = { .base = { &mp_type_type }, .fl
 
 
 
+static const mp_obj_type_t ttui_py_cb_type = { .base = { &mp_type_type }, .flags = (0x0000), .name = MP_QSTR_Callback };
+
+
+
+
+
+
+
+static const mp_obj_type_t ttui_py_widget_type;
 
 static ttui_window_t *widget_win(const ttui_py_widget_t *w) {
     if (!w || !w->parent || !w->parent->win) {
@@ -220034,6 +222310,13 @@ static ttui_window_t *widget_win(const ttui_py_widget_t *w) {
 
 static mp_obj_t widget_set_text(mp_obj_t self_in, mp_obj_t text_obj) {
     ttui_py_widget_t *w = ((void *)(self_in));
+    if (w->kind == 12) {
+
+        size_t len = 0;
+        const char *data = mp_obj_str_get_data(text_obj, &len);
+        check_rc(ttui_editor_set_text(widget_win(w), w->id, data, len));
+        return ((mp_obj_t)(((0) << 3) | 6));
+    }
     check_rc(ttui_set_text(widget_win(w), w->id, mp_obj_str_get_str(text_obj)));
     return ((mp_obj_t)(((0) << 3) | 6));
 }
@@ -220042,6 +222325,14 @@ static const mp_obj_fun_builtin_fixed_t widget_set_text_obj = {{&mp_type_fun_bui
 static mp_obj_t widget_get_text(mp_obj_t self_in) {
     ttui_py_widget_t *w = ((void *)(self_in));
     ttui_window_t *win = widget_win(w);
+    if (w->kind == 12) {
+        size_t len = 0;
+        size_t ecap = 0;
+        char *ebuf = fetch_text(win, w, &len, &ecap);
+        mp_obj_t res = mp_ttos_new_str_lossy((const uint8_t *)ebuf, len);
+        ((void)(ecap), m_free(ebuf));
+        return res;
+    }
     size_t cap = (w->kind == 5) ? (8192 + 1u) : (255 + 1u);
     char *buf = ((char *)(m_malloc(sizeof(char) * (cap))));
     int64_t len = ttui_get_text(win, w->id, buf, cap);
@@ -220124,6 +222415,120 @@ static mp_obj_t widget_focus(mp_obj_t self_in) {
 }
 static const mp_obj_fun_builtin_fixed_t widget_focus_obj = {{&mp_type_fun_builtin_1}, .fun._1 = widget_focus};
 
+
+static mp_obj_t widget_copy(mp_obj_t self_in) {
+    ttui_py_widget_t *w = ((void *)(self_in));
+    check_rc(ttui_copy(widget_win(w), w->id));
+    return ((mp_obj_t)(((0) << 3) | 6));
+}
+static const mp_obj_fun_builtin_fixed_t widget_copy_obj = {{&mp_type_fun_builtin_1}, .fun._1 = widget_copy};
+
+static mp_obj_t widget_cut(mp_obj_t self_in) {
+    ttui_py_widget_t *w = ((void *)(self_in));
+    check_rc(ttui_cut(widget_win(w), w->id));
+    return ((mp_obj_t)(((0) << 3) | 6));
+}
+static const mp_obj_fun_builtin_fixed_t widget_cut_obj = {{&mp_type_fun_builtin_1}, .fun._1 = widget_cut};
+
+
+static mp_obj_t widget_paste(mp_obj_t self_in) {
+    ttui_py_widget_t *w = ((void *)(self_in));
+    int64_t rc = ttui_paste(widget_win(w), w->id);
+    check_rc(rc);
+    return mp_obj_new_int_from_ll(rc);
+}
+static const mp_obj_fun_builtin_fixed_t widget_paste_obj = {{&mp_type_fun_builtin_1}, .fun._1 = widget_paste};
+
+
+
+static mp_obj_t widget_set_rect(size_t n_args, const mp_obj_t *args) {
+    (void)n_args;
+    ttui_py_widget_t *w = ((void *)(args[0]));
+    check_rc(ttui_set_rect(widget_win(w), w->id, (int32_t)mp_obj_get_int(args[1]),
+                           (int32_t)mp_obj_get_int(args[2]), (int32_t)mp_obj_get_int(args[3]),
+                           (int32_t)mp_obj_get_int(args[4])));
+    return ((mp_obj_t)(((0) << 3) | 6));
+}
+static const mp_obj_fun_builtin_var_t widget_set_rect_obj = {{&mp_type_fun_builtin_var}, ((uint32_t)((((uint32_t)(5)) << 17) | (((uint32_t)(5)) << 1) | ((0) ? 1 : 0))), .fun.var = widget_set_rect};
+
+static mp_obj_t widget_set_anchor(mp_obj_t self_in, mp_obj_t anchors_obj) {
+    ttui_py_widget_t *w = ((void *)(self_in));
+    check_rc(ttui_set_anchor(widget_win(w), w->id, (uint32_t)mp_obj_get_int(anchors_obj)));
+    return ((mp_obj_t)(((0) << 3) | 6));
+}
+static const mp_obj_fun_builtin_fixed_t widget_set_anchor_obj = {{&mp_type_fun_builtin_2}, .fun._2 = widget_set_anchor};
+
+
+
+static mp_obj_t widget_set_parent(size_t n_args, const mp_obj_t *pos_args, mp_map_t *kw_args) {
+    enum { ARG_self, ARG_parent, ARG_page };
+    static const mp_arg_t allowed_args[] = {
+        { MP_QSTR_self, MP_ARG_REQUIRED | MP_ARG_OBJ, { .u_rom_obj = ((mp_obj_t)(((0) << 3) | 6)) } },
+        { MP_QSTR_parent, MP_ARG_REQUIRED | MP_ARG_OBJ, { .u_rom_obj = ((mp_obj_t)(((0) << 3) | 6)) } },
+        { MP_QSTR_page, MP_ARG_INT, { .u_int = 0 } },
+    };
+    mp_arg_val_t args[(sizeof(allowed_args) / sizeof((allowed_args)[0]))];
+    mp_arg_parse_all(n_args, pos_args, kw_args, (sizeof(allowed_args) / sizeof((allowed_args)[0])), allowed_args, args);
+    ttui_py_widget_t *w = ((void *)(args[ARG_self].u_obj));
+    ttui_window_t *win = widget_win(w);
+    ttui_id_t parent_id = 0;
+    mp_obj_t p = args[ARG_parent].u_obj;
+    if (p == ((mp_obj_t)(((0) << 3) | 6)) || ((mp_obj_is_small_int(p) || (mp_obj_is_obj(p) && (((mp_obj_base_t *)((void *)(p)))->type == (&mp_type_int)))) && mp_obj_get_int(p) == 0)) {
+        parent_id = 0;
+    } else if (mp_obj_is_obj(p) && mp_obj_is_subclass_fast(((mp_obj_t)(mp_obj_get_type(p))),
+                                                           ((mp_obj_t)(&ttui_py_widget_type)))) {
+        ttui_py_widget_t *pwid = ((void *)(p));
+        if (pwid->parent != w->parent) {
+            mp_ttos_raise_oserror((-9));
+        }
+        parent_id = pwid->id;
+    } else {
+        mp_raise_TypeError((mp_rom_error_text_t)"parent must be a Widget or None");
+    }
+    int32_t page = (int32_t)args[ARG_page].u_int;
+    check_rc(ttui_set_parent(win, w->id, parent_id, page));
+    return ((mp_obj_t)(((0) << 3) | 6));
+}
+static const mp_obj_fun_builtin_var_t widget_set_parent_obj = {{&mp_type_fun_builtin_var}, ((uint32_t)((((uint32_t)(2)) << 17) | (((uint32_t)((0xffff))) << 1) | ((1) ? 1 : 0))), .fun.kw = widget_set_parent};
+
+
+static mp_obj_t widget_get_selection(mp_obj_t self_in) {
+    ttui_py_widget_t *w = ((void *)(self_in));
+    ttui_window_t *win = widget_win(w);
+    size_t bs = 0;
+    size_t be = 0;
+    check_rc(ttui_get_selection(win, w->id, &bs, &be));
+    size_t len = 0;
+    size_t cap = 0;
+    char *buf = fetch_text(win, w, &len, &cap);
+    mp_int_t cs = utf8_byte_to_cp(buf, len, bs);
+    mp_int_t ce = utf8_byte_to_cp(buf, len, be);
+    ((void)(cap), m_free(buf));
+    mp_obj_t items[2] = { mp_obj_new_int(cs), mp_obj_new_int(ce) };
+    return mp_obj_new_tuple(2, items);
+}
+static const mp_obj_fun_builtin_fixed_t widget_get_selection_obj = {{&mp_type_fun_builtin_1}, .fun._1 = widget_get_selection};
+
+
+static mp_obj_t widget_set_selection(mp_obj_t self_in, mp_obj_t start_obj, mp_obj_t end_obj) {
+    ttui_py_widget_t *w = ((void *)(self_in));
+    ttui_window_t *win = widget_win(w);
+    mp_int_t cs = mp_obj_get_int(start_obj);
+    mp_int_t ce = mp_obj_get_int(end_obj);
+    if (cs < 0 || ce < 0) {
+        mp_ttos_raise_oserror((-9));
+    }
+    size_t len = 0;
+    size_t cap = 0;
+    char *buf = fetch_text(win, w, &len, &cap);
+    size_t bs = utf8_cp_to_byte(buf, len, cs);
+    size_t be = utf8_cp_to_byte(buf, len, ce);
+    ((void)(cap), m_free(buf));
+    check_rc(ttui_set_selection(win, w->id, bs, be));
+    return ((mp_obj_t)(((0) << 3) | 6));
+}
+static const mp_obj_fun_builtin_fixed_t widget_set_selection_obj = {{&mp_type_fun_builtin_3}, .fun._3 = widget_set_selection};
+
 static const mp_rom_map_elem_t ttui_py_widget_locals_table[] = {
     { ((mp_obj_t)((((mp_uint_t)(MP_QSTR_set_text)) << 3) | 2)), (&widget_set_text_obj) },
     { ((mp_obj_t)((((mp_uint_t)(MP_QSTR_get_text)) << 3) | 2)), (&widget_get_text_obj) },
@@ -220136,11 +222541,40 @@ static const mp_rom_map_elem_t ttui_py_widget_locals_table[] = {
     { ((mp_obj_t)((((mp_uint_t)(MP_QSTR_enable)) << 3) | 2)), (&widget_enable_obj) },
     { ((mp_obj_t)((((mp_uint_t)(MP_QSTR_disable)) << 3) | 2)), (&widget_disable_obj) },
     { ((mp_obj_t)((((mp_uint_t)(MP_QSTR_focus)) << 3) | 2)), (&widget_focus_obj) },
+    { ((mp_obj_t)((((mp_uint_t)(MP_QSTR_copy)) << 3) | 2)), (&widget_copy_obj) },
+    { ((mp_obj_t)((((mp_uint_t)(MP_QSTR_cut)) << 3) | 2)), (&widget_cut_obj) },
+    { ((mp_obj_t)((((mp_uint_t)(MP_QSTR_paste)) << 3) | 2)), (&widget_paste_obj) },
+    { ((mp_obj_t)((((mp_uint_t)(MP_QSTR_set_rect)) << 3) | 2)), (&widget_set_rect_obj) },
+    { ((mp_obj_t)((((mp_uint_t)(MP_QSTR_set_anchor)) << 3) | 2)), (&widget_set_anchor_obj) },
+    { ((mp_obj_t)((((mp_uint_t)(MP_QSTR_set_parent)) << 3) | 2)), (&widget_set_parent_obj) },
+    { ((mp_obj_t)((((mp_uint_t)(MP_QSTR_get_selection)) << 3) | 2)), (&widget_get_selection_obj) },
+    { ((mp_obj_t)((((mp_uint_t)(MP_QSTR_set_selection)) << 3) | 2)), (&widget_set_selection_obj) },
 };
 static const mp_obj_dict_t ttui_py_widget_locals_dict = { .base = {&mp_type_dict}, .map = { .all_keys_are_qstrs = 1, .is_fixed = 1, .is_ordered = 1, .used = (sizeof(ttui_py_widget_locals_table) / sizeof((ttui_py_widget_locals_table)[0])), .alloc = (sizeof(ttui_py_widget_locals_table) / sizeof((ttui_py_widget_locals_table)[0])), .table = (mp_map_elem_t *)(mp_rom_map_elem_t *)ttui_py_widget_locals_table, }, };
 
 static const mp_obj_type_t ttui_py_widget_type = { .base = { &mp_type_type }, .flags = (0x0000), .name = MP_QSTR_Widget, .slot_index_locals_dict = 1, .slots = { &ttui_py_widget_locals_dict, } };
-# 433 "C:\\Users\\bened\\Documents\\GitHub\\TTOS_1-0\\userspace\\runtimes\\micropython\\port\\modtt_ui.c"
+# 868 "C:\\Users\\bened\\Documents\\GitHub\\TTOS_1-0\\userspace\\runtimes\\micropython\\port\\modtt_ui.c"
+static void widget_sub_attr(mp_obj_t self_in, qstr attr, mp_obj_t *dest) {
+    if (dest[0] != (((mp_obj_t)((void *)0)))) {
+        return;
+    }
+    const mp_obj_type_t *type = mp_obj_get_type(self_in);
+    mp_map_elem_t *elem = ((void*)0);
+    if (((type)->slot_index_locals_dict)) {
+        elem = mp_map_lookup(&((struct _mp_obj_dict_t *)(type)->slots[(type)->slot_index_locals_dict - 1])->map,
+                             ((mp_obj_t)((((mp_uint_t)(attr)) << 3) | 2)), MP_MAP_LOOKUP);
+    }
+    if (elem == ((void*)0)) {
+        elem = mp_map_lookup((mp_map_t *)&ttui_py_widget_locals_dict.map,
+                             ((mp_obj_t)((((mp_uint_t)(attr)) << 3) | 2)), MP_MAP_LOOKUP);
+    }
+    if (elem != ((void*)0)) {
+        mp_convert_member_lookup(self_in, type, elem->value, dest);
+    }
+}
+
+
+
 static mp_obj_t canvas_clear(size_t n_args, const mp_obj_t *pos_args, mp_map_t *kw_args) {
     enum { ARG_self, ARG_color };
     static const mp_arg_t allowed_args[] = {
@@ -220229,8 +222663,273 @@ static const mp_rom_map_elem_t ttui_py_canvas_locals_table[] = {
 };
 static const mp_obj_dict_t ttui_py_canvas_locals_dict = { .base = {&mp_type_dict}, .map = { .all_keys_are_qstrs = 1, .is_fixed = 1, .is_ordered = 1, .used = (sizeof(ttui_py_canvas_locals_table) / sizeof((ttui_py_canvas_locals_table)[0])), .alloc = (sizeof(ttui_py_canvas_locals_table) / sizeof((ttui_py_canvas_locals_table)[0])), .table = (mp_map_elem_t *)(mp_rom_map_elem_t *)ttui_py_canvas_locals_table, }, };
 
-static const mp_obj_type_t ttui_py_canvas_type = { .base = { &mp_type_type }, .flags = (0x0000), .name = MP_QSTR_Canvas, .slot_index_parent = 1, .slot_index_locals_dict = 2, .slots = { &ttui_py_widget_type, &ttui_py_canvas_locals_dict, } };
-# 531 "C:\\Users\\bened\\Documents\\GitHub\\TTOS_1-0\\userspace\\runtimes\\micropython\\port\\modtt_ui.c"
+static const mp_obj_type_t ttui_py_canvas_type = { .base = { &mp_type_type }, .flags = (0x0000), .name = MP_QSTR_Canvas, .slot_index_parent = 1, .slot_index_attr = 2, .slot_index_locals_dict = 3, .slots = { &ttui_py_widget_type, widget_sub_attr, &ttui_py_canvas_locals_dict, } };
+# 989 "C:\\Users\\bened\\Documents\\GitHub\\TTOS_1-0\\userspace\\runtimes\\micropython\\port\\modtt_ui.c"
+static mp_obj_t list_add_row(size_t n_args, const mp_obj_t *pos_args, mp_map_t *kw_args) {
+    enum { ARG_self, ARG_cells, ARG_data };
+    static const mp_arg_t allowed_args[] = {
+        { MP_QSTR_self, MP_ARG_REQUIRED | MP_ARG_OBJ, { .u_rom_obj = ((mp_obj_t)(((0) << 3) | 6)) } },
+        { MP_QSTR_cells, MP_ARG_REQUIRED | MP_ARG_OBJ, { .u_rom_obj = ((mp_obj_t)(((0) << 3) | 6)) } },
+        { MP_QSTR_data, MP_ARG_OBJ, { .u_rom_obj = ((mp_obj_t)(((0) << 3) | 6)) } },
+    };
+    mp_arg_val_t args[(sizeof(allowed_args) / sizeof((allowed_args)[0]))];
+    mp_arg_parse_all(n_args, pos_args, kw_args, (sizeof(allowed_args) / sizeof((allowed_args)[0])), allowed_args, args);
+    ttui_py_widget_t *w = ((void *)(args[ARG_self].u_obj));
+    ttui_window_t *win = widget_win(w);
+    const char *cells[8];
+    for (size_t i = 0; i < 8; ++i) {
+        cells[i] = ((void*)0);
+    }
+    (void)str_items(args[ARG_cells].u_obj, cells, 8);
+    int64_t data = (args[ARG_data].u_obj == ((mp_obj_t)(((0) << 3) | 6))) ? 0 : (int64_t)mp_obj_get_int(args[ARG_data].u_obj);
+    int64_t row = ttui_list_add_row(win, w->id, cells, data);
+    check_rc(row);
+    return mp_obj_new_int_from_ll(row);
+}
+static const mp_obj_fun_builtin_var_t list_add_row_obj = {{&mp_type_fun_builtin_var}, ((uint32_t)((((uint32_t)(2)) << 17) | (((uint32_t)((0xffff))) << 1) | ((1) ? 1 : 0))), .fun.kw = list_add_row};
+
+static mp_obj_t list_set_cell(size_t n_args, const mp_obj_t *args) {
+    (void)n_args;
+    ttui_py_widget_t *w = ((void *)(args[0]));
+    check_rc(ttui_list_set_cell(widget_win(w), w->id, (int32_t)mp_obj_get_int(args[1]),
+                                (int32_t)mp_obj_get_int(args[2]), mp_obj_str_get_str(args[3])));
+    return ((mp_obj_t)(((0) << 3) | 6));
+}
+static const mp_obj_fun_builtin_var_t list_set_cell_obj = {{&mp_type_fun_builtin_var}, ((uint32_t)((((uint32_t)(4)) << 17) | (((uint32_t)(4)) << 1) | ((0) ? 1 : 0))), .fun.var = list_set_cell};
+
+static mp_obj_t list_get_cell(mp_obj_t self_in, mp_obj_t row_obj, mp_obj_t col_obj) {
+    ttui_py_widget_t *w = ((void *)(self_in));
+    char buf[127 + 1];
+    int64_t len = ttui_list_get_cell(widget_win(w), w->id, (int32_t)mp_obj_get_int(row_obj),
+                                     (int32_t)mp_obj_get_int(col_obj), buf, sizeof(buf));
+    check_rc(len);
+    size_t n = ((size_t)len >= sizeof(buf)) ? sizeof(buf) - 1u : (size_t)len;
+    return mp_ttos_new_str_lossy((const uint8_t *)buf, n);
+}
+static const mp_obj_fun_builtin_fixed_t list_get_cell_obj = {{&mp_type_fun_builtin_3}, .fun._3 = list_get_cell};
+
+static mp_obj_t list_get_data(mp_obj_t self_in, mp_obj_t row_obj) {
+    ttui_py_widget_t *w = ((void *)(self_in));
+    int64_t data = 0;
+    check_rc(ttui_list_get_data(widget_win(w), w->id, (int32_t)mp_obj_get_int(row_obj), &data));
+    return mp_obj_new_int_from_ll(data);
+}
+static const mp_obj_fun_builtin_fixed_t list_get_data_obj = {{&mp_type_fun_builtin_2}, .fun._2 = list_get_data};
+
+static mp_obj_t list_remove_row(mp_obj_t self_in, mp_obj_t row_obj) {
+    ttui_py_widget_t *w = ((void *)(self_in));
+    check_rc(ttui_list_remove_row(widget_win(w), w->id, (int32_t)mp_obj_get_int(row_obj)));
+    return ((mp_obj_t)(((0) << 3) | 6));
+}
+static const mp_obj_fun_builtin_fixed_t list_remove_row_obj = {{&mp_type_fun_builtin_2}, .fun._2 = list_remove_row};
+
+static mp_obj_t list_clear(mp_obj_t self_in) {
+    ttui_py_widget_t *w = ((void *)(self_in));
+    check_rc(ttui_list_clear(widget_win(w), w->id));
+    return ((mp_obj_t)(((0) << 3) | 6));
+}
+static const mp_obj_fun_builtin_fixed_t list_clear_obj = {{&mp_type_fun_builtin_1}, .fun._1 = list_clear};
+
+static mp_obj_t list_count(mp_obj_t self_in) {
+    ttui_py_widget_t *w = ((void *)(self_in));
+    int64_t n = ttui_list_count(widget_win(w), w->id);
+    check_rc(n);
+    return mp_obj_new_int_from_ll(n);
+}
+static const mp_obj_fun_builtin_fixed_t list_count_obj = {{&mp_type_fun_builtin_1}, .fun._1 = list_count};
+
+
+static mp_obj_t list_selected(mp_obj_t self_in) {
+    ttui_py_widget_t *w = ((void *)(self_in));
+    int64_t row = ttui_list_selected(widget_win(w), w->id);
+    if (row == (-2)) {
+        return mp_obj_new_int(-1);
+    }
+    check_rc(row);
+    return mp_obj_new_int_from_ll(row);
+}
+static const mp_obj_fun_builtin_fixed_t list_selected_obj = {{&mp_type_fun_builtin_1}, .fun._1 = list_selected};
+
+
+static mp_obj_t list_select(mp_obj_t self_in, mp_obj_t row_obj) {
+    ttui_py_widget_t *w = ((void *)(self_in));
+    check_rc(ttui_list_select(widget_win(w), w->id, (int32_t)mp_obj_get_int(row_obj)));
+    return ((mp_obj_t)(((0) << 3) | 6));
+}
+static const mp_obj_fun_builtin_fixed_t list_select_obj = {{&mp_type_fun_builtin_2}, .fun._2 = list_select};
+
+
+static mp_obj_t list_sort(size_t n_args, const mp_obj_t *pos_args, mp_map_t *kw_args) {
+    enum { ARG_self, ARG_col, ARG_ascending };
+    static const mp_arg_t allowed_args[] = {
+        { MP_QSTR_self, MP_ARG_REQUIRED | MP_ARG_OBJ, { .u_rom_obj = ((mp_obj_t)(((0) << 3) | 6)) } },
+        { MP_QSTR_col, MP_ARG_REQUIRED | MP_ARG_INT, { .u_int = 0 } },
+        { MP_QSTR_ascending, MP_ARG_BOOL, { .u_bool = 1 } },
+    };
+    mp_arg_val_t args[(sizeof(allowed_args) / sizeof((allowed_args)[0]))];
+    mp_arg_parse_all(n_args, pos_args, kw_args, (sizeof(allowed_args) / sizeof((allowed_args)[0])), allowed_args, args);
+    ttui_py_widget_t *w = ((void *)(args[ARG_self].u_obj));
+    check_rc(ttui_list_sort(widget_win(w), w->id, (int32_t)args[ARG_col].u_int, args[ARG_ascending].u_bool));
+    return ((mp_obj_t)(((0) << 3) | 6));
+}
+static const mp_obj_fun_builtin_var_t list_sort_obj = {{&mp_type_fun_builtin_var}, ((uint32_t)((((uint32_t)(2)) << 17) | (((uint32_t)((0xffff))) << 1) | ((1) ? 1 : 0))), .fun.kw = list_sort};
+
+
+
+static mp_obj_t list_on_select(mp_obj_t self_in, mp_obj_t cb) {
+    ttui_py_widget_t *w = ((void *)(self_in));
+    (void)widget_win(w);
+    w->callback = cb;
+    return ((mp_obj_t)(((0) << 3) | 6));
+}
+static const mp_obj_fun_builtin_fixed_t list_on_select_obj = {{&mp_type_fun_builtin_2}, .fun._2 = list_on_select};
+
+static mp_obj_t list_on_activate(mp_obj_t self_in, mp_obj_t cb) {
+    ttui_py_widget_t *w = ((void *)(self_in));
+    (void)widget_win(w);
+    w->callback2 = cb;
+    return ((mp_obj_t)(((0) << 3) | 6));
+}
+static const mp_obj_fun_builtin_fixed_t list_on_activate_obj = {{&mp_type_fun_builtin_2}, .fun._2 = list_on_activate};
+
+
+static mp_obj_t list_on_context(mp_obj_t self_in, mp_obj_t cb) {
+    ttui_py_widget_t *w = ((void *)(self_in));
+    ttui_window_t *win = widget_win(w);
+    check_rc(ttui_list_on_context(win, w->id, (cb != ((mp_obj_t)(((0) << 3) | 6))) ? cb_list_context : ((void*)0), w));
+    w->callback3 = cb;
+    return ((mp_obj_t)(((0) << 3) | 6));
+}
+static const mp_obj_fun_builtin_fixed_t list_on_context_obj = {{&mp_type_fun_builtin_2}, .fun._2 = list_on_context};
+
+static const mp_rom_map_elem_t ttui_py_list_locals_table[] = {
+    { ((mp_obj_t)((((mp_uint_t)(MP_QSTR_add_row)) << 3) | 2)), (&list_add_row_obj) },
+    { ((mp_obj_t)((((mp_uint_t)(MP_QSTR_set_cell)) << 3) | 2)), (&list_set_cell_obj) },
+    { ((mp_obj_t)((((mp_uint_t)(MP_QSTR_get_cell)) << 3) | 2)), (&list_get_cell_obj) },
+    { ((mp_obj_t)((((mp_uint_t)(MP_QSTR_get_data)) << 3) | 2)), (&list_get_data_obj) },
+    { ((mp_obj_t)((((mp_uint_t)(MP_QSTR_remove_row)) << 3) | 2)), (&list_remove_row_obj) },
+    { ((mp_obj_t)((((mp_uint_t)(MP_QSTR_clear)) << 3) | 2)), (&list_clear_obj) },
+    { ((mp_obj_t)((((mp_uint_t)(MP_QSTR_count)) << 3) | 2)), (&list_count_obj) },
+    { ((mp_obj_t)((((mp_uint_t)(MP_QSTR_selected)) << 3) | 2)), (&list_selected_obj) },
+    { ((mp_obj_t)((((mp_uint_t)(MP_QSTR_select)) << 3) | 2)), (&list_select_obj) },
+    { ((mp_obj_t)((((mp_uint_t)(MP_QSTR_sort)) << 3) | 2)), (&list_sort_obj) },
+    { ((mp_obj_t)((((mp_uint_t)(MP_QSTR_on_select)) << 3) | 2)), (&list_on_select_obj) },
+    { ((mp_obj_t)((((mp_uint_t)(MP_QSTR_on_activate)) << 3) | 2)), (&list_on_activate_obj) },
+    { ((mp_obj_t)((((mp_uint_t)(MP_QSTR_on_context)) << 3) | 2)), (&list_on_context_obj) },
+};
+static const mp_obj_dict_t ttui_py_list_locals_dict = { .base = {&mp_type_dict}, .map = { .all_keys_are_qstrs = 1, .is_fixed = 1, .is_ordered = 1, .used = (sizeof(ttui_py_list_locals_table) / sizeof((ttui_py_list_locals_table)[0])), .alloc = (sizeof(ttui_py_list_locals_table) / sizeof((ttui_py_list_locals_table)[0])), .table = (mp_map_elem_t *)(mp_rom_map_elem_t *)ttui_py_list_locals_table, }, };
+
+static const mp_obj_type_t ttui_py_list_type = { .base = { &mp_type_type }, .flags = (0x0000), .name = MP_QSTR_List, .slot_index_parent = 1, .slot_index_attr = 2, .slot_index_locals_dict = 3, .slots = { &ttui_py_widget_type, widget_sub_attr, &ttui_py_list_locals_dict, } };
+# 1154 "C:\\Users\\bened\\Documents\\GitHub\\TTOS_1-0\\userspace\\runtimes\\micropython\\port\\modtt_ui.c"
+static mp_obj_t scroll_set_content(mp_obj_t self_in, mp_obj_t h_obj) {
+    ttui_py_widget_t *w = ((void *)(self_in));
+    check_rc(ttui_scroll_set_content(widget_win(w), w->id, (int32_t)mp_obj_get_int(h_obj)));
+    return ((mp_obj_t)(((0) << 3) | 6));
+}
+static const mp_obj_fun_builtin_fixed_t scroll_set_content_obj = {{&mp_type_fun_builtin_2}, .fun._2 = scroll_set_content};
+
+static mp_obj_t scroll_scroll_to(mp_obj_t self_in, mp_obj_t off_obj) {
+    ttui_py_widget_t *w = ((void *)(self_in));
+    check_rc(ttui_scroll_to(widget_win(w), w->id, (int32_t)mp_obj_get_int(off_obj)));
+    return ((mp_obj_t)(((0) << 3) | 6));
+}
+static const mp_obj_fun_builtin_fixed_t scroll_scroll_to_obj = {{&mp_type_fun_builtin_2}, .fun._2 = scroll_scroll_to};
+
+static const mp_rom_map_elem_t ttui_py_scroll_locals_table[] = {
+    { ((mp_obj_t)((((mp_uint_t)(MP_QSTR_set_content)) << 3) | 2)), (&scroll_set_content_obj) },
+    { ((mp_obj_t)((((mp_uint_t)(MP_QSTR_scroll_to)) << 3) | 2)), (&scroll_scroll_to_obj) },
+};
+static const mp_obj_dict_t ttui_py_scroll_locals_dict = { .base = {&mp_type_dict}, .map = { .all_keys_are_qstrs = 1, .is_fixed = 1, .is_ordered = 1, .used = (sizeof(ttui_py_scroll_locals_table) / sizeof((ttui_py_scroll_locals_table)[0])), .alloc = (sizeof(ttui_py_scroll_locals_table) / sizeof((ttui_py_scroll_locals_table)[0])), .table = (mp_map_elem_t *)(mp_rom_map_elem_t *)ttui_py_scroll_locals_table, }, };
+
+static const mp_obj_type_t ttui_py_scroll_type = { .base = { &mp_type_type }, .flags = (0x0000), .name = MP_QSTR_Scroll, .slot_index_parent = 1, .slot_index_attr = 2, .slot_index_locals_dict = 3, .slots = { &ttui_py_widget_type, widget_sub_attr, &ttui_py_scroll_locals_dict, } };
+# 1185 "C:\\Users\\bened\\Documents\\GitHub\\TTOS_1-0\\userspace\\runtimes\\micropython\\port\\modtt_ui.c"
+static mp_obj_t editor_insert(mp_obj_t self_in, mp_obj_t text_obj) {
+    ttui_py_widget_t *w = ((void *)(self_in));
+    size_t len = 0;
+    const char *data = mp_obj_str_get_data(text_obj, &len);
+    check_rc(ttui_editor_insert(widget_win(w), w->id, data, len));
+    return ((mp_obj_t)(((0) << 3) | 6));
+}
+static const mp_obj_fun_builtin_fixed_t editor_insert_obj = {{&mp_type_fun_builtin_2}, .fun._2 = editor_insert};
+
+
+static mp_obj_t editor_cursor(mp_obj_t self_in) {
+    ttui_py_widget_t *w = ((void *)(self_in));
+    int32_t line = 0;
+    int32_t col = 0;
+    check_rc(ttui_editor_get_cursor(widget_win(w), w->id, &line, &col));
+    mp_obj_t items[2] = { mp_obj_new_int(line), mp_obj_new_int(col) };
+    return mp_obj_new_tuple(2, items);
+}
+static const mp_obj_fun_builtin_fixed_t editor_cursor_obj = {{&mp_type_fun_builtin_1}, .fun._1 = editor_cursor};
+
+static mp_obj_t editor_set_cursor(mp_obj_t self_in, mp_obj_t line_obj, mp_obj_t col_obj) {
+    ttui_py_widget_t *w = ((void *)(self_in));
+    check_rc(ttui_editor_set_cursor(widget_win(w), w->id, (int32_t)mp_obj_get_int(line_obj),
+                                    (int32_t)mp_obj_get_int(col_obj)));
+    return ((mp_obj_t)(((0) << 3) | 6));
+}
+static const mp_obj_fun_builtin_fixed_t editor_set_cursor_obj = {{&mp_type_fun_builtin_3}, .fun._3 = editor_set_cursor};
+
+static mp_obj_t editor_line_count(mp_obj_t self_in) {
+    ttui_py_widget_t *w = ((void *)(self_in));
+    int64_t n = ttui_editor_line_count(widget_win(w), w->id);
+    check_rc(n);
+    return mp_obj_new_int_from_ll(n);
+}
+static const mp_obj_fun_builtin_fixed_t editor_line_count_obj = {{&mp_type_fun_builtin_1}, .fun._1 = editor_line_count};
+
+static mp_obj_t editor_set_language(mp_obj_t self_in, mp_obj_t lang_obj) {
+    ttui_py_widget_t *w = ((void *)(self_in));
+    check_rc(ttui_editor_set_language(widget_win(w), w->id, (uint32_t)mp_obj_get_int(lang_obj)));
+    return ((mp_obj_t)(((0) << 3) | 6));
+}
+static const mp_obj_fun_builtin_fixed_t editor_set_language_obj = {{&mp_type_fun_builtin_2}, .fun._2 = editor_set_language};
+
+static mp_obj_t editor_set_flags(mp_obj_t self_in, mp_obj_t flags_obj) {
+    ttui_py_widget_t *w = ((void *)(self_in));
+    check_rc(ttui_editor_set_flags(widget_win(w), w->id, (uint32_t)mp_obj_get_int(flags_obj)));
+    return ((mp_obj_t)(((0) << 3) | 6));
+}
+static const mp_obj_fun_builtin_fixed_t editor_set_flags_obj = {{&mp_type_fun_builtin_2}, .fun._2 = editor_set_flags};
+
+static mp_obj_t editor_modified(mp_obj_t self_in) {
+    ttui_py_widget_t *w = ((void *)(self_in));
+    int64_t m = ttui_editor_modified(widget_win(w), w->id);
+    check_rc(m);
+    return mp_obj_new_bool(m != 0);
+}
+static const mp_obj_fun_builtin_fixed_t editor_modified_obj = {{&mp_type_fun_builtin_1}, .fun._1 = editor_modified};
+
+static mp_obj_t editor_set_modified(mp_obj_t self_in, mp_obj_t b_obj) {
+    ttui_py_widget_t *w = ((void *)(self_in));
+    check_rc(ttui_editor_set_modified(widget_win(w), w->id, mp_obj_is_true(b_obj)));
+    return ((mp_obj_t)(((0) << 3) | 6));
+}
+static const mp_obj_fun_builtin_fixed_t editor_set_modified_obj = {{&mp_type_fun_builtin_2}, .fun._2 = editor_set_modified};
+
+static mp_obj_t editor_scroll_to_end(mp_obj_t self_in) {
+    ttui_py_widget_t *w = ((void *)(self_in));
+    check_rc(ttui_editor_scroll_to_end(widget_win(w), w->id));
+    return ((mp_obj_t)(((0) << 3) | 6));
+}
+static const mp_obj_fun_builtin_fixed_t editor_scroll_to_end_obj = {{&mp_type_fun_builtin_1}, .fun._1 = editor_scroll_to_end};
+
+static const mp_rom_map_elem_t ttui_py_editor_locals_table[] = {
+    { ((mp_obj_t)((((mp_uint_t)(MP_QSTR_insert)) << 3) | 2)), (&editor_insert_obj) },
+    { ((mp_obj_t)((((mp_uint_t)(MP_QSTR_cursor)) << 3) | 2)), (&editor_cursor_obj) },
+    { ((mp_obj_t)((((mp_uint_t)(MP_QSTR_set_cursor)) << 3) | 2)), (&editor_set_cursor_obj) },
+    { ((mp_obj_t)((((mp_uint_t)(MP_QSTR_line_count)) << 3) | 2)), (&editor_line_count_obj) },
+    { ((mp_obj_t)((((mp_uint_t)(MP_QSTR_set_language)) << 3) | 2)), (&editor_set_language_obj) },
+    { ((mp_obj_t)((((mp_uint_t)(MP_QSTR_set_flags)) << 3) | 2)), (&editor_set_flags_obj) },
+    { ((mp_obj_t)((((mp_uint_t)(MP_QSTR_modified)) << 3) | 2)), (&editor_modified_obj) },
+    { ((mp_obj_t)((((mp_uint_t)(MP_QSTR_set_modified)) << 3) | 2)), (&editor_set_modified_obj) },
+    { ((mp_obj_t)((((mp_uint_t)(MP_QSTR_scroll_to_end)) << 3) | 2)), (&editor_scroll_to_end_obj) },
+};
+static const mp_obj_dict_t ttui_py_editor_locals_dict = { .base = {&mp_type_dict}, .map = { .all_keys_are_qstrs = 1, .is_fixed = 1, .is_ordered = 1, .used = (sizeof(ttui_py_editor_locals_table) / sizeof((ttui_py_editor_locals_table)[0])), .alloc = (sizeof(ttui_py_editor_locals_table) / sizeof((ttui_py_editor_locals_table)[0])), .table = (mp_map_elem_t *)(mp_rom_map_elem_t *)ttui_py_editor_locals_table, }, };
+
+static const mp_obj_type_t ttui_py_editor_type = { .base = { &mp_type_type }, .flags = (0x0000), .name = MP_QSTR_Editor, .slot_index_parent = 1, .slot_index_attr = 2, .slot_index_locals_dict = 3, .slots = { &ttui_py_widget_type, widget_sub_attr, &ttui_py_editor_locals_dict, } };
+# 1281 "C:\\Users\\bened\\Documents\\GitHub\\TTOS_1-0\\userspace\\runtimes\\micropython\\port\\modtt_ui.c"
 static ttui_window_t *require_win(const ttui_py_window_t *pw) {
     if (!pw || !pw->win) {
         mp_ttos_raise_oserror((-14));
@@ -220497,6 +223196,7 @@ static mp_obj_t win_close(mp_obj_t self_in) {
         ttui_close(pw->win);
     }
     win_list_remove(pw);
+    check_pending_sysexit();
     return ((mp_obj_t)(((0) << 3) | 6));
 }
 static const mp_obj_fun_builtin_fixed_t win_close_obj = {{&mp_type_fun_builtin_1}, .fun._1 = win_close};
@@ -220522,19 +223222,272 @@ static mp_obj_t win_del(mp_obj_t self_in) {
     ttui_py_window_t *pw = ((void *)(self_in));
     win_list_remove(pw);
     if (pw->win) {
+
+        ++g_cb_suppress;
         ttui_window_destroy(pw->win);
+        --g_cb_suppress;
         pw->win = ((void*)0);
     }
     return ((mp_obj_t)(((0) << 3) | 6));
 }
 static const mp_obj_fun_builtin_fixed_t win_del_obj = {{&mp_type_fun_builtin_1}, .fun._1 = win_del};
 
+
+
+
+static ttui_py_cb_t *new_cb_holder(ttui_py_window_t *pw, mp_obj_t cb) {
+    ttui_py_cb_t *h = ((ttui_py_cb_t *)mp_obj_malloc_helper(sizeof(ttui_py_cb_t), &ttui_py_cb_type));
+    h->parent = pw;
+    h->callback = cb;
+    mp_obj_list_append(pw->extras, ((mp_obj_t)(h)));
+    return h;
+}
+
+
+static void check_rc_holder(int64_t rc, ttui_py_window_t *pw, ttui_py_cb_t *h) {
+    if (rc < 0) {
+        extras_remove(pw, ((mp_obj_t)(h)));
+        mp_ttos_raise_oserror(rc);
+    }
+}
+
+
+static mp_obj_t win_add_list(size_t n_args, const mp_obj_t *pos_args, mp_map_t *kw_args) {
+    enum { ARG_self, ARG_x, ARG_y, ARG_width, ARG_height, ARG_columns };
+    static const mp_arg_t allowed_args[] = {
+        { MP_QSTR_self, MP_ARG_REQUIRED | MP_ARG_OBJ, { .u_rom_obj = ((mp_obj_t)(((0) << 3) | 6)) } },
+        { MP_QSTR_x, MP_ARG_INT, { .u_int = 0 } },
+        { MP_QSTR_y, MP_ARG_INT, { .u_int = 0 } },
+        { MP_QSTR_width, MP_ARG_INT, { .u_int = 200 } },
+        { MP_QSTR_height, MP_ARG_INT, { .u_int = 120 } },
+        { MP_QSTR_columns, MP_ARG_OBJ, { .u_rom_obj = ((mp_obj_t)(((0) << 3) | 6)) } },
+    };
+    mp_arg_val_t args[(sizeof(allowed_args) / sizeof((allowed_args)[0]))];
+    mp_arg_parse_all(n_args, pos_args, kw_args, (sizeof(allowed_args) / sizeof((allowed_args)[0])), allowed_args, args);
+
+    ttui_py_window_t *pw = ((void *)(args[ARG_self].u_obj));
+    ttui_window_t *win = require_win(pw);
+
+
+    const char *titles[8];
+    int32_t widths[8];
+    size_t ncols = 0;
+    mp_obj_t cols = args[ARG_columns].u_obj;
+    if (cols != ((mp_obj_t)(((0) << 3) | 6))) {
+        mp_obj_t *items = ((void*)0);
+        mp_obj_get_array(cols, &ncols, &items);
+        if (ncols < 1 || ncols > 8) {
+            mp_ttos_raise_oserror((-9));
+        }
+        for (size_t i = 0; i < ncols; ++i) {
+            mp_obj_t *pair = ((void*)0);
+            mp_obj_get_array_fixed_n(items[i], 2, &pair);
+            titles[i] = mp_obj_str_get_str(pair[0]);
+            widths[i] = (int32_t)mp_obj_get_int(pair[1]);
+        }
+    }
+
+    ttui_py_widget_t *w = alloc_widget(pw, &ttui_py_list_type, 8, ((mp_obj_t)(((0) << 3) | 6)));
+    ttui_id_t id = ttui_add_list(win, (int32_t)args[ARG_x].u_int, (int32_t)args[ARG_y].u_int,
+                                 (int32_t)args[ARG_width].u_int, (int32_t)args[ARG_height].u_int,
+                                 cb_list_select, cb_list_activate, w);
+    check_rc(id);
+    w->id = id;
+    mp_obj_list_append(pw->widgets, ((mp_obj_t)(w)));
+    if (ncols > 0) {
+        check_rc(ttui_list_set_columns(win, id, titles, widths, (int32_t)ncols));
+    }
+    return ((mp_obj_t)(w));
+}
+static const mp_obj_fun_builtin_var_t win_add_list_obj = {{&mp_type_fun_builtin_var}, ((uint32_t)((((uint32_t)(1)) << 17) | (((uint32_t)((0xffff))) << 1) | ((1) ? 1 : 0))), .fun.kw = win_add_list};
+
+
+
+static mp_obj_t win_add_tabs(size_t n_args, const mp_obj_t *pos_args, mp_map_t *kw_args) {
+    enum { ARG_self, ARG_x, ARG_y, ARG_width, ARG_height, ARG_labels, ARG_on_change };
+    static const mp_arg_t allowed_args[] = {
+        { MP_QSTR_self, MP_ARG_REQUIRED | MP_ARG_OBJ, { .u_rom_obj = ((mp_obj_t)(((0) << 3) | 6)) } },
+        { MP_QSTR_x, MP_ARG_REQUIRED | MP_ARG_INT, { .u_int = 0 } },
+        { MP_QSTR_y, MP_ARG_REQUIRED | MP_ARG_INT, { .u_int = 0 } },
+        { MP_QSTR_width, MP_ARG_REQUIRED | MP_ARG_INT, { .u_int = 0 } },
+        { MP_QSTR_height, MP_ARG_REQUIRED | MP_ARG_INT, { .u_int = 0 } },
+        { MP_QSTR_labels, MP_ARG_REQUIRED | MP_ARG_OBJ, { .u_rom_obj = ((mp_obj_t)(((0) << 3) | 6)) } },
+        { MP_QSTR_on_change, MP_ARG_OBJ, { .u_rom_obj = ((mp_obj_t)(((0) << 3) | 6)) } },
+    };
+    mp_arg_val_t args[(sizeof(allowed_args) / sizeof((allowed_args)[0]))];
+    mp_arg_parse_all(n_args, pos_args, kw_args, (sizeof(allowed_args) / sizeof((allowed_args)[0])), allowed_args, args);
+
+    ttui_py_window_t *pw = ((void *)(args[ARG_self].u_obj));
+    ttui_window_t *win = require_win(pw);
+    const char *labels[8];
+    size_t n = str_items(args[ARG_labels].u_obj, labels, 8);
+    mp_obj_t cb = args[ARG_on_change].u_obj;
+    ttui_py_widget_t *w = alloc_widget(pw, &ttui_py_widget_type, 9, cb);
+    ttui_id_t id = ttui_add_tabs(win, (int32_t)args[ARG_x].u_int, (int32_t)args[ARG_y].u_int,
+                                 (int32_t)args[ARG_width].u_int, (int32_t)args[ARG_height].u_int,
+                                 labels, (int32_t)n, cb_tabs_change, w);
+    check_rc(id);
+    w->id = id;
+    mp_obj_list_append(pw->widgets, ((mp_obj_t)(w)));
+    return ((mp_obj_t)(w));
+}
+static const mp_obj_fun_builtin_var_t win_add_tabs_obj = {{&mp_type_fun_builtin_var}, ((uint32_t)((((uint32_t)(6)) << 17) | (((uint32_t)((0xffff))) << 1) | ((1) ? 1 : 0))), .fun.kw = win_add_tabs};
+
+
+static mp_obj_t win_add_scroll(size_t n_args, const mp_obj_t *args) {
+    (void)n_args;
+    ttui_py_window_t *pw = ((void *)(args[0]));
+    ttui_window_t *win = require_win(pw);
+    ttui_id_t id = ttui_add_scroll(win, (int32_t)mp_obj_get_int(args[1]), (int32_t)mp_obj_get_int(args[2]),
+                                   (int32_t)mp_obj_get_int(args[3]), (int32_t)mp_obj_get_int(args[4]));
+    check_rc(id);
+    ttui_py_widget_t *w = alloc_widget(pw, &ttui_py_scroll_type, 10, ((mp_obj_t)(((0) << 3) | 6)));
+    w->id = id;
+    mp_obj_list_append(pw->widgets, ((mp_obj_t)(w)));
+    return ((mp_obj_t)(w));
+}
+static const mp_obj_fun_builtin_var_t win_add_scroll_obj = {{&mp_type_fun_builtin_var}, ((uint32_t)((((uint32_t)(5)) << 17) | (((uint32_t)(5)) << 1) | ((0) ? 1 : 0))), .fun.var = win_add_scroll};
+
+
+static mp_obj_t win_add_menu_button(size_t n_args, const mp_obj_t *pos_args, mp_map_t *kw_args) {
+    enum { ARG_self, ARG_text, ARG_x, ARG_y, ARG_width, ARG_items, ARG_on_pick };
+    static const mp_arg_t allowed_args[] = {
+        { MP_QSTR_self, MP_ARG_REQUIRED | MP_ARG_OBJ, { .u_rom_obj = ((mp_obj_t)(((0) << 3) | 6)) } },
+        { MP_QSTR_text, MP_ARG_REQUIRED | MP_ARG_OBJ, { .u_rom_obj = ((mp_obj_t)(((0) << 3) | 6)) } },
+        { MP_QSTR_x, MP_ARG_REQUIRED | MP_ARG_INT, { .u_int = 0 } },
+        { MP_QSTR_y, MP_ARG_REQUIRED | MP_ARG_INT, { .u_int = 0 } },
+        { MP_QSTR_width, MP_ARG_REQUIRED | MP_ARG_INT, { .u_int = 0 } },
+        { MP_QSTR_items, MP_ARG_REQUIRED | MP_ARG_OBJ, { .u_rom_obj = ((mp_obj_t)(((0) << 3) | 6)) } },
+        { MP_QSTR_on_pick, MP_ARG_OBJ, { .u_rom_obj = ((mp_obj_t)(((0) << 3) | 6)) } },
+    };
+    mp_arg_val_t args[(sizeof(allowed_args) / sizeof((allowed_args)[0]))];
+    mp_arg_parse_all(n_args, pos_args, kw_args, (sizeof(allowed_args) / sizeof((allowed_args)[0])), allowed_args, args);
+
+    ttui_py_window_t *pw = ((void *)(args[ARG_self].u_obj));
+    ttui_window_t *win = require_win(pw);
+    const char *items[16];
+    size_t n = str_items(args[ARG_items].u_obj, items, 16);
+    mp_obj_t cb = args[ARG_on_pick].u_obj;
+    ttui_py_widget_t *w = alloc_widget(pw, &ttui_py_widget_type, 11, cb);
+    ttui_id_t id = ttui_add_menu_button(win, mp_obj_str_get_str(args[ARG_text].u_obj),
+                                        (int32_t)args[ARG_x].u_int, (int32_t)args[ARG_y].u_int,
+                                        (int32_t)args[ARG_width].u_int, items, (int32_t)n,
+                                        cb_menu_button_pick, w);
+    check_rc(id);
+    w->id = id;
+    mp_obj_list_append(pw->widgets, ((mp_obj_t)(w)));
+    return ((mp_obj_t)(w));
+}
+static const mp_obj_fun_builtin_var_t win_add_menu_button_obj = {{&mp_type_fun_builtin_var}, ((uint32_t)((((uint32_t)(6)) << 17) | (((uint32_t)((0xffff))) << 1) | ((1) ? 1 : 0))), .fun.kw = win_add_menu_button};
+
+
+static mp_obj_t win_add_editor(size_t n_args, const mp_obj_t *pos_args, mp_map_t *kw_args) {
+    enum { ARG_self, ARG_x, ARG_y, ARG_width, ARG_height, ARG_flags, ARG_on_change };
+    static const mp_arg_t allowed_args[] = {
+        { MP_QSTR_self, MP_ARG_REQUIRED | MP_ARG_OBJ, { .u_rom_obj = ((mp_obj_t)(((0) << 3) | 6)) } },
+        { MP_QSTR_x, MP_ARG_REQUIRED | MP_ARG_INT, { .u_int = 0 } },
+        { MP_QSTR_y, MP_ARG_REQUIRED | MP_ARG_INT, { .u_int = 0 } },
+        { MP_QSTR_width, MP_ARG_REQUIRED | MP_ARG_INT, { .u_int = 0 } },
+        { MP_QSTR_height, MP_ARG_REQUIRED | MP_ARG_INT, { .u_int = 0 } },
+        { MP_QSTR_flags, MP_ARG_INT, { .u_int = 0 } },
+        { MP_QSTR_on_change, MP_ARG_OBJ, { .u_rom_obj = ((mp_obj_t)(((0) << 3) | 6)) } },
+    };
+    mp_arg_val_t args[(sizeof(allowed_args) / sizeof((allowed_args)[0]))];
+    mp_arg_parse_all(n_args, pos_args, kw_args, (sizeof(allowed_args) / sizeof((allowed_args)[0])), allowed_args, args);
+
+    ttui_py_window_t *pw = ((void *)(args[ARG_self].u_obj));
+    ttui_window_t *win = require_win(pw);
+    mp_obj_t cb = args[ARG_on_change].u_obj;
+    ttui_py_widget_t *w = alloc_widget(pw, &ttui_py_editor_type, 12, cb);
+    ttui_id_t id = ttui_add_editor(win, (int32_t)args[ARG_x].u_int, (int32_t)args[ARG_y].u_int,
+                                   (int32_t)args[ARG_width].u_int, (int32_t)args[ARG_height].u_int,
+                                   (uint32_t)args[ARG_flags].u_int,
+                                   (cb != ((mp_obj_t)(((0) << 3) | 6))) ? cb_editor_change : ((void*)0), w);
+    check_rc(id);
+    w->id = id;
+    mp_obj_list_append(pw->widgets, ((mp_obj_t)(w)));
+    return ((mp_obj_t)(w));
+}
+static const mp_obj_fun_builtin_var_t win_add_editor_obj = {{&mp_type_fun_builtin_var}, ((uint32_t)((((uint32_t)(5)) << 17) | (((uint32_t)((0xffff))) << 1) | ((1) ? 1 : 0))), .fun.kw = win_add_editor};
+
+
+static mp_obj_t win_popup_menu(size_t n_args, const mp_obj_t *args) {
+    (void)n_args;
+    ttui_py_window_t *pw = ((void *)(args[0]));
+    ttui_window_t *win = require_win(pw);
+    const char *items[16];
+    size_t n = str_items(args[3], items, 16);
+    ttui_py_cb_t *h = new_cb_holder(pw, args[4]);
+    int64_t rc = ttui_popup_menu(win, (int32_t)mp_obj_get_int(args[1]), (int32_t)mp_obj_get_int(args[2]),
+                                 items, (int32_t)n, cb_popup_pick, h);
+    check_rc_holder(rc, pw, h);
+    return ((mp_obj_t)(((0) << 3) | 6));
+}
+static const mp_obj_fun_builtin_var_t win_popup_menu_obj = {{&mp_type_fun_builtin_var}, ((uint32_t)((((uint32_t)(5)) << 17) | (((uint32_t)(5)) << 1) | ((0) ? 1 : 0))), .fun.var = win_popup_menu};
+
+
+
+static mp_obj_t win_file_dialog(size_t n_args, const mp_obj_t *args) {
+    (void)n_args;
+    ttui_py_window_t *pw = ((void *)(args[0]));
+    ttui_window_t *win = require_win(pw);
+    int mode = (int)mp_obj_get_int(args[1]);
+    const char *title = (args[2] == ((mp_obj_t)(((0) << 3) | 6))) ? ((void*)0) : mp_obj_str_get_str(args[2]);
+    const char *start = (args[3] == ((mp_obj_t)(((0) << 3) | 6))) ? ((void*)0) : mp_obj_str_get_str(args[3]);
+    const char *exts = (args[4] == ((mp_obj_t)(((0) << 3) | 6))) ? ((void*)0) : mp_obj_str_get_str(args[4]);
+    ttui_py_cb_t *h = new_cb_holder(pw, args[5]);
+    int64_t rc = ttui_file_dialog(win, mode, title, start, exts, cb_text_done, h);
+    check_rc_holder(rc, pw, h);
+    return ((mp_obj_t)(((0) << 3) | 6));
+}
+static const mp_obj_fun_builtin_var_t win_file_dialog_obj = {{&mp_type_fun_builtin_var}, ((uint32_t)((((uint32_t)(6)) << 17) | (((uint32_t)(6)) << 1) | ((0) ? 1 : 0))), .fun.var = win_file_dialog};
+
+
+static mp_obj_t win_confirm(size_t n_args, const mp_obj_t *args) {
+    (void)n_args;
+    ttui_py_window_t *pw = ((void *)(args[0]));
+    ttui_window_t *win = require_win(pw);
+    const char *buttons[16];
+    size_t n = str_items(args[3], buttons, 16);
+    ttui_py_cb_t *h = new_cb_holder(pw, args[4]);
+    int64_t rc = ttui_confirm(win, mp_obj_str_get_str(args[1]), mp_obj_str_get_str(args[2]),
+                              buttons, (int32_t)n, cb_choice_done, h);
+    check_rc_holder(rc, pw, h);
+    return ((mp_obj_t)(((0) << 3) | 6));
+}
+static const mp_obj_fun_builtin_var_t win_confirm_obj = {{&mp_type_fun_builtin_var}, ((uint32_t)((((uint32_t)(5)) << 17) | (((uint32_t)(5)) << 1) | ((0) ? 1 : 0))), .fun.var = win_confirm};
+
+
+static mp_obj_t win_input_dialog(size_t n_args, const mp_obj_t *args) {
+    (void)n_args;
+    ttui_py_window_t *pw = ((void *)(args[0]));
+    ttui_window_t *win = require_win(pw);
+    const char *initial = (args[3] == ((mp_obj_t)(((0) << 3) | 6))) ? "" : mp_obj_str_get_str(args[3]);
+    ttui_py_cb_t *h = new_cb_holder(pw, args[4]);
+    int64_t rc = ttui_input_dialog(win, mp_obj_str_get_str(args[1]), mp_obj_str_get_str(args[2]),
+                                   initial, cb_text_done, h);
+    check_rc_holder(rc, pw, h);
+    return ((mp_obj_t)(((0) << 3) | 6));
+}
+static const mp_obj_fun_builtin_var_t win_input_dialog_obj = {{&mp_type_fun_builtin_var}, ((uint32_t)((((uint32_t)(5)) << 17) | (((uint32_t)(5)) << 1) | ((0) ? 1 : 0))), .fun.var = win_input_dialog};
+
+
+static mp_obj_t win_on_resize(mp_obj_t self_in, mp_obj_t cb) {
+    ttui_py_window_t *pw = ((void *)(self_in));
+    ttui_window_t *win = require_win(pw);
+    pw->on_resize_cb = cb;
+    check_rc(ttui_on_resize(win, (cb != ((mp_obj_t)(((0) << 3) | 6))) ? cb_window_resize : ((void*)0), pw));
+    return ((mp_obj_t)(((0) << 3) | 6));
+}
+static const mp_obj_fun_builtin_fixed_t win_on_resize_obj = {{&mp_type_fun_builtin_2}, .fun._2 = win_on_resize};
+
 static mp_obj_t win_make_new(const mp_obj_type_t *type, size_t n_args, size_t n_kw, const mp_obj_t *all_args) {
-    enum { ARG_title, ARG_width, ARG_height };
+    enum { ARG_title, ARG_width, ARG_height, ARG_resizable };
     static const mp_arg_t allowed_args[] = {
         { MP_QSTR_title, MP_ARG_OBJ, { .u_rom_obj = ((mp_obj_t)(((0) << 3) | 6)) } },
         { MP_QSTR_width, MP_ARG_INT, { .u_int = 360 } },
         { MP_QSTR_height, MP_ARG_INT, { .u_int = 220 } },
+        { MP_QSTR_resizable, MP_ARG_BOOL, { .u_bool = 0 } },
     };
     mp_arg_val_t args[(sizeof(allowed_args) / sizeof((allowed_args)[0]))];
     mp_arg_parse_all_kw_array(n_args, n_kw, all_args, (sizeof(allowed_args) / sizeof((allowed_args)[0])), allowed_args, args);
@@ -220543,8 +223496,9 @@ static mp_obj_t win_make_new(const mp_obj_type_t *type, size_t n_args, size_t n_
         ? "TT-UI"
         : mp_obj_str_get_str(args[ARG_title].u_obj);
 
-    ttui_window_t *win = ttui_window_create(title, (int32_t)args[ARG_width].u_int,
-                                            (int32_t)args[ARG_height].u_int);
+    ttui_window_t *win = ttui_window_create_ex(title, (int32_t)args[ARG_width].u_int,
+                                               (int32_t)args[ARG_height].u_int,
+                                               args[ARG_resizable].u_bool ? 0x01u : 0u);
     if (!win) {
         mp_ttos_raise_oserror(ttui_last_error());
     }
@@ -220553,8 +223507,10 @@ static mp_obj_t win_make_new(const mp_obj_type_t *type, size_t n_args, size_t n_
     pw->win = win;
     pw->widgets = mp_obj_new_list(0, ((void*)0));
     pw->timers = mp_obj_new_list(0, ((void*)0));
+    pw->extras = mp_obj_new_list(0, ((void*)0));
     pw->on_key_cb = ((mp_obj_t)(((0) << 3) | 6));
     pw->on_close_cb = ((mp_obj_t)(((0) << 3) | 6));
+    pw->on_resize_cb = ((mp_obj_t)(((0) << 3) | 6));
     pw->in_list = 0;
     pw->next = ((void*)0);
     win_list_add(pw);
@@ -220595,11 +223551,21 @@ static const mp_rom_map_elem_t ttui_py_window_locals_table[] = {
     { ((mp_obj_t)((((mp_uint_t)(MP_QSTR_run)) << 3) | 2)), (&win_run_obj) },
     { ((mp_obj_t)((((mp_uint_t)(MP_QSTR_is_dark)) << 3) | 2)), (&win_is_dark_obj) },
     { ((mp_obj_t)((((mp_uint_t)(MP_QSTR___del__)) << 3) | 2)), (&win_del_obj) },
+    { ((mp_obj_t)((((mp_uint_t)(MP_QSTR_on_resize)) << 3) | 2)), (&win_on_resize_obj) },
+    { ((mp_obj_t)((((mp_uint_t)(MP_QSTR_add_list)) << 3) | 2)), (&win_add_list_obj) },
+    { ((mp_obj_t)((((mp_uint_t)(MP_QSTR_add_tabs)) << 3) | 2)), (&win_add_tabs_obj) },
+    { ((mp_obj_t)((((mp_uint_t)(MP_QSTR_add_scroll)) << 3) | 2)), (&win_add_scroll_obj) },
+    { ((mp_obj_t)((((mp_uint_t)(MP_QSTR_add_menu_button)) << 3) | 2)), (&win_add_menu_button_obj) },
+    { ((mp_obj_t)((((mp_uint_t)(MP_QSTR_add_editor)) << 3) | 2)), (&win_add_editor_obj) },
+    { ((mp_obj_t)((((mp_uint_t)(MP_QSTR_popup_menu)) << 3) | 2)), (&win_popup_menu_obj) },
+    { ((mp_obj_t)((((mp_uint_t)(MP_QSTR_file_dialog)) << 3) | 2)), (&win_file_dialog_obj) },
+    { ((mp_obj_t)((((mp_uint_t)(MP_QSTR_confirm)) << 3) | 2)), (&win_confirm_obj) },
+    { ((mp_obj_t)((((mp_uint_t)(MP_QSTR_input_dialog)) << 3) | 2)), (&win_input_dialog_obj) },
 };
 static const mp_obj_dict_t ttui_py_window_locals_dict = { .base = {&mp_type_dict}, .map = { .all_keys_are_qstrs = 1, .is_fixed = 1, .is_ordered = 1, .used = (sizeof(ttui_py_window_locals_table) / sizeof((ttui_py_window_locals_table)[0])), .alloc = (sizeof(ttui_py_window_locals_table) / sizeof((ttui_py_window_locals_table)[0])), .table = (mp_map_elem_t *)(mp_rom_map_elem_t *)ttui_py_window_locals_table, }, };
 
 static const mp_obj_type_t ttui_py_window_type = { .base = { &mp_type_type }, .flags = (0x0000), .name = MP_QSTR_Window, .slot_index_make_new = 1, .slot_index_attr = 2, .slot_index_locals_dict = 3, .slots = { win_make_new, win_attr, &ttui_py_window_locals_dict, } };
-# 909 "C:\\Users\\bened\\Documents\\GitHub\\TTOS_1-0\\userspace\\runtimes\\micropython\\port\\modtt_ui.c"
+# 1926 "C:\\Users\\bened\\Documents\\GitHub\\TTOS_1-0\\userspace\\runtimes\\micropython\\port\\modtt_ui.c"
 static mp_obj_t mod_ttui_pump(size_t n_args, const mp_obj_t *pos_args, mp_map_t *kw_args) {
     enum { ARG_timeout_ms };
     static const mp_arg_t allowed_args[] = {
@@ -220641,13 +223607,56 @@ static mp_obj_t mod_ttui_color(mp_obj_t role_obj) {
 }
 static const mp_obj_fun_builtin_fixed_t mod_ttui_color_obj = {{&mp_type_fun_builtin_1}, .fun._1 = mod_ttui_color};
 
+
+
+static mp_obj_t mod_ttui_clipboard_get(void) {
+    const size_t cap = (size_t)16384u + 1u;
+    char *buf = ((char *)(m_malloc(sizeof(char) * (cap))));
+    int64_t rc = ttui_clipboard_get(buf, cap);
+    if (rc < 0) {
+        memset(buf, 0, cap);
+        ((void)(cap), m_free(buf));
+        mp_ttos_raise_oserror(rc);
+    }
+    size_t n = (rc > (int64_t)16384u) ? (size_t)16384u : (size_t)rc;
+    mp_obj_t s = mp_ttos_new_str_lossy((const uint8_t *)buf, n);
+    memset(buf, 0, cap);
+    ((void)(cap), m_free(buf));
+    return s;
+}
+static const mp_obj_fun_builtin_fixed_t mod_ttui_clipboard_get_obj = {{&mp_type_fun_builtin_0}, .fun._0 = mod_ttui_clipboard_get};
+
+
+static mp_obj_t mod_ttui_clipboard_set(mp_obj_t data_obj) {
+    const char *data;
+    size_t len;
+    if ((mp_obj_is_qstr(data_obj) || (mp_obj_is_obj(data_obj) && (((mp_obj_base_t *)((void *)(data_obj)))->type == (&mp_type_str))))) {
+        data = mp_obj_str_get_data(data_obj, &len);
+    } else {
+        mp_buffer_info_t bufinfo;
+        if (!mp_get_buffer(data_obj, &bufinfo, (1))) {
+            mp_raise_TypeError((mp_rom_error_text_t)"clipboard_set expects str or buffer");
+        }
+        data = (const char *)bufinfo.buf;
+        len = bufinfo.len;
+    }
+    check_rc(ttui_clipboard_set(data, len));
+    return ((mp_obj_t)(((0) << 3) | 6));
+}
+static const mp_obj_fun_builtin_fixed_t mod_ttui_clipboard_set_obj = {{&mp_type_fun_builtin_1}, .fun._1 = mod_ttui_clipboard_set};
+
 static const mp_rom_map_elem_t mp_module_tt_ui_globals_table[] = {
     { ((mp_obj_t)((((mp_uint_t)(MP_QSTR___name__)) << 3) | 2)), ((mp_obj_t)((((mp_uint_t)(MP_QSTR_tt_ui)) << 3) | 2)) },
     { ((mp_obj_t)((((mp_uint_t)(MP_QSTR_Window)) << 3) | 2)), (&ttui_py_window_type) },
     { ((mp_obj_t)((((mp_uint_t)(MP_QSTR_Widget)) << 3) | 2)), (&ttui_py_widget_type) },
     { ((mp_obj_t)((((mp_uint_t)(MP_QSTR_Canvas)) << 3) | 2)), (&ttui_py_canvas_type) },
+    { ((mp_obj_t)((((mp_uint_t)(MP_QSTR_List)) << 3) | 2)), (&ttui_py_list_type) },
+    { ((mp_obj_t)((((mp_uint_t)(MP_QSTR_Scroll)) << 3) | 2)), (&ttui_py_scroll_type) },
+    { ((mp_obj_t)((((mp_uint_t)(MP_QSTR_Editor)) << 3) | 2)), (&ttui_py_editor_type) },
     { ((mp_obj_t)((((mp_uint_t)(MP_QSTR_pump)) << 3) | 2)), (&mod_ttui_pump_obj) },
     { ((mp_obj_t)((((mp_uint_t)(MP_QSTR_color)) << 3) | 2)), (&mod_ttui_color_obj) },
+    { ((mp_obj_t)((((mp_uint_t)(MP_QSTR_clipboard_get)) << 3) | 2)), (&mod_ttui_clipboard_get_obj) },
+    { ((mp_obj_t)((((mp_uint_t)(MP_QSTR_clipboard_set)) << 3) | 2)), (&mod_ttui_clipboard_set_obj) },
 
 
     { ((mp_obj_t)((((mp_uint_t)(MP_QSTR_KEY_ENTER)) << 3) | 2)), ((mp_obj_t)((((mp_uint_t)(2)) << 1) | 1)) },
@@ -220658,6 +223667,12 @@ static const mp_rom_map_elem_t mp_module_tt_ui_globals_table[] = {
     { ((mp_obj_t)((((mp_uint_t)(MP_QSTR_KEY_DOWN)) << 3) | 2)), ((mp_obj_t)((((mp_uint_t)(8)) << 1) | 1)) },
     { ((mp_obj_t)((((mp_uint_t)(MP_QSTR_KEY_LEFT)) << 3) | 2)), ((mp_obj_t)((((mp_uint_t)(9)) << 1) | 1)) },
     { ((mp_obj_t)((((mp_uint_t)(MP_QSTR_KEY_RIGHT)) << 3) | 2)), ((mp_obj_t)((((mp_uint_t)(10)) << 1) | 1)) },
+    { ((mp_obj_t)((((mp_uint_t)(MP_QSTR_KEY_HOME)) << 3) | 2)), ((mp_obj_t)((((mp_uint_t)(11)) << 1) | 1)) },
+    { ((mp_obj_t)((((mp_uint_t)(MP_QSTR_KEY_END)) << 3) | 2)), ((mp_obj_t)((((mp_uint_t)(12)) << 1) | 1)) },
+    { ((mp_obj_t)((((mp_uint_t)(MP_QSTR_KEY_PAGE_UP)) << 3) | 2)), ((mp_obj_t)((((mp_uint_t)(13)) << 1) | 1)) },
+    { ((mp_obj_t)((((mp_uint_t)(MP_QSTR_KEY_PAGE_DOWN)) << 3) | 2)), ((mp_obj_t)((((mp_uint_t)(14)) << 1) | 1)) },
+    { ((mp_obj_t)((((mp_uint_t)(MP_QSTR_KEY_DELETE)) << 3) | 2)), ((mp_obj_t)((((mp_uint_t)(15)) << 1) | 1)) },
+    { ((mp_obj_t)((((mp_uint_t)(MP_QSTR_KEY_F5)) << 3) | 2)), ((mp_obj_t)((((mp_uint_t)(19)) << 1) | 1)) },
 
 
     { ((mp_obj_t)((((mp_uint_t)(MP_QSTR_MOD_SHIFT)) << 3) | 2)), ((mp_obj_t)((((mp_uint_t)(0x01u)) << 1) | 1)) },
@@ -220673,6 +223688,31 @@ static const mp_rom_map_elem_t mp_module_tt_ui_globals_table[] = {
     { ((mp_obj_t)((((mp_uint_t)(MP_QSTR_OK)) << 3) | 2)), ((mp_obj_t)((((mp_uint_t)(5)) << 1) | 1)) },
     { ((mp_obj_t)((((mp_uint_t)(MP_QSTR_WARN)) << 3) | 2)), ((mp_obj_t)((((mp_uint_t)(6)) << 1) | 1)) },
     { ((mp_obj_t)((((mp_uint_t)(MP_QSTR_DANGER)) << 3) | 2)), ((mp_obj_t)((((mp_uint_t)(7)) << 1) | 1)) },
+
+
+    { ((mp_obj_t)((((mp_uint_t)(MP_QSTR_ANCHOR_LEFT)) << 3) | 2)), ((mp_obj_t)((((mp_uint_t)(0x01u)) << 1) | 1)) },
+    { ((mp_obj_t)((((mp_uint_t)(MP_QSTR_ANCHOR_TOP)) << 3) | 2)), ((mp_obj_t)((((mp_uint_t)(0x02u)) << 1) | 1)) },
+    { ((mp_obj_t)((((mp_uint_t)(MP_QSTR_ANCHOR_RIGHT)) << 3) | 2)), ((mp_obj_t)((((mp_uint_t)(0x04u)) << 1) | 1)) },
+    { ((mp_obj_t)((((mp_uint_t)(MP_QSTR_ANCHOR_BOTTOM)) << 3) | 2)), ((mp_obj_t)((((mp_uint_t)(0x08u)) << 1) | 1)) },
+    { ((mp_obj_t)((((mp_uint_t)(MP_QSTR_FD_OPEN)) << 3) | 2)), ((mp_obj_t)((((mp_uint_t)(1)) << 1) | 1)) },
+    { ((mp_obj_t)((((mp_uint_t)(MP_QSTR_FD_SAVE)) << 3) | 2)), ((mp_obj_t)((((mp_uint_t)(2)) << 1) | 1)) },
+    { ((mp_obj_t)((((mp_uint_t)(MP_QSTR_FD_DIR)) << 3) | 2)), ((mp_obj_t)((((mp_uint_t)(3)) << 1) | 1)) },
+    { ((mp_obj_t)((((mp_uint_t)(MP_QSTR_LANG_NONE)) << 3) | 2)), ((mp_obj_t)((((mp_uint_t)(0u)) << 1) | 1)) },
+    { ((mp_obj_t)((((mp_uint_t)(MP_QSTR_LANG_PY)) << 3) | 2)), ((mp_obj_t)((((mp_uint_t)(1u)) << 1) | 1)) },
+    { ((mp_obj_t)((((mp_uint_t)(MP_QSTR_LANG_JS)) << 3) | 2)), ((mp_obj_t)((((mp_uint_t)(2u)) << 1) | 1)) },
+    { ((mp_obj_t)((((mp_uint_t)(MP_QSTR_LANG_C)) << 3) | 2)), ((mp_obj_t)((((mp_uint_t)(3u)) << 1) | 1)) },
+    { ((mp_obj_t)((((mp_uint_t)(MP_QSTR_LANG_RS)) << 3) | 2)), ((mp_obj_t)((((mp_uint_t)(4u)) << 1) | 1)) },
+    { ((mp_obj_t)((((mp_uint_t)(MP_QSTR_LANG_TTSH)) << 3) | 2)), ((mp_obj_t)((((mp_uint_t)(5u)) << 1) | 1)) },
+    { ((mp_obj_t)((((mp_uint_t)(MP_QSTR_ED_READONLY)) << 3) | 2)), ((mp_obj_t)((((mp_uint_t)(0x01u)) << 1) | 1)) },
+    { ((mp_obj_t)((((mp_uint_t)(MP_QSTR_ED_WRAP)) << 3) | 2)), ((mp_obj_t)((((mp_uint_t)(0x02u)) << 1) | 1)) },
+    { ((mp_obj_t)((((mp_uint_t)(MP_QSTR_ED_NO_GUTTER)) << 3) | 2)), ((mp_obj_t)((((mp_uint_t)(0x04u)) << 1) | 1)) },
+    { ((mp_obj_t)((((mp_uint_t)(MP_QSTR_HL_TEXT)) << 3) | 2)), ((mp_obj_t)((((mp_uint_t)(0u)) << 1) | 1)) },
+    { ((mp_obj_t)((((mp_uint_t)(MP_QSTR_HL_KEYWORD)) << 3) | 2)), ((mp_obj_t)((((mp_uint_t)(1u)) << 1) | 1)) },
+    { ((mp_obj_t)((((mp_uint_t)(MP_QSTR_HL_STRING)) << 3) | 2)), ((mp_obj_t)((((mp_uint_t)(2u)) << 1) | 1)) },
+    { ((mp_obj_t)((((mp_uint_t)(MP_QSTR_HL_COMMENT)) << 3) | 2)), ((mp_obj_t)((((mp_uint_t)(3u)) << 1) | 1)) },
+    { ((mp_obj_t)((((mp_uint_t)(MP_QSTR_HL_NUMBER)) << 3) | 2)), ((mp_obj_t)((((mp_uint_t)(4u)) << 1) | 1)) },
+    { ((mp_obj_t)((((mp_uint_t)(MP_QSTR_HL_PREPROC)) << 3) | 2)), ((mp_obj_t)((((mp_uint_t)(5u)) << 1) | 1)) },
+    { ((mp_obj_t)((((mp_uint_t)(MP_QSTR_HL_ACCENT)) << 3) | 2)), ((mp_obj_t)((((mp_uint_t)(6u)) << 1) | 1)) },
 };
 static const mp_obj_dict_t mp_module_tt_ui_globals = { .base = {&mp_type_dict}, .map = { .all_keys_are_qstrs = 1, .is_fixed = 1, .is_ordered = 1, .used = (sizeof(mp_module_tt_ui_globals_table) / sizeof((mp_module_tt_ui_globals_table)[0])), .alloc = (sizeof(mp_module_tt_ui_globals_table) / sizeof((mp_module_tt_ui_globals_table)[0])), .table = (mp_map_elem_t *)(mp_rom_map_elem_t *)mp_module_tt_ui_globals_table, }, };
 
@@ -220966,7 +224006,7 @@ typedef struct ttos_sysinfo {
 _Static_assert(sizeof(ttos_sysinfo_t) == 80, "ttos_sysinfo_t must be 80 bytes");
 # 25 "C:\\Users\\bened\\Documents\\GitHub\\TTOS_1-0\\userspace\\libttos\\include\\ttos.h" 2
 # 1 "C:\\Users\\bened\\Documents\\GitHub\\TTOS_1-0\\kernel\\include\\ttos/abi/win.h" 1
-# 22 "C:\\Users\\bened\\Documents\\GitHub\\TTOS_1-0\\kernel\\include\\ttos/abi/win.h"
+# 24 "C:\\Users\\bened\\Documents\\GitHub\\TTOS_1-0\\kernel\\include\\ttos/abi/win.h"
 typedef struct ttos_rect {
     int32_t x;
     int32_t y;
@@ -220984,6 +224024,8 @@ typedef struct ttos_win_desc {
 } ttos_win_desc_t;
 _Static_assert(sizeof(ttos_win_desc_t) == 72, "ttos_win_desc_t must be 72 bytes");
 
+
+
 typedef struct ttos_win_info {
     uint64_t surface;
     int32_t width;
@@ -220993,7 +224035,7 @@ typedef struct ttos_win_info {
     uint64_t _reserved;
 } ttos_win_info_t;
 _Static_assert(sizeof(ttos_win_info_t) == 32, "ttos_win_info_t must be 32 bytes");
-# 100 "C:\\Users\\bened\\Documents\\GitHub\\TTOS_1-0\\kernel\\include\\ttos/abi/win.h"
+# 108 "C:\\Users\\bened\\Documents\\GitHub\\TTOS_1-0\\kernel\\include\\ttos/abi/win.h"
 typedef struct ttos_event {
     uint32_t type;
     uint16_t buttons;
@@ -221009,7 +224051,7 @@ _Static_assert(sizeof(ttos_event_t) == 32, "ttos_event_t must be 32 bytes");
 # 1 "C:\\Users\\bened\\Documents\\GitHub\\TTOS_1-0\\kernel\\include\\ttos/abi/caps.h" 1
 # 27 "C:\\Users\\bened\\Documents\\GitHub\\TTOS_1-0\\userspace\\libttos\\include\\ttos.h" 2
 # 1 "C:\\Users\\bened\\Documents\\GitHub\\TTOS_1-0\\kernel\\include\\ttos/abi/net.h" 1
-# 55 "C:\\Users\\bened\\Documents\\GitHub\\TTOS_1-0\\kernel\\include\\ttos/abi/net.h"
+# 56 "C:\\Users\\bened\\Documents\\GitHub\\TTOS_1-0\\kernel\\include\\ttos/abi/net.h"
 typedef struct ttos_sockaddr {
     uint8_t addr[4];
     uint16_t port;
@@ -221060,7 +224102,267 @@ typedef struct ttos_net_conn {
     char app[32];
 } ttos_net_conn_t;
 _Static_assert(sizeof(ttos_net_conn_t) == 72, "ttos_net_conn_t must be 72 bytes");
+# 118 "C:\\Users\\bened\\Documents\\GitHub\\TTOS_1-0\\kernel\\include\\ttos/abi/net.h"
+typedef struct ttos_poll_item {
+    int64_t handle;
+    uint16_t kind;
+    uint16_t events;
+    uint16_t revents;
+    uint16_t _pad;
+} ttos_poll_item_t;
+_Static_assert(sizeof(ttos_poll_item_t) == 16, "ttos_poll_item_t must be 16 bytes");
+# 147 "C:\\Users\\bened\\Documents\\GitHub\\TTOS_1-0\\kernel\\include\\ttos/abi/net.h"
+typedef struct ttos_capture_filter {
+    uint8_t proto;
+    uint8_t has_addr;
+    uint16_t port;
+    uint8_t addr[4];
+} ttos_capture_filter_t;
+_Static_assert(sizeof(ttos_capture_filter_t) == 8, "ttos_capture_filter_t must be 8 bytes");
+
+
+
+typedef struct ttos_capture_meta {
+    uint32_t seq;
+    uint32_t len;
+    uint64_t time_ms;
+    uint8_t dir;
+    uint8_t proto;
+    uint8_t verdict;
+    uint8_t _pad;
+    uint8_t src_addr[4];
+    uint8_t dst_addr[4];
+    uint16_t src_port;
+    uint16_t dst_port;
+} ttos_capture_meta_t;
+_Static_assert(sizeof(ttos_capture_meta_t) == 32, "ttos_capture_meta_t must be 32 bytes");
+
+typedef struct ttos_scan_req {
+    uint8_t first_addr[4];
+    uint16_t host_count;
+    uint8_t mode;
+    uint8_t parallel;
+    uint16_t timeout_ms;
+    uint8_t range_count;
+    uint8_t grab_banner;
+    uint16_t port_lo[8];
+    uint16_t port_hi[8];
+} ttos_scan_req_t;
+_Static_assert(sizeof(ttos_scan_req_t) == 44, "ttos_scan_req_t must be 44 bytes");
+
+typedef struct ttos_scan_status {
+    uint8_t running;
+    uint8_t _pad[3];
+    uint32_t probes_total;
+    uint32_t probes_done;
+    uint32_t open_count;
+} ttos_scan_status_t;
+_Static_assert(sizeof(ttos_scan_status_t) == 16, "ttos_scan_status_t must be 16 bytes");
+
+typedef struct ttos_scan_result {
+    uint8_t addr[4];
+    uint16_t port;
+    uint8_t state;
+    uint8_t banner_len;
+    uint32_t rtt_ms;
+    char banner[64];
+} ttos_scan_result_t;
+_Static_assert(sizeof(ttos_scan_result_t) == 76, "ttos_scan_result_t must be 76 bytes");
+
+typedef struct ttos_fw_rule {
+    uint32_t id;
+    uint8_t dir;
+    uint8_t action;
+    uint8_t proto;
+    uint8_t flags;
+    uint16_t port;
+    uint16_t _pad1;
+    uint32_t pid;
+    char app[32];
+    uint64_t hits;
+} ttos_fw_rule_t;
+_Static_assert(sizeof(ttos_fw_rule_t) == 56, "ttos_fw_rule_t must be 56 bytes");
+
+typedef struct ttos_fw_event {
+    uint64_t time_ms;
+    uint8_t dir;
+    uint8_t proto;
+    uint8_t reason;
+    uint8_t _pad;
+    uint8_t remote_addr[4];
+    uint16_t remote_port;
+    uint16_t local_port;
+    uint32_t pid;
+    char app[32];
+} ttos_fw_event_t;
+_Static_assert(sizeof(ttos_fw_event_t) == 56, "ttos_fw_event_t must be 56 bytes");
 # 28 "C:\\Users\\bened\\Documents\\GitHub\\TTOS_1-0\\userspace\\libttos\\include\\ttos.h" 2
+# 1 "C:\\Users\\bened\\Documents\\GitHub\\TTOS_1-0\\kernel\\include\\ttos/abi/ai.h" 1
+# 53 "C:\\Users\\bened\\Documents\\GitHub\\TTOS_1-0\\kernel\\include\\ttos/abi/ai.h"
+typedef struct ttos_ai_params {
+    uint32_t route;
+    uint32_t max_tokens;
+    uint32_t temperature_milli;
+    uint32_t top_p_milli;
+    uint64_t seed;
+    char model[24u];
+} ttos_ai_params_t;
+_Static_assert(sizeof(ttos_ai_params_t) == 48, "ttos_ai_params_t must be 48 bytes");
+
+typedef struct ttos_ai_job {
+    int32_t id;
+    uint32_t prompt_len;
+    ttos_ai_params_t params;
+} ttos_ai_job_t;
+_Static_assert(sizeof(ttos_ai_job_t) == 56, "ttos_ai_job_t must be 56 bytes");
+
+typedef struct ttos_ai_info {
+    uint8_t route;
+    uint8_t route_source;
+    uint8_t local_state;
+    uint8_t host_state;
+    uint8_t stealth;
+    uint8_t route_saved;
+    uint8_t _pad[2];
+    uint32_t local_requests;
+    uint32_t local_tok_s_x10;
+    char local_model[24u];
+    char host_model[48];
+} ttos_ai_info_t;
+_Static_assert(sizeof(ttos_ai_info_t) == 88, "ttos_ai_info_t must be 88 bytes");
+# 29 "C:\\Users\\bened\\Documents\\GitHub\\TTOS_1-0\\userspace\\libttos\\include\\ttos.h" 2
+# 1 "C:\\Users\\bened\\Documents\\GitHub\\TTOS_1-0\\kernel\\include\\ttos/abi/sys.h" 1
+# 31 "C:\\Users\\bened\\Documents\\GitHub\\TTOS_1-0\\kernel\\include\\ttos/abi/sys.h"
+typedef struct ttos_desk_launch {
+    char app_id[16];
+    char path[256];
+} ttos_desk_launch_t;
+_Static_assert(sizeof(ttos_desk_launch_t) == 272, "ttos_desk_launch_t must be 272 bytes");
+
+typedef struct ttos_win_list_entry {
+    uint32_t id;
+    uint32_t owner_pid;
+    char title[64];
+    char app_id[16];
+    uint8_t focused;
+    uint8_t minimized;
+    uint8_t _pad[6];
+} ttos_win_list_entry_t;
+_Static_assert(sizeof(ttos_win_list_entry_t) == 96, "ttos_win_list_entry_t must be 96 bytes");
+
+typedef struct ttos_wm_perf {
+    uint64_t frames;
+    uint32_t fps;
+    uint32_t frame_us_avg;
+    uint32_t frame_us_max;
+    uint32_t idle_ticks;
+} ttos_wm_perf_t;
+_Static_assert(sizeof(ttos_wm_perf_t) == 24, "ttos_wm_perf_t must be 24 bytes");
+# 69 "C:\\Users\\bened\\Documents\\GitHub\\TTOS_1-0\\kernel\\include\\ttos/abi/sys.h"
+typedef struct ttos_fs_stats {
+    uint64_t total_blocks;
+    uint64_t used_blocks;
+    uint64_t free_blocks;
+    uint64_t inode_count;
+    uint64_t used_inodes;
+    uint64_t verified_reads;
+    uint64_t encrypted_writes;
+    uint8_t stealth_mode;
+    uint8_t unlocked;
+    uint8_t _pad[6];
+} ttos_fs_stats_t;
+_Static_assert(sizeof(ttos_fs_stats_t) == 64, "ttos_fs_stats_t must be 64 bytes");
+
+
+
+
+
+
+typedef struct ttos_sb_entry {
+    char app[32];
+    char path[256];
+    uint8_t elf_sha256[32];
+    uint64_t allow;
+    uint64_t deny;
+    uint64_t updated;
+} ttos_sb_entry_t;
+_Static_assert(sizeof(ttos_sb_entry_t) == 344, "ttos_sb_entry_t must be 344 bytes");
+# 108 "C:\\Users\\bened\\Documents\\GitHub\\TTOS_1-0\\kernel\\include\\ttos/abi/sys.h"
+typedef struct ttos_app_entry {
+    char id[16];
+    char title[32];
+    uint32_t pid;
+    uint32_t flags;
+    uint32_t color;
+    uint32_t _pad;
+} ttos_app_entry_t;
+_Static_assert(sizeof(ttos_app_entry_t) == 64, "ttos_app_entry_t must be 64 bytes");
+# 132 "C:\\Users\\bened\\Documents\\GitHub\\TTOS_1-0\\kernel\\include\\ttos/abi/sys.h"
+typedef struct ttos_desk_handoff {
+    char app_id[16];
+    uint32_t kind;
+    uint32_t flags;
+    uint32_t text_len;
+    uint32_t split;
+    ttos_ai_params_t params;
+    uint32_t from_pid;
+    uint8_t _pad[12];
+    char text[4352u];
+} ttos_desk_handoff_t;
+_Static_assert(sizeof(ttos_desk_handoff_t) == 4448, "ttos_desk_handoff_t must be 4448 bytes");
+# 162 "C:\\Users\\bened\\Documents\\GitHub\\TTOS_1-0\\kernel\\include\\ttos/abi/sys.h"
+typedef struct ttos_ipcfg {
+    uint8_t mode;
+    uint8_t prefix_len;
+    uint8_t persist;
+    uint8_t source;
+    uint8_t ip[4];
+    uint8_t gateway[4];
+    uint8_t dns[4];
+} ttos_ipcfg_t;
+_Static_assert(sizeof(ttos_ipcfg_t) == 16, "ttos_ipcfg_t must be 16 bytes");
+
+typedef struct ttos_sysconfig {
+    uint8_t dark;
+    uint8_t kbd_layout;
+    uint8_t release;
+    uint8_t stealth;
+    uint8_t ttfs_unlocked;
+    uint8_t acpi;
+    uint8_t killswitch;
+    uint8_t ai_route;
+    uint32_t spec_rev;
+    uint32_t _pad;
+    ttos_ipcfg_t ipcfg;
+    char version[16];
+} ttos_sysconfig_t;
+_Static_assert(sizeof(ttos_sysconfig_t) == 48, "ttos_sysconfig_t must be 48 bytes");
+
+
+
+
+typedef struct ttos_ai_model {
+    char name[24u];
+    uint32_t flags;
+    uint32_t size_kib;
+} ttos_ai_model_t;
+_Static_assert(sizeof(ttos_ai_model_t) == 32, "ttos_ai_model_t must be 32 bytes");
+
+
+
+
+
+
+
+typedef struct ttos_proc_caps {
+    uint32_t pid;
+    uint32_t _pad;
+    uint64_t declared;
+    uint64_t granted;
+    uint64_t denied;
+} ttos_proc_caps_t;
+_Static_assert(sizeof(ttos_proc_caps_t) == 32, "ttos_proc_caps_t must be 32 bytes");
+# 30 "C:\\Users\\bened\\Documents\\GitHub\\TTOS_1-0\\userspace\\libttos\\include\\ttos.h" 2
 
 
 
@@ -221125,6 +224427,59 @@ int64_t ttos_net_resolve(const char* name, ttos_sockaddr_t* out, int64_t timeout
 int64_t ttos_net_ping(const ttos_sockaddr_t* to, int64_t timeout_ms);
 int64_t ttos_net_killswitch(uint32_t on);
 int64_t ttos_ai_ask(const char* prompt, size_t len, char* out, size_t cap, int64_t timeout_ms);
+
+
+int64_t ttos_clipboard_get(char* buf, size_t cap);
+int64_t ttos_clipboard_set(const char* data, size_t len);
+int64_t ttos_clipboard_clear(void);
+
+
+
+int64_t ttos_map_file(const char* path, const void** out_data, uint64_t* out_size);
+void ttos_ai_params_init(ttos_ai_params_t* p);
+int64_t ttos_ai_submit(const ttos_ai_params_t* p_or_null, const char* prompt, size_t len,
+                       int64_t timeout_ms);
+int64_t ttos_ai_read(int64_t id, char* buf, size_t cap, int64_t timeout_ms);
+int64_t ttos_ai_cancel(int64_t id);
+int64_t ttos_ai_info(ttos_ai_info_t* out);
+
+int64_t ttos_ai_serve_ready(const char* model);
+int64_t ttos_ai_serve_take(ttos_ai_job_t* job, char* prompt, size_t cap, int64_t timeout_ms);
+int64_t ttos_ai_serve_emit(int64_t id, const char* data, size_t len);
+int64_t ttos_ai_serve_done(int64_t id, const char* error_or_null);
+
+
+int64_t ttos_net_poll(ttos_poll_item_t* items, size_t n, int64_t timeout_ms);
+int64_t ttos_net_cap_start(const ttos_capture_filter_t* filter_or_null);
+int64_t ttos_net_cap_read(uint32_t after_seq, void* buf, size_t len);
+int64_t ttos_net_cap_stop(uint32_t flags);
+int64_t ttos_net_scan_start(const ttos_scan_req_t* req);
+int64_t ttos_net_scan_status(ttos_scan_status_t* out_or_null, uint32_t flags);
+int64_t ttos_net_scan_results(ttos_scan_result_t* out, size_t start, size_t max);
+int64_t ttos_net_fw_list(uint32_t what, void* out, size_t max);
+int64_t ttos_net_fw_add(const ttos_fw_rule_t* rule);
+int64_t ttos_net_fw_remove(uint32_t rule_id);
+int64_t ttos_sb_db_list(ttos_sb_entry_t* out, size_t max);
+int64_t ttos_sb_db_set(const ttos_sb_entry_t* entry);
+int64_t ttos_sb_db_remove(const char* path_or_null);
+int64_t ttos_power(uint32_t action);
+int64_t ttos_desk_notify(uint32_t level, const char* text);
+int64_t ttos_desk_launch(const char* app_id, const char* path_or_null);
+int64_t ttos_desk_open_path(const char* path);
+int64_t ttos_desk_take_path(char* buf, size_t cap);
+int64_t ttos_desk_list_windows(ttos_win_list_entry_t* out, size_t max);
+int64_t ttos_desk_close_window(uint32_t win_id);
+int64_t ttos_desk_perf(ttos_wm_perf_t* out);
+int64_t ttos_desk_unlock_dialog(void);
+int64_t ttos_fs_ctl(uint32_t op, void* buf, size_t len);
+
+
+int64_t ttos_sys_config(uint32_t op, int64_t arg, void* buf, size_t len);
+int64_t ttos_cfg_get(ttos_sysconfig_t* out);
+int64_t ttos_net_admin(uint32_t op, int64_t arg, void* buf, size_t len);
+int64_t ttos_desk_list_apps(ttos_app_entry_t* out, size_t max);
+int64_t ttos_desk_handoff(const ttos_desk_handoff_t* h);
+int64_t ttos_desk_take_handoff(ttos_desk_handoff_t* out);
 
 
 int64_t ttos_net_parse_ipv4(const char* s, uint8_t out[4]);
@@ -223104,6 +226459,14 @@ static mp_obj_t mod_ttos_cap_request(mp_obj_t kw_obj) {
         cap = (1ull << 7);
     } else if (strcmp(kw, "vault") == 0) {
         cap = (1ull << 8);
+    } else if (strcmp(kw, "clipboard") == 0) {
+        cap = (1ull << 9);
+    } else if (strcmp(kw, "ai") == 0) {
+        cap = (1ull << 10);
+    } else if (strcmp(kw, "net_raw") == 0) {
+        cap = (1ull << 11);
+    } else if (strcmp(kw, "sys_admin") == 0) {
+        cap = (1ull << 12);
     } else {
         mp_raise_ValueError((mp_rom_error_text_t)"unknown capability");
     }
@@ -223121,7 +226484,7 @@ static mp_obj_t mod_ttos_cap_request(mp_obj_t kw_obj) {
     return ((mp_obj_t)(((1) << 3) | 6));
 }
 static const mp_obj_fun_builtin_fixed_t mod_ttos_cap_request_obj = {{&mp_type_fun_builtin_1}, .fun._1 = mod_ttos_cap_request};
-# 212 "C:\\Users\\bened\\Documents\\GitHub\\TTOS_1-0\\userspace\\runtimes\\micropython\\port\\modttos.c"
+# 220 "C:\\Users\\bened\\Documents\\GitHub\\TTOS_1-0\\userspace\\runtimes\\micropython\\port\\modttos.c"
 static mp_obj_t mac_str(const uint8_t mac[6]) {
     static const char hex[] = "0123456789abcdef";
     char buf[17];
@@ -223250,6 +226613,53 @@ static mp_obj_t mod_ttos_ai_ask(size_t n_args, const mp_obj_t *args) {
     return s;
 }
 static const mp_obj_fun_builtin_var_t mod_ttos_ai_ask_obj = {{&mp_type_fun_builtin_var}, ((uint32_t)((((uint32_t)(1)) << 17) | (((uint32_t)(2)) << 1) | ((0) ? 1 : 0))), .fun.var = mod_ttos_ai_ask};
+# 356 "C:\\Users\\bened\\Documents\\GitHub\\TTOS_1-0\\userspace\\runtimes\\micropython\\port\\modttos.c"
+static mp_obj_t mod_ttos_clipboard_get(void) {
+    char *buf = ((char *)(m_malloc(sizeof(char) * (16384u))));
+    int64_t rc = ttos_clipboard_get(buf, 16384u);
+    if (rc < 0) {
+        memset(buf, 0, 16384u);
+        ((void)(16384u), m_free(buf));
+        mp_ttos_raise_oserror(rc);
+    }
+    size_t n = (rc > (int64_t)16384u) ? (size_t)16384u : (size_t)rc;
+    mp_obj_t s = mp_ttos_new_str_lossy((const uint8_t *)buf, n);
+    memset(buf, 0, 16384u);
+    ((void)(16384u), m_free(buf));
+    return s;
+}
+static const mp_obj_fun_builtin_fixed_t mod_ttos_clipboard_get_obj = {{&mp_type_fun_builtin_0}, .fun._0 = mod_ttos_clipboard_get};
+
+
+static mp_obj_t mod_ttos_clipboard_set(mp_obj_t data_obj) {
+    const char *data;
+    size_t len;
+    if ((mp_obj_is_qstr(data_obj) || (mp_obj_is_obj(data_obj) && (((mp_obj_base_t *)((void *)(data_obj)))->type == (&mp_type_str))))) {
+        data = mp_obj_str_get_data(data_obj, &len);
+    } else {
+        mp_buffer_info_t bufinfo;
+        if (!mp_get_buffer(data_obj, &bufinfo, (1))) {
+            mp_raise_TypeError((mp_rom_error_text_t)"clipboard_set expects str or buffer");
+        }
+        data = (const char *)bufinfo.buf;
+        len = bufinfo.len;
+    }
+    int64_t rc = ttos_clipboard_set(data, len);
+    if (rc < 0) {
+        mp_ttos_raise_oserror(rc);
+    }
+    return ((mp_obj_t)(((0) << 3) | 6));
+}
+static const mp_obj_fun_builtin_fixed_t mod_ttos_clipboard_set_obj = {{&mp_type_fun_builtin_1}, .fun._1 = mod_ttos_clipboard_set};
+
+static mp_obj_t mod_ttos_clipboard_clear(void) {
+    int64_t rc = ttos_clipboard_clear();
+    if (rc < 0) {
+        mp_ttos_raise_oserror(rc);
+    }
+    return ((mp_obj_t)(((0) << 3) | 6));
+}
+static const mp_obj_fun_builtin_fixed_t mod_ttos_clipboard_clear_obj = {{&mp_type_fun_builtin_0}, .fun._0 = mod_ttos_clipboard_clear};
 
 static const mp_rom_map_elem_t mp_module_ttos_globals_table[] = {
     { ((mp_obj_t)((((mp_uint_t)(MP_QSTR___name__)) << 3) | 2)), ((mp_obj_t)((((mp_uint_t)(MP_QSTR_ttos)) << 3) | 2)) },
@@ -223269,6 +226679,9 @@ static const mp_rom_map_elem_t mp_module_ttos_globals_table[] = {
     { ((mp_obj_t)((((mp_uint_t)(MP_QSTR_ping)) << 3) | 2)), (&mod_ttos_ping_obj) },
     { ((mp_obj_t)((((mp_uint_t)(MP_QSTR_killswitch)) << 3) | 2)), (&mod_ttos_killswitch_obj) },
     { ((mp_obj_t)((((mp_uint_t)(MP_QSTR_ai_ask)) << 3) | 2)), (&mod_ttos_ai_ask_obj) },
+    { ((mp_obj_t)((((mp_uint_t)(MP_QSTR_clipboard_get)) << 3) | 2)), (&mod_ttos_clipboard_get_obj) },
+    { ((mp_obj_t)((((mp_uint_t)(MP_QSTR_clipboard_set)) << 3) | 2)), (&mod_ttos_clipboard_set_obj) },
+    { ((mp_obj_t)((((mp_uint_t)(MP_QSTR_clipboard_clear)) << 3) | 2)), (&mod_ttos_clipboard_clear_obj) },
 };
 static const mp_obj_dict_t mp_module_ttos_globals = { .base = {&mp_type_dict}, .map = { .all_keys_are_qstrs = 1, .is_fixed = 1, .is_ordered = 1, .used = (sizeof(mp_module_ttos_globals_table) / sizeof((mp_module_ttos_globals_table)[0])), .alloc = (sizeof(mp_module_ttos_globals_table) / sizeof((mp_module_ttos_globals_table)[0])), .table = (mp_map_elem_t *)(mp_rom_map_elem_t *)mp_module_ttos_globals_table, }, };
 
@@ -223631,7 +227044,7 @@ typedef struct ttos_sysinfo {
 _Static_assert(sizeof(ttos_sysinfo_t) == 80, "ttos_sysinfo_t must be 80 bytes");
 # 25 "C:\\Users\\bened\\Documents\\GitHub\\TTOS_1-0\\userspace\\libttos\\include\\ttos.h" 2
 # 1 "C:\\Users\\bened\\Documents\\GitHub\\TTOS_1-0\\kernel\\include\\ttos/abi/win.h" 1
-# 22 "C:\\Users\\bened\\Documents\\GitHub\\TTOS_1-0\\kernel\\include\\ttos/abi/win.h"
+# 24 "C:\\Users\\bened\\Documents\\GitHub\\TTOS_1-0\\kernel\\include\\ttos/abi/win.h"
 typedef struct ttos_rect {
     int32_t x;
     int32_t y;
@@ -223649,6 +227062,8 @@ typedef struct ttos_win_desc {
 } ttos_win_desc_t;
 _Static_assert(sizeof(ttos_win_desc_t) == 72, "ttos_win_desc_t must be 72 bytes");
 
+
+
 typedef struct ttos_win_info {
     uint64_t surface;
     int32_t width;
@@ -223658,7 +227073,7 @@ typedef struct ttos_win_info {
     uint64_t _reserved;
 } ttos_win_info_t;
 _Static_assert(sizeof(ttos_win_info_t) == 32, "ttos_win_info_t must be 32 bytes");
-# 100 "C:\\Users\\bened\\Documents\\GitHub\\TTOS_1-0\\kernel\\include\\ttos/abi/win.h"
+# 108 "C:\\Users\\bened\\Documents\\GitHub\\TTOS_1-0\\kernel\\include\\ttos/abi/win.h"
 typedef struct ttos_event {
     uint32_t type;
     uint16_t buttons;
@@ -223674,7 +227089,7 @@ _Static_assert(sizeof(ttos_event_t) == 32, "ttos_event_t must be 32 bytes");
 # 1 "C:\\Users\\bened\\Documents\\GitHub\\TTOS_1-0\\kernel\\include\\ttos/abi/caps.h" 1
 # 27 "C:\\Users\\bened\\Documents\\GitHub\\TTOS_1-0\\userspace\\libttos\\include\\ttos.h" 2
 # 1 "C:\\Users\\bened\\Documents\\GitHub\\TTOS_1-0\\kernel\\include\\ttos/abi/net.h" 1
-# 55 "C:\\Users\\bened\\Documents\\GitHub\\TTOS_1-0\\kernel\\include\\ttos/abi/net.h"
+# 56 "C:\\Users\\bened\\Documents\\GitHub\\TTOS_1-0\\kernel\\include\\ttos/abi/net.h"
 typedef struct ttos_sockaddr {
     uint8_t addr[4];
     uint16_t port;
@@ -223725,7 +227140,267 @@ typedef struct ttos_net_conn {
     char app[32];
 } ttos_net_conn_t;
 _Static_assert(sizeof(ttos_net_conn_t) == 72, "ttos_net_conn_t must be 72 bytes");
+# 118 "C:\\Users\\bened\\Documents\\GitHub\\TTOS_1-0\\kernel\\include\\ttos/abi/net.h"
+typedef struct ttos_poll_item {
+    int64_t handle;
+    uint16_t kind;
+    uint16_t events;
+    uint16_t revents;
+    uint16_t _pad;
+} ttos_poll_item_t;
+_Static_assert(sizeof(ttos_poll_item_t) == 16, "ttos_poll_item_t must be 16 bytes");
+# 147 "C:\\Users\\bened\\Documents\\GitHub\\TTOS_1-0\\kernel\\include\\ttos/abi/net.h"
+typedef struct ttos_capture_filter {
+    uint8_t proto;
+    uint8_t has_addr;
+    uint16_t port;
+    uint8_t addr[4];
+} ttos_capture_filter_t;
+_Static_assert(sizeof(ttos_capture_filter_t) == 8, "ttos_capture_filter_t must be 8 bytes");
+
+
+
+typedef struct ttos_capture_meta {
+    uint32_t seq;
+    uint32_t len;
+    uint64_t time_ms;
+    uint8_t dir;
+    uint8_t proto;
+    uint8_t verdict;
+    uint8_t _pad;
+    uint8_t src_addr[4];
+    uint8_t dst_addr[4];
+    uint16_t src_port;
+    uint16_t dst_port;
+} ttos_capture_meta_t;
+_Static_assert(sizeof(ttos_capture_meta_t) == 32, "ttos_capture_meta_t must be 32 bytes");
+
+typedef struct ttos_scan_req {
+    uint8_t first_addr[4];
+    uint16_t host_count;
+    uint8_t mode;
+    uint8_t parallel;
+    uint16_t timeout_ms;
+    uint8_t range_count;
+    uint8_t grab_banner;
+    uint16_t port_lo[8];
+    uint16_t port_hi[8];
+} ttos_scan_req_t;
+_Static_assert(sizeof(ttos_scan_req_t) == 44, "ttos_scan_req_t must be 44 bytes");
+
+typedef struct ttos_scan_status {
+    uint8_t running;
+    uint8_t _pad[3];
+    uint32_t probes_total;
+    uint32_t probes_done;
+    uint32_t open_count;
+} ttos_scan_status_t;
+_Static_assert(sizeof(ttos_scan_status_t) == 16, "ttos_scan_status_t must be 16 bytes");
+
+typedef struct ttos_scan_result {
+    uint8_t addr[4];
+    uint16_t port;
+    uint8_t state;
+    uint8_t banner_len;
+    uint32_t rtt_ms;
+    char banner[64];
+} ttos_scan_result_t;
+_Static_assert(sizeof(ttos_scan_result_t) == 76, "ttos_scan_result_t must be 76 bytes");
+
+typedef struct ttos_fw_rule {
+    uint32_t id;
+    uint8_t dir;
+    uint8_t action;
+    uint8_t proto;
+    uint8_t flags;
+    uint16_t port;
+    uint16_t _pad1;
+    uint32_t pid;
+    char app[32];
+    uint64_t hits;
+} ttos_fw_rule_t;
+_Static_assert(sizeof(ttos_fw_rule_t) == 56, "ttos_fw_rule_t must be 56 bytes");
+
+typedef struct ttos_fw_event {
+    uint64_t time_ms;
+    uint8_t dir;
+    uint8_t proto;
+    uint8_t reason;
+    uint8_t _pad;
+    uint8_t remote_addr[4];
+    uint16_t remote_port;
+    uint16_t local_port;
+    uint32_t pid;
+    char app[32];
+} ttos_fw_event_t;
+_Static_assert(sizeof(ttos_fw_event_t) == 56, "ttos_fw_event_t must be 56 bytes");
 # 28 "C:\\Users\\bened\\Documents\\GitHub\\TTOS_1-0\\userspace\\libttos\\include\\ttos.h" 2
+# 1 "C:\\Users\\bened\\Documents\\GitHub\\TTOS_1-0\\kernel\\include\\ttos/abi/ai.h" 1
+# 53 "C:\\Users\\bened\\Documents\\GitHub\\TTOS_1-0\\kernel\\include\\ttos/abi/ai.h"
+typedef struct ttos_ai_params {
+    uint32_t route;
+    uint32_t max_tokens;
+    uint32_t temperature_milli;
+    uint32_t top_p_milli;
+    uint64_t seed;
+    char model[24u];
+} ttos_ai_params_t;
+_Static_assert(sizeof(ttos_ai_params_t) == 48, "ttos_ai_params_t must be 48 bytes");
+
+typedef struct ttos_ai_job {
+    int32_t id;
+    uint32_t prompt_len;
+    ttos_ai_params_t params;
+} ttos_ai_job_t;
+_Static_assert(sizeof(ttos_ai_job_t) == 56, "ttos_ai_job_t must be 56 bytes");
+
+typedef struct ttos_ai_info {
+    uint8_t route;
+    uint8_t route_source;
+    uint8_t local_state;
+    uint8_t host_state;
+    uint8_t stealth;
+    uint8_t route_saved;
+    uint8_t _pad[2];
+    uint32_t local_requests;
+    uint32_t local_tok_s_x10;
+    char local_model[24u];
+    char host_model[48];
+} ttos_ai_info_t;
+_Static_assert(sizeof(ttos_ai_info_t) == 88, "ttos_ai_info_t must be 88 bytes");
+# 29 "C:\\Users\\bened\\Documents\\GitHub\\TTOS_1-0\\userspace\\libttos\\include\\ttos.h" 2
+# 1 "C:\\Users\\bened\\Documents\\GitHub\\TTOS_1-0\\kernel\\include\\ttos/abi/sys.h" 1
+# 31 "C:\\Users\\bened\\Documents\\GitHub\\TTOS_1-0\\kernel\\include\\ttos/abi/sys.h"
+typedef struct ttos_desk_launch {
+    char app_id[16];
+    char path[256];
+} ttos_desk_launch_t;
+_Static_assert(sizeof(ttos_desk_launch_t) == 272, "ttos_desk_launch_t must be 272 bytes");
+
+typedef struct ttos_win_list_entry {
+    uint32_t id;
+    uint32_t owner_pid;
+    char title[64];
+    char app_id[16];
+    uint8_t focused;
+    uint8_t minimized;
+    uint8_t _pad[6];
+} ttos_win_list_entry_t;
+_Static_assert(sizeof(ttos_win_list_entry_t) == 96, "ttos_win_list_entry_t must be 96 bytes");
+
+typedef struct ttos_wm_perf {
+    uint64_t frames;
+    uint32_t fps;
+    uint32_t frame_us_avg;
+    uint32_t frame_us_max;
+    uint32_t idle_ticks;
+} ttos_wm_perf_t;
+_Static_assert(sizeof(ttos_wm_perf_t) == 24, "ttos_wm_perf_t must be 24 bytes");
+# 69 "C:\\Users\\bened\\Documents\\GitHub\\TTOS_1-0\\kernel\\include\\ttos/abi/sys.h"
+typedef struct ttos_fs_stats {
+    uint64_t total_blocks;
+    uint64_t used_blocks;
+    uint64_t free_blocks;
+    uint64_t inode_count;
+    uint64_t used_inodes;
+    uint64_t verified_reads;
+    uint64_t encrypted_writes;
+    uint8_t stealth_mode;
+    uint8_t unlocked;
+    uint8_t _pad[6];
+} ttos_fs_stats_t;
+_Static_assert(sizeof(ttos_fs_stats_t) == 64, "ttos_fs_stats_t must be 64 bytes");
+
+
+
+
+
+
+typedef struct ttos_sb_entry {
+    char app[32];
+    char path[256];
+    uint8_t elf_sha256[32];
+    uint64_t allow;
+    uint64_t deny;
+    uint64_t updated;
+} ttos_sb_entry_t;
+_Static_assert(sizeof(ttos_sb_entry_t) == 344, "ttos_sb_entry_t must be 344 bytes");
+# 108 "C:\\Users\\bened\\Documents\\GitHub\\TTOS_1-0\\kernel\\include\\ttos/abi/sys.h"
+typedef struct ttos_app_entry {
+    char id[16];
+    char title[32];
+    uint32_t pid;
+    uint32_t flags;
+    uint32_t color;
+    uint32_t _pad;
+} ttos_app_entry_t;
+_Static_assert(sizeof(ttos_app_entry_t) == 64, "ttos_app_entry_t must be 64 bytes");
+# 132 "C:\\Users\\bened\\Documents\\GitHub\\TTOS_1-0\\kernel\\include\\ttos/abi/sys.h"
+typedef struct ttos_desk_handoff {
+    char app_id[16];
+    uint32_t kind;
+    uint32_t flags;
+    uint32_t text_len;
+    uint32_t split;
+    ttos_ai_params_t params;
+    uint32_t from_pid;
+    uint8_t _pad[12];
+    char text[4352u];
+} ttos_desk_handoff_t;
+_Static_assert(sizeof(ttos_desk_handoff_t) == 4448, "ttos_desk_handoff_t must be 4448 bytes");
+# 162 "C:\\Users\\bened\\Documents\\GitHub\\TTOS_1-0\\kernel\\include\\ttos/abi/sys.h"
+typedef struct ttos_ipcfg {
+    uint8_t mode;
+    uint8_t prefix_len;
+    uint8_t persist;
+    uint8_t source;
+    uint8_t ip[4];
+    uint8_t gateway[4];
+    uint8_t dns[4];
+} ttos_ipcfg_t;
+_Static_assert(sizeof(ttos_ipcfg_t) == 16, "ttos_ipcfg_t must be 16 bytes");
+
+typedef struct ttos_sysconfig {
+    uint8_t dark;
+    uint8_t kbd_layout;
+    uint8_t release;
+    uint8_t stealth;
+    uint8_t ttfs_unlocked;
+    uint8_t acpi;
+    uint8_t killswitch;
+    uint8_t ai_route;
+    uint32_t spec_rev;
+    uint32_t _pad;
+    ttos_ipcfg_t ipcfg;
+    char version[16];
+} ttos_sysconfig_t;
+_Static_assert(sizeof(ttos_sysconfig_t) == 48, "ttos_sysconfig_t must be 48 bytes");
+
+
+
+
+typedef struct ttos_ai_model {
+    char name[24u];
+    uint32_t flags;
+    uint32_t size_kib;
+} ttos_ai_model_t;
+_Static_assert(sizeof(ttos_ai_model_t) == 32, "ttos_ai_model_t must be 32 bytes");
+
+
+
+
+
+
+
+typedef struct ttos_proc_caps {
+    uint32_t pid;
+    uint32_t _pad;
+    uint64_t declared;
+    uint64_t granted;
+    uint64_t denied;
+} ttos_proc_caps_t;
+_Static_assert(sizeof(ttos_proc_caps_t) == 32, "ttos_proc_caps_t must be 32 bytes");
+# 30 "C:\\Users\\bened\\Documents\\GitHub\\TTOS_1-0\\userspace\\libttos\\include\\ttos.h" 2
 
 
 
@@ -223790,6 +227465,59 @@ int64_t ttos_net_resolve(const char* name, ttos_sockaddr_t* out, int64_t timeout
 int64_t ttos_net_ping(const ttos_sockaddr_t* to, int64_t timeout_ms);
 int64_t ttos_net_killswitch(uint32_t on);
 int64_t ttos_ai_ask(const char* prompt, size_t len, char* out, size_t cap, int64_t timeout_ms);
+
+
+int64_t ttos_clipboard_get(char* buf, size_t cap);
+int64_t ttos_clipboard_set(const char* data, size_t len);
+int64_t ttos_clipboard_clear(void);
+
+
+
+int64_t ttos_map_file(const char* path, const void** out_data, uint64_t* out_size);
+void ttos_ai_params_init(ttos_ai_params_t* p);
+int64_t ttos_ai_submit(const ttos_ai_params_t* p_or_null, const char* prompt, size_t len,
+                       int64_t timeout_ms);
+int64_t ttos_ai_read(int64_t id, char* buf, size_t cap, int64_t timeout_ms);
+int64_t ttos_ai_cancel(int64_t id);
+int64_t ttos_ai_info(ttos_ai_info_t* out);
+
+int64_t ttos_ai_serve_ready(const char* model);
+int64_t ttos_ai_serve_take(ttos_ai_job_t* job, char* prompt, size_t cap, int64_t timeout_ms);
+int64_t ttos_ai_serve_emit(int64_t id, const char* data, size_t len);
+int64_t ttos_ai_serve_done(int64_t id, const char* error_or_null);
+
+
+int64_t ttos_net_poll(ttos_poll_item_t* items, size_t n, int64_t timeout_ms);
+int64_t ttos_net_cap_start(const ttos_capture_filter_t* filter_or_null);
+int64_t ttos_net_cap_read(uint32_t after_seq, void* buf, size_t len);
+int64_t ttos_net_cap_stop(uint32_t flags);
+int64_t ttos_net_scan_start(const ttos_scan_req_t* req);
+int64_t ttos_net_scan_status(ttos_scan_status_t* out_or_null, uint32_t flags);
+int64_t ttos_net_scan_results(ttos_scan_result_t* out, size_t start, size_t max);
+int64_t ttos_net_fw_list(uint32_t what, void* out, size_t max);
+int64_t ttos_net_fw_add(const ttos_fw_rule_t* rule);
+int64_t ttos_net_fw_remove(uint32_t rule_id);
+int64_t ttos_sb_db_list(ttos_sb_entry_t* out, size_t max);
+int64_t ttos_sb_db_set(const ttos_sb_entry_t* entry);
+int64_t ttos_sb_db_remove(const char* path_or_null);
+int64_t ttos_power(uint32_t action);
+int64_t ttos_desk_notify(uint32_t level, const char* text);
+int64_t ttos_desk_launch(const char* app_id, const char* path_or_null);
+int64_t ttos_desk_open_path(const char* path);
+int64_t ttos_desk_take_path(char* buf, size_t cap);
+int64_t ttos_desk_list_windows(ttos_win_list_entry_t* out, size_t max);
+int64_t ttos_desk_close_window(uint32_t win_id);
+int64_t ttos_desk_perf(ttos_wm_perf_t* out);
+int64_t ttos_desk_unlock_dialog(void);
+int64_t ttos_fs_ctl(uint32_t op, void* buf, size_t len);
+
+
+int64_t ttos_sys_config(uint32_t op, int64_t arg, void* buf, size_t len);
+int64_t ttos_cfg_get(ttos_sysconfig_t* out);
+int64_t ttos_net_admin(uint32_t op, int64_t arg, void* buf, size_t len);
+int64_t ttos_desk_list_apps(ttos_app_entry_t* out, size_t max);
+int64_t ttos_desk_handoff(const ttos_desk_handoff_t* h);
+int64_t ttos_desk_take_handoff(ttos_desk_handoff_t* out);
 
 
 int64_t ttos_net_parse_ipv4(const char* s, uint8_t out[4]);

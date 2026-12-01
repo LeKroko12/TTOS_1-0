@@ -1,0 +1,22 @@
+TTOS 1.0 - vendored language models (userspace/models/)
+=========================================================
+
+stories260K (stories260K.bin, tok512.bin, readme.md)
+  Origin   : https://huggingface.co/karpathy/tinyllamas (directory stories260K/)
+  Revision : 0bd21da7698eaf29a0d7de3992de8a46ef624add
+  License  : MIT (according to the model card of karpathy/tinyllamas;
+             the repository has no separate LICENSE file)
+  Training : TinyStories (roneneldan/TinyStories), CDLA-Sharing-1.0,
+             arXiv:2305.07759
+  Hashes   : SHA-256 pinned in userspace/runtimes/runtimes.lock ("model:" lines)
+
+stories15M (optional, never part of the repository)
+  stories15M wird nur bei Bedarf nach build/downloads/models/ geladen:
+      python scripts/fetch_runtimes.py --only model:stories15M
+  Origin   : https://huggingface.co/karpathy/tinyllamas (stories15M.bin, revision
+             0bd21da7698eaf29a0d7de3992de8a46ef624add) and tokenizer.bin of llama2.c
+             commit 350e04fe35433e6d2941dce5a1f53308f87058eb
+  License  : MIT (model card), training data TinyStories (CDLA-Sharing-1.0)
+
+Engine: llama2.c (https://github.com/karpathy/llama2.c), commit
+350e04fe35433e6d2941dce5a1f53308f87058eb, MIT, see userspace/runtimes/llama2c/upstream/LICENSE.

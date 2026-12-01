@@ -1,12 +1,14 @@
 #include "syscall/syscall.hpp"
 #include "drivers/timer.hpp"
 #include "mm/heap.hpp"
+#include "ttos/abi/ai.h"
 #include "ttos/abi/caps.h"
 #include "ttos/abi/kernel_rust.h"
 #include "ttos/abi/net.h"
 
 /*
- * TTOS 1.0 - Network & AI bridge syscalls 29..44 (spec rev 6 §4.4, §4.6).
+ * TTOS 1.0 - Network & AI bridge syscalls 29..44 (spec rev 6 §4.4, §4.6;
+ * AI_ASK routing spec rev 8 §4.6).
  *
  * Every handler follows the order of spec §4.6:
  *   1. check and copy arguments (§4.5, ttos_sockaddr_t._pad != 0 -> INVAL),
@@ -20,8 +22,8 @@
  * User buffers larger than 256 bytes are staged in kmalloc buffers (§4.5).
  */
 
-static_assert(TTOS_SYS_NET_SOCKET == 29 && TTOS_SYS_AI_ASK == 44 && TTOS_SYS_COUNT == 45,
-              "network syscall numbering (spec rev 6 4.4)");
+static_assert(TTOS_SYS_NET_SOCKET == 29 && TTOS_SYS_AI_ASK == 44 && TTOS_SYS_COUNT == 66,
+              "network syscall numbering (spec rev 9 4.4)");
 static_assert(sizeof(ttos_sockaddr_t) == 8, "ttos_sockaddr_t (spec rev 6 10.8)");
 
 namespace ttos::sys::detail {
@@ -157,6 +159,38 @@ int64_t net_enter(Task* t, uint64_t cap) {
 bool resolve_name_char_ok(uint8_t c) {
     return (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') ||
            c == '.' || c == '-';
+}
+
+// ---- AI request helpers (spec rev 8 §4.5, §4.6) ------------------------------
+
+// Zero-fills and frees a prompt / answer buffer (§4.5).
+void secure_free(uint8_t* p, size_t len) {
+    if (!p) {
+        return;
+    }
+    proc::detail::mem_zero(p, len);
+    kfree(p);
+}
+
+// Every parameter at its default (§7.20), route already resolved.
+void ai_default_params(ttos_ai_params_t* p, uint32_t route) {
+    proc::detail::mem_zero(p, sizeof(*p));
+    p->route = route;
+    p->max_tokens = 0;                              // -> TTOS_AI_MAX_TOKENS_DEFAULT
+    p->temperature_milli = TTOS_AI_TEMP_DEFAULT;    // -> 800
+    p->top_p_milli = 0;                             // -> 900
+    p->seed = 0;                                    // -> random, != 0
+}
+
+// True while the process owns an open AI_STREAM on `route` (spec rev 8 §4.9).
+bool ai_stream_open_on(Task* t, uint32_t route) {
+    if (t->ai_stream_id <= 0) {
+        return false;
+    }
+    if (ttai_request_owner(t->ai_stream_id) != static_cast<int64_t>(t->pid)) {
+        return false;   // the request vanished in ai_bridge; READ closes the stream
+    }
+    return t->ai_stream_route == route;
 }
 
 } // namespace
@@ -568,9 +602,12 @@ int64_t sys_net_killswitch(Task* t, uint64_t on) {
     return TTOS_OK;
 }
 
-// 44: AI_ASK(prompt, plen, out, cap, timeout_ms)
+// 44: AI_ASK(prompt, plen, out, cap, timeout_ms) - blocking variant of the
+// AI request path (spec rev 8 §4.6): route from the setting, capability AI
+// (LOCAL) or NET (HOST), ttai_submit_ex with every parameter at its default.
 int64_t sys_ai_ask(Task* t, uint64_t prompt_u, uint64_t plen, uint64_t out_u, uint64_t cap,
                    uint64_t to) {
+    // 1. Arguments as before.
     if (plen == 0) {
         return TTOS_ERR_INVAL;
     }
@@ -587,33 +624,50 @@ int64_t sys_ai_ask(Task* t, uint64_t prompt_u, uint64_t plen, uint64_t out_u, ui
         !user_range_ok(out_u, static_cast<size_t>(cap), true) || prompt_u == 0 || out_u == 0) {
         return TTOS_ERR_FAULT;
     }
-    int64_t rc = net_enter(t, TTOS_CAP_NET);
+
+    // 2. Route: the setting, or the route of the request this call already owns.
+    const bool submitted = t->restart.ai_req_id > 0;
+    const uint32_t route = submitted ? t->restart.ai_route : ttai_route();
+    const bool host = (route == TTOS_AI_ROUTE_HOST);
+
+    // 3. Capability through the prompt flow: LOCAL -> AI, HOST -> NET. Only the
+    //    host route touches the NIC (E13.2, §9.5).
+    int64_t rc = host ? net_enter(t, TTOS_CAP_NET) : require_cap(t, TTOS_CAP_AI);
     if (rc != TTOS_OK) {
         return rc;
     }
 
-    // First phase: submit the prompt once the shared bridge is free (§7.15.3).
-    if (t->restart.ai_req_id <= 0) {
-        StageBuf p;
-        if (!stage_alloc(&p, static_cast<size_t>(plen))) {
+    // First phase: submit once the slot of the route is free.
+    if (!submitted) {
+        // 4. An open AI_STREAM of this process on the same route -> LIMIT.
+        if (ai_stream_open_on(t, route)) {
+            return TTOS_ERR_LIMIT;
+        }
+        // 5. ttai_submit_ex with default parameters and the resolved route.
+        const size_t n = static_cast<size_t>(plen);
+        auto* p = static_cast<uint8_t*>(kmalloc(n));
+        if (!p) {
             return TTOS_ERR_NOMEM;
         }
-        rc = copy_from_user(p.ptr, prompt_u, static_cast<size_t>(plen));
+        rc = copy_from_user(p, prompt_u, n);
         int32_t id = TTOS_ERR_FAULT;
         if (rc == TTOS_OK) {
-            id = ttai_submit(p.ptr, static_cast<size_t>(plen));
+            ttos_ai_params_t params;
+            ai_default_params(&params, route);
+            id = ttai_submit_ex(t->pid, &params, p, n);
         }
-        stage_free(&p);
+        secure_free(p, n);
         if (rc != TTOS_OK) {
             return rc;
         }
         if (id == TTOS_ERR_AGAIN) {
-            return net_wait(t, to);   // bridge busy; nothing to cancel on timeout
+            return net_wait(t, to);   // slot busy; nothing to cancel on timeout
         }
         if (id < 0) {
-            return id;                // NETDOWN (no bridge / kill switch), INVAL, TOOBIG
+            return id;                // HOST: NETDOWN, PERM; LOCAL: NOENT; INVAL, TOOBIG
         }
         t->restart.ai_req_id = id;
+        t->restart.ai_route = route;
         t->restart.net_started = true;
     }
 
@@ -622,9 +676,10 @@ int64_t sys_ai_ask(Task* t, uint64_t prompt_u, uint64_t plen, uint64_t out_u, ui
     int32_t status = TTAI_REQ_RUNNING;
     uint8_t probe = 0;
     const int64_t pr = ttai_read(id, 0, &probe, 1, &status);
+    probe = 0;
     if (pr < 0) {
         net_ctx_reset(t);
-        return TTOS_ERR_IO;           // request vanished (bridge reset)
+        return TTOS_ERR_IO;           // request vanished (bridge reset / wipe)
     }
     if (status == TTAI_REQ_RUNNING) {
         rc = net_wait(t, to);
@@ -636,31 +691,36 @@ int64_t sys_ai_ask(Task* t, uint64_t prompt_u, uint64_t plen, uint64_t out_u, ui
     }
     if (status != TTAI_REQ_DONE) {
         net_ctx_reset(t);
-        // Kill switch or lost bridge -> NETDOWN, a host error -> IO (§4.6).
-        if (ttnet_killswitch() || ttai_state() != TTAI_STATE_CONNECTED) {
-            return TTOS_ERR_NETDOWN;
+        if (host) {
+            // 6. HOST as in rev 6: kill switch or lost bridge -> NETDOWN, else IO.
+            if (ttnet_killswitch() || ttai_state() != TTAI_STATE_CONNECTED) {
+                return TTOS_ERR_NETDOWN;
+            }
+            return TTOS_ERR_IO;
         }
-        return TTOS_ERR_IO;
+        // 6. LOCAL: engine unavailable / start failed -> NOENT, engine error -> IO.
+        //    The kill switch never affects the local route.
+        return (ttai_request_error(id) == TTOS_ERR_NOENT) ? TTOS_ERR_NOENT : TTOS_ERR_IO;
     }
 
     // Done: copy the answer (truncated to `cap`) in the same syscall, so no
-    // other bridge user can replace the result in between.
-    StageBuf a;
-    if (!stage_alloc(&a, static_cast<size_t>(cap))) {
+    // other user of the slot can replace the result in between.
+    const size_t acap = static_cast<size_t>(cap);
+    auto* a = static_cast<uint8_t*>(kmalloc(acap));
+    if (!a) {
         net_ctx_reset(t);
         return TTOS_ERR_NOMEM;
     }
     int32_t st2 = TTAI_REQ_DONE;
-    rc = ttai_read(id, 0, a.ptr, static_cast<size_t>(cap), &st2);
+    rc = ttai_read(id, 0, a, acap, &st2);
     if (rc >= 0) {
-        const size_t n = (static_cast<uint64_t>(rc) > cap) ? static_cast<size_t>(cap)
-                                                           : static_cast<size_t>(rc);
-        const int64_t crc = copy_to_user(out_u, a.ptr, n);
+        const size_t n = (static_cast<uint64_t>(rc) > cap) ? acap : static_cast<size_t>(rc);
+        const int64_t crc = copy_to_user(out_u, a, n);
         rc = (crc == TTOS_OK) ? static_cast<int64_t>(n) : crc;
     } else {
         rc = TTOS_ERR_IO;
     }
-    stage_free(&a);
+    secure_free(a, acap);
     net_ctx_reset(t);
     return rc;
 }

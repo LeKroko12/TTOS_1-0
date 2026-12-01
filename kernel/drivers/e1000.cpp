@@ -1,4 +1,5 @@
 #include "drivers/e1000.hpp"
+#include "drivers/acpi.hpp"
 #include "drivers/pci.hpp"
 #include "drivers/serial.hpp"
 #include "arch/x86_64/idt.hpp"
@@ -253,7 +254,7 @@ bool alloc_dma() {
 }
 
 bool fail(const char* why) {
-    Serial::warn("TTOS_NET_NONE (e1000: %s)", why);
+    Serial::warn("e1000: %s", why);
     if (g_mmio) {
         wr(REG_IMC, 0xFFFFFFFFU);
         wr(REG_RCTL, 0);
@@ -276,7 +277,7 @@ bool E1000::init() {
 
     PciAddress pci{};
     if (!Pci::find_e1000(&pci)) {
-        Serial::warn("TTOS_NET_NONE (no e1000 NIC on PCI)");
+        Serial::info("e1000: no device on PCI");
         return false;
     }
 
@@ -382,7 +383,9 @@ bool E1000::init() {
     const uint8_t line = static_cast<uint8_t>(intr & 0xFFU);
     if (line >= 1 && line <= 15) {
         g_irq = line;
-        Idt::register_irq_handler(line, e1000_irq);
+        if (!Acpi::share_sci_line(line, e1000_irq)) {
+            Idt::register_irq_handler(line, e1000_irq);
+        }
         wr(REG_IMS, IMS_RXT0 | IMS_RXO | IMS_RXDMT0 | IMS_LSC);
     } else {
         g_irq = 0;
@@ -428,7 +431,7 @@ uint64_t E1000::irq_count() {
     return g_irq_count;
 }
 
-int32_t E1000::receive(uint8_t* buf, uint64_t cap) {
+int32_t E1000::rx(uint8_t* buf, uint64_t cap) {
     if (!g_present || !buf) {
         return 0;
     }
@@ -468,7 +471,7 @@ int32_t E1000::receive(uint8_t* buf, uint64_t cap) {
     return 0;
 }
 
-int32_t E1000::transmit(const uint8_t* frame, uint64_t len) {
+int32_t E1000::tx(const uint8_t* frame, uint64_t len) {
     if (!frame || len < FRAME_MIN || len > FRAME_MAX) {
         return TTOS_ERR_INVAL;
     }
@@ -501,22 +504,49 @@ int32_t E1000::transmit(const uint8_t* frame, uint64_t len) {
     return 0;
 }
 
+void E1000::shutdown() {
+    if (g_mmio) {
+        wr(REG_IMC, 0xFFFFFFFFU);
+        wr(REG_RCTL, 0);
+        wr(REG_TCTL, 0);
+        (void)rd(REG_ICR);
+    }
+    g_present = false;
+    barrier();
+    // Zero descriptor rings and every DMA buffer (they hold frame data).
+    if (g_rx_ring_phys) {
+        volatile uint64_t* p = static_cast<volatile uint64_t*>(Pmm::phys_to_virt(g_rx_ring_phys));
+        for (uint64_t i = 0; i < Pmm::PAGE_SIZE / sizeof(uint64_t); ++i) {
+            p[i] = 0;
+        }
+    }
+    if (g_tx_ring_phys) {
+        volatile uint64_t* p = static_cast<volatile uint64_t*>(Pmm::phys_to_virt(g_tx_ring_phys));
+        for (uint64_t i = 0; i < Pmm::PAGE_SIZE / sizeof(uint64_t); ++i) {
+            p[i] = 0;
+        }
+    }
+    for (uint32_t k = 0; k < RX_BUF_PAGES; ++k) {
+        if (g_rx_page_phys[k]) {
+            volatile uint64_t* p = static_cast<volatile uint64_t*>(Pmm::phys_to_virt(g_rx_page_phys[k]));
+            for (uint64_t i = 0; i < Pmm::PAGE_SIZE / sizeof(uint64_t); ++i) {
+                p[i] = 0;
+            }
+        }
+    }
+    for (uint32_t k = 0; k < TX_BUF_PAGES; ++k) {
+        if (g_tx_page_phys[k]) {
+            volatile uint64_t* p = static_cast<volatile uint64_t*>(Pmm::phys_to_virt(g_tx_page_phys[k]));
+            for (uint64_t i = 0; i < Pmm::PAGE_SIZE / sizeof(uint64_t); ++i) {
+                p[i] = 0;
+            }
+        }
+    }
+    for (uint32_t i = 0; i < TX_DESC_COUNT; ++i) {
+        g_tx_used[i] = false;
+    }
+    g_rx_next = 0;
+    g_tx_next = 0;
+}
+
 } // namespace ttos::drivers
-
-// ---- Section B: NIC (spec rev 6 §5.8, abi/kernel_rust.h) -----------------------
-
-extern "C" bool c_net_present(void) {
-    return ttos::drivers::E1000::present();
-}
-
-extern "C" bool c_net_link_up(void) {
-    return ttos::drivers::E1000::link_up();
-}
-
-extern "C" int32_t c_net_rx(uint8_t* buf, size_t cap) {
-    return ttos::drivers::E1000::receive(buf, static_cast<uint64_t>(cap));
-}
-
-extern "C" int32_t c_net_tx(const uint8_t* frame, size_t len) {
-    return ttos::drivers::E1000::transmit(frame, static_cast<uint64_t>(len));
-}

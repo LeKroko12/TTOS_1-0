@@ -11,16 +11,23 @@
 #include "gui/font.hpp"
 #include "gui/server_internal.hpp"
 #include "gui/ui.hpp"
+#include "gui/utf8.hpp"
 #include "gui/wm.hpp"
+#include "mm/heap.hpp"
 #include "mm/pmm.hpp"
+#include "power/power.hpp"
 #include "proc/proc.hpp"
+#include "ttos/abi/ai.h"
 #include "ttos/abi/caps.h"
 #include "ttos/abi/kernel_rust.h"
+#include "ttos/abi/net.h"
+#include "ttos/abi/sys.h"
 #include "ttos/abi/types.h"
 #include "ttos/abi/win.h"
 
 namespace ttos::gui {
 
+using ttos::apps::AnswerState;
 using ttos::apps::AppInfo;
 using ttos::apps::LaunchKind;
 using ttos::apps::LaunchResult;
@@ -66,21 +73,86 @@ bool                 g_sysmenu_open = false;
 bool                 g_netmenu_open = false;
 ttos_net_info_t      g_net_info{};
 bool                 g_last_killswitch = false;
-int32_t              g_last_ai_state = TTAI_STATE_NONE;
+ttos_ai_info_t       g_ai_info{};
 
 bool                 g_spotlight_open = false;
 LineEdit*            g_spotlight_edit = nullptr;
 LaunchResult         g_spotlight_results[8]{};
 size_t               g_spotlight_count = 0;
 int                  g_spotlight_sel = 0;
+bool                 g_spotlight_answer_mode = false;
+AnswerState          g_spotlight_answer_state = AnswerState::IDLE;
+char                 g_spotlight_answer_buf[4096]{};
+size_t               g_spotlight_answer_len = 0;
 
 bool                 g_unlock_open = false;
 bool                 g_unlock_error = false;
 LineEdit*            g_unlock_edit = nullptr;
 
+bool                 g_power_dialog_open = false;
+bool                 g_power_dialog_reboot = false;
+bool                 g_shutdown_active = false;
+
 detail::ToastEntry   g_toasts[detail::MAX_TOASTS]{};
 detail::PromptEntry  g_prompts[detail::PROMPT_SLOTS]{};
 int32_t              g_next_prompt_id = 1;
+
+// Vault / password-change prompt modal state (spec rev 9 §6.14, rev 10 §6.15)
+LineEdit*            g_vault_pw1 = nullptr;
+LineEdit*            g_vault_pw2 = nullptr;
+LineEdit*            g_vault_pw3 = nullptr;
+int32_t              g_vault_active_id = 0;
+int                  g_vault_focus = 0;
+char                 g_vault_err[96]{};
+
+// Ring-3 program apps & pending open-path / handoff storage (spec rev 9 §6.13, rev 10 §6.16)
+constexpr size_t     MAX_PROG_APPS = 16;
+detail::ProgramAppEntry g_prog_apps[MAX_PROG_APPS]{};
+
+struct OpenPathEntry {
+    bool     active;
+    uint32_t pid;
+    char     path[256];
+};
+OpenPathEntry        g_open_paths[MAX_PROG_APPS]{};
+
+struct HandoffSlot {
+    bool                 active;
+    uint32_t             pid;
+    ttos_desk_handoff_t* data;
+};
+HandoffSlot          g_handoff_slots[MAX_PROG_APPS]{};
+
+struct QueuedHandoff {
+    uint32_t             from_pid;
+    ttos_desk_handoff_t* data;
+};
+constexpr size_t     HANDOFF_QUEUE_MAX = 4;
+QueuedHandoff        g_handoff_queue[HANDOFF_QUEUE_MAX]{};
+size_t               g_handoff_q_head = 0;
+size_t               g_handoff_q_count = 0;
+
+// Desktop request queue executed by pid 0 (spec rev 9 §4.13, §6.13, E17; rev 10 E20)
+enum class DeskOp : uint8_t {
+    NONE              = 0,
+    LAUNCH            = 1,
+    OPEN_PATH         = 2,
+    CLOSE_WIN         = 3,
+    SESSION_THEME     = 4,
+    SESSION_TTFS_LOCK = 5,
+};
+struct DeskReq {
+    DeskOp   op;
+    uint32_t from_pid;
+    uint32_t win_id;
+    int64_t  session_arg;
+    char     app_id[16];
+    char     path[256];
+};
+constexpr size_t     DESK_QUEUE_MAX = 8;
+DeskReq              g_desk_queue[DESK_QUEUE_MAX]{};
+size_t               g_desk_q_head = 0;
+size_t               g_desk_q_count = 0;
 
 int                  g_hovered_dock = -1;
 
@@ -103,12 +175,28 @@ bool                 g_mod_alt = false;
 uint64_t             g_last_app_tick_ms = 0;
 uint64_t             g_last_sec = 0;
 bool                 g_last_vfs_unlocked = false;
+char                 g_last_clock_str[16]{};
+bool                 g_last_net_prompt = false;
 
-bool                 g_dirty = false;
-int                  g_dirty_x0 = 0;
-int                  g_dirty_y0 = 0;
-int                  g_dirty_x1 = 0;
-int                  g_dirty_y1 = 0;
+// R-FPS2: Damage list up to 32 rectangles with merging / bounding-box overflow
+constexpr size_t     MAX_DAMAGE_RECTS = 32;
+Rect                 g_damage[MAX_DAMAGE_RECTS]{};
+size_t               g_damage_count = 0;
+
+// R-FPS1, R-FPS7, R-FPS8: Frame pacing & performance counters
+uint64_t             g_last_frame_ms = 0;
+bool                 g_has_rendered_once = false;
+bool                 g_desktop_ready_logged = false;
+uint64_t             g_perf_frames = 0;
+uint32_t             g_perf_fps = 0;
+uint32_t             g_perf_max_us = 0;
+uint32_t             g_perf_idle_ticks = 0;
+uint64_t             g_perf_sec_start_ms = 0;
+uint32_t             g_perf_sec_frames = 0;
+uint32_t             g_perf_sec_idle = 0;
+uint32_t             g_frame_us_ring[64]{};
+size_t               g_frame_us_idx = 0;
+size_t               g_frame_us_count = 0;
 
 // ---------------------------------------------------------------------------
 // Small pure helpers
@@ -269,13 +357,20 @@ TopbarLayout compute_topbar_layout() {
     return l;
 }
 
+bool sysmenu_has_vault_lock() {
+    return Vfs::vault_state() == Vfs::VAULT_UNLOCKED;
+}
+
 Rect sysmenu_rect() {
-    return Rect{8, Compositor::TOPBAR_HEIGHT + 4, 220, 128};
+    int extra = sysmenu_has_vault_lock() ? 3 : 2;
+    // 4 base items (28 px each) + 8 px separator + extra items (28 px each) + 16 px padding
+    int h = 16 + (4 + extra) * 28 + 8;
+    return Rect{8, Compositor::TOPBAR_HEIGHT + 4, 224, h};
 }
 
 Rect netmenu_rect() {
     TopbarLayout l = compute_topbar_layout();
-    constexpr int w = 260;
+    constexpr int w = 304;
     constexpr int h = 156;
     int x = l.net_widget.x + l.net_widget.w - w;
     if (x < 8) x = 8;
@@ -293,10 +388,74 @@ Rect unlock_modal_rect() {
 Rect prompt_modal_rect() {
     int sw = Framebuffer::width();
     int sh = Framebuffer::height();
-    int w = 520;
-    int h = 204;
+    int w = 560;
+    int h = 244;
     return Rect{(sw - w) / 2, (sh - h) / 2, w, h};
 }
+
+Rect vault_modal_rect(uint32_t mode) {
+    int sw = Framebuffer::width();
+    int sh = Framebuffer::height();
+    int w = 520;
+    int h = 244;
+    if (mode == 3U) {
+        h = 296;
+    } else if (mode == 4U || mode == 5U) {
+        h = 356;
+    }
+    return Rect{(sw - w) / 2, (sh - h) / 2, w, h};
+}
+
+Rect power_modal_rect() {
+    int sw = Framebuffer::width();
+    int sh = Framebuffer::height();
+    int w = 480;
+    int h = g_stealth ? 204 : 180;
+    return Rect{(sw - w) / 2, (sh - h) / 2, w, h};
+}
+
+void format_clock_str(char out[16]) {
+    DateTime dt{};
+    if (Rtc::now(&dt)) {
+        out[0] = static_cast<char>('0' + (dt.hour / 10));
+        out[1] = static_cast<char>('0' + (dt.hour % 10));
+        out[2] = ':';
+        out[3] = static_cast<char>('0' + (dt.minute / 10));
+        out[4] = static_cast<char>('0' + (dt.minute % 10));
+        out[5] = '\0';
+    } else {
+        uint64_t sec = Timer::uptime_seconds();
+        uint64_t hh = (sec / 3600ULL) % 24ULL;
+        uint64_t mm = (sec / 60ULL) % 60ULL;
+        out[0] = static_cast<char>('0' + (hh / 10ULL));
+        out[1] = static_cast<char>('0' + (hh % 10ULL));
+        out[2] = ':';
+        out[3] = static_cast<char>('0' + (mm / 10ULL));
+        out[4] = static_cast<char>('0' + (mm % 10ULL));
+        out[5] = '\0';
+    }
+}
+
+bool net_info_topbar_differs(const ttos_net_info_t& a, const ttos_net_info_t& b) {
+    return a.present != b.present ||
+           a.link_up != b.link_up ||
+           a.configured != b.configured ||
+           a.dhcp_state != b.dhcp_state ||
+           a.killswitch != b.killswitch ||
+           a.tx_rate != b.tx_rate ||
+           a.rx_rate != b.rx_rate ||
+           a.last_block_ms != b.last_block_ms ||
+           a.in_blocked != b.in_blocked ||
+           a.active_conns != b.active_conns;
+}
+
+constexpr size_t SPOTLIGHT_ANSWER_MAX_LINES = 8;
+constexpr int    SPOTLIGHT_ANSWER_LINE_H    = 18;
+constexpr int    SPOTLIGHT_ANSWER_STATUS_Y  = 64;
+constexpr int    SPOTLIGHT_ANSWER_TEXT_Y    = 88;
+constexpr int    SPOTLIGHT_ANSWER_SEP_Y     = 238;
+constexpr int    SPOTLIGHT_ANSWER_FOOTER_Y  = 246;
+constexpr int    SPOTLIGHT_ANSWER_H         = 274;
 
 Rect spotlight_max_rect() {
     int sw = Framebuffer::width();
@@ -312,8 +471,16 @@ Rect spotlight_max_rect() {
 
 Rect spotlight_rect() {
     Rect mr = spotlight_max_rect();
+    if (g_spotlight_answer_mode) {
+        return Rect{mr.x, mr.y, mr.w, SPOTLIGHT_ANSWER_H};
+    }
     int rows_h = (g_spotlight_count > 0) ? (static_cast<int>(g_spotlight_count) * 40 + 12) : 40;
     return Rect{mr.x, mr.y, mr.w, 62 + rows_h};
+}
+
+Rect spotlight_answer_rect() {
+    Rect sr = spotlight_rect();
+    return Rect{sr.x + 10, sr.y + 60, sr.w - 20, sr.h - 68};
 }
 
 Rect toast_region_rect() {
@@ -351,11 +518,25 @@ size_t build_dock_items(DockItem out[MAX_DOCK_ITEMS], Rect* out_dock_rect, int* 
         item.title = info->title ? info->title : info->id;
         detail::copy_ascii_cstr(item.glyph, sizeof(item.glyph), info->dock_glyph ? info->dock_glyph : "?");
         item.color = info->dock_color;
-        detail::WinSlot* running = detail::find_builtin_by_app_id(info->id);
-        item.running = (running != nullptr);
-        item.minimized = (running != nullptr && running->minimized);
-        if (running) {
-            item.win_id = running->id;
+        if (info->program != nullptr) {
+            detail::ProgramAppEntry* pe = detail::find_prog_app_by_id(info->id);
+            item.running = (pe != nullptr);
+            if (pe) {
+                detail::WinSlot* uw = detail::find_first_uwin_for_pid(pe->pid);
+                item.minimized = (uw != nullptr && uw->minimized);
+                if (uw) {
+                    item.win_id = uw->id;
+                }
+            } else {
+                item.minimized = false;
+            }
+        } else {
+            detail::WinSlot* running = detail::find_builtin_by_app_id(info->id);
+            item.running = (running != nullptr);
+            item.minimized = (running != nullptr && running->minimized);
+            if (running) {
+                item.win_id = running->id;
+            }
         }
     }
 
@@ -365,6 +546,7 @@ size_t build_dock_items(DockItem out[MAX_DOCK_ITEMS], Rect* out_dock_rect, int* 
     for (size_t i = 0; i < Wm::MAX_WINDOWS && count < MAX_DOCK_ITEMS; ++i) {
         const detail::WinSlot& s = g_slots[i];
         if (!s.active || s.owner_pid == 0) continue;
+        if (detail::find_prog_app_by_pid(s.owner_pid) != nullptr) continue;
         DockItem& item = out[count++];
         item.is_user = true;
         item.registry_idx = 0;
@@ -445,8 +627,202 @@ bool has_pending_net_prompt() {
     return false;
 }
 
+const char* vault_mode_str(uint32_t mode) {
+    switch (mode) {
+        case 1U: return "access";
+        case 2U: return "unlock";
+        case 3U: return "setup";
+        case 4U: return "vault_change";
+        case 5U: return "ttfs_change";
+        default: return "unlock";
+    }
+}
+
+void ensure_vault_edits_for(int32_t prompt_id) {
+    if (!g_vault_pw1) {
+        g_vault_pw1 = new LineEdit();
+        if (g_vault_pw1) g_vault_pw1->set_secret(true);
+    }
+    if (!g_vault_pw2) {
+        g_vault_pw2 = new LineEdit();
+        if (g_vault_pw2) g_vault_pw2->set_secret(true);
+    }
+    if (!g_vault_pw3) {
+        g_vault_pw3 = new LineEdit();
+        if (g_vault_pw3) g_vault_pw3->set_secret(true);
+    }
+    if (g_vault_active_id != prompt_id) {
+        if (g_vault_pw1) g_vault_pw1->clear();
+        if (g_vault_pw2) g_vault_pw2->clear();
+        if (g_vault_pw3) g_vault_pw3->clear();
+        g_vault_focus = 0;
+        g_vault_err[0] = '\0';
+        g_vault_active_id = prompt_id;
+    }
+}
+
+void resolve_vault_prompt(detail::PromptEntry& p, int32_t new_state, const char* result_str) {
+    if (!p.in_use || p.state != 0) {
+        return;
+    }
+    if (g_vault_pw1) g_vault_pw1->clear();
+    if (g_vault_pw2) g_vault_pw2->clear();
+    if (g_vault_pw3) g_vault_pw3->clear();
+    g_vault_err[0] = '\0';
+    g_vault_focus = 0;
+    if (g_vault_active_id == p.id) {
+        g_vault_active_id = 0;
+    }
+    p.state = new_state;
+
+    Serial::info("TTOS_VAULT_PROMPT pid=%u app=%s mode=%s result=%s tries=%u",
+                 static_cast<unsigned int>(p.pid),
+                 p.app_name[0] ? p.app_name : "Unbekannt",
+                 vault_mode_str(p.vault_mode),
+                 result_str ? result_str : "deny",
+                 static_cast<unsigned int>(p.vault_tries));
+
+    Compositor::invalidate_all();
+}
+
+void submit_vault_prompt(detail::PromptEntry& p) {
+    ensure_vault_edits_for(p.id);
+    if (!g_vault_pw1) {
+        return;
+    }
+    if (p.vault_mode == 1U || p.vault_mode == 2U) {
+        if (g_vault_pw1->length() == 0) {
+            return;
+        }
+        ++p.vault_tries;
+        int rc = Vfs::vault_unlock(g_vault_pw1->text());
+        g_vault_pw1->clear(); // Zero password buffer immediately after check
+        if (rc == TTOS_OK) {
+            resolve_vault_prompt(p, 1, "allow");
+            return;
+        }
+        if (rc == TTOS_ERR_PERM) {
+            if (p.vault_tries >= 3U) {
+                resolve_vault_prompt(p, 2, "deny");
+                return;
+            }
+            uint32_t rem = 3U - p.vault_tries;
+            size_t pos = append_str(g_vault_err, 0, sizeof(g_vault_err), "Falsches Passwort (noch ");
+            pos = append_uint(g_vault_err, pos, sizeof(g_vault_err), rem);
+            append_str(g_vault_err, pos, sizeof(g_vault_err), (rem == 1U) ? " Versuch)" : " Versuche)");
+            Rect vr = vault_modal_rect(p.vault_mode);
+            Compositor::invalidate_rect(vr.x, vr.y, vr.w, vr.h);
+            return;
+        }
+        detail::server_notify(NotifyLevel::ERROR, "Tresor beschaedigt");
+        resolve_vault_prompt(p, 2, "deny");
+        return;
+    }
+
+    if (p.vault_mode == 4U || p.vault_mode == 5U) {
+        // Modes 4 (VAULT_CHANGE) and 5 (TTFS_CHANGE) (spec rev 10 §6.15, E21)
+        if (!g_vault_pw2 || !g_vault_pw3) {
+            return;
+        }
+        if (g_vault_pw1->length() == 0) {
+            return;
+        }
+        size_t new_len = g_vault_pw2->length();
+        if (new_len < TTFS_VAULT_PW_MIN) {
+            detail::copy_ascii_cstr(g_vault_err, sizeof(g_vault_err), "Mind. 4 Zeichen");
+            Rect vr = vault_modal_rect(p.vault_mode);
+            Compositor::invalidate_rect(vr.x, vr.y, vr.w, vr.h);
+            return;
+        }
+        if (new_len > TTFS_VAULT_PW_MAX) {
+            detail::copy_ascii_cstr(g_vault_err, sizeof(g_vault_err), "Passwort zu lang");
+            Rect vr = vault_modal_rect(p.vault_mode);
+            Compositor::invalidate_rect(vr.x, vr.y, vr.w, vr.h);
+            return;
+        }
+        if (!detail::str_eq(g_vault_pw2->text(), g_vault_pw3->text())) {
+            detail::copy_ascii_cstr(g_vault_err, sizeof(g_vault_err), "Passwoerter stimmen nicht ueberein");
+            Rect vr = vault_modal_rect(p.vault_mode);
+            Compositor::invalidate_rect(vr.x, vr.y, vr.w, vr.h);
+            return;
+        }
+        ++p.vault_tries;
+        int rc = (p.vault_mode == 4U)
+                     ? Vfs::vault_change_password(g_vault_pw1->text(), g_vault_pw2->text())
+                     : Vfs::change_password(g_vault_pw1->text(), g_vault_pw2->text());
+        g_vault_pw1->clear();
+        if (rc == TTOS_OK) {
+            g_vault_pw2->clear();
+            g_vault_pw3->clear();
+            detail::server_notify(NotifyLevel::OK,
+                                  (p.vault_mode == 4U) ? "Tresor-Passwort geaendert"
+                                                       : "TTFS-Passwort geaendert");
+            resolve_vault_prompt(p, 1, "allow");
+            return;
+        }
+        if (rc == TTOS_ERR_PERM) {
+            if (p.vault_tries >= 3U) {
+                g_vault_pw2->clear();
+                g_vault_pw3->clear();
+                resolve_vault_prompt(p, 2, "deny");
+                return;
+            }
+            g_vault_focus = 0;
+            uint32_t rem = 3U - p.vault_tries;
+            size_t pos = append_str(g_vault_err, 0, sizeof(g_vault_err), "Falsches altes Passwort (noch ");
+            pos = append_uint(g_vault_err, pos, sizeof(g_vault_err), rem);
+            append_str(g_vault_err, pos, sizeof(g_vault_err), " Versuche)");
+            Rect vr = vault_modal_rect(p.vault_mode);
+            Compositor::invalidate_rect(vr.x, vr.y, vr.w, vr.h);
+            return;
+        }
+        g_vault_pw2->clear();
+        g_vault_pw3->clear();
+        detail::server_notify(NotifyLevel::ERROR, Vfs::strerror(rc));
+        resolve_vault_prompt(p, 2, "deny");
+        return;
+    }
+
+    // Mode 3: SETUP
+    if (!g_vault_pw2) {
+        return;
+    }
+    size_t len1 = g_vault_pw1->length();
+    if (len1 < TTFS_VAULT_PW_MIN) {
+        detail::copy_ascii_cstr(g_vault_err, sizeof(g_vault_err), "Mind. 4 Zeichen");
+        Rect vr = vault_modal_rect(p.vault_mode);
+        Compositor::invalidate_rect(vr.x, vr.y, vr.w, vr.h);
+        return;
+    }
+    if (len1 > TTFS_VAULT_PW_MAX) {
+        detail::copy_ascii_cstr(g_vault_err, sizeof(g_vault_err), "Max. 64 Zeichen");
+        Rect vr = vault_modal_rect(p.vault_mode);
+        Compositor::invalidate_rect(vr.x, vr.y, vr.w, vr.h);
+        return;
+    }
+    if (!detail::str_eq(g_vault_pw1->text(), g_vault_pw2->text())) {
+        detail::copy_ascii_cstr(g_vault_err, sizeof(g_vault_err), "Passwoerter stimmen nicht ueberein");
+        Rect vr = vault_modal_rect(p.vault_mode);
+        Compositor::invalidate_rect(vr.x, vr.y, vr.w, vr.h);
+        return;
+    }
+    ++p.vault_tries;
+    int rc = Vfs::vault_setup(g_vault_pw1->text());
+    g_vault_pw1->clear();
+    g_vault_pw2->clear();
+    if (rc == TTOS_OK) {
+        resolve_vault_prompt(p, 1, "allow");
+    } else {
+        resolve_vault_prompt(p, 2, "deny");
+    }
+}
+
 void resolve_prompt(detail::PromptEntry& p, int32_t new_state, const char* result_str) {
     if (!p.in_use || p.state != 0) {
+        return;
+    }
+    if (p.is_vault) {
+        resolve_vault_prompt(p, new_state, result_str);
         return;
     }
     p.state = new_state;
@@ -469,7 +845,9 @@ void check_prompt_timeouts(uint64_t now_ms) {
     for (size_t i = 0; i < detail::PROMPT_SLOTS; ++i) {
         detail::PromptEntry& p = g_prompts[i];
         if (!p.in_use || p.state != 0) continue;
-        if (now_ms >= p.created_ms && (now_ms - p.created_ms) >= TTOS_PROMPT_TIMEOUT_MS) {
+        uint64_t limit = p.is_vault ? static_cast<uint64_t>(TTOS_VAULT_PROMPT_TIMEOUT_MS)
+                                    : static_cast<uint64_t>(TTOS_PROMPT_TIMEOUT_MS);
+        if (now_ms >= p.created_ms && (now_ms - p.created_ms) >= limit) {
             resolve_prompt(p, 2, "timeout");
         }
     }
@@ -524,6 +902,46 @@ void sync_focus() {
 // Spotlight & Unlock helpers
 // ---------------------------------------------------------------------------
 
+bool query_starts_with_qmark(const char* s) {
+    if (!s) return false;
+    while (*s == ' ' || *s == '\t') {
+        ++s;
+    }
+    return *s == '?';
+}
+
+void exit_spotlight_answer_mode(bool cancel_request) {
+    if (cancel_request && g_spotlight_answer_mode) {
+        ttos::apps::launcher_answer_cancel();
+    }
+    g_spotlight_answer_mode = false;
+    g_spotlight_answer_state = AnswerState::IDLE;
+    detail::secure_zero(g_spotlight_answer_buf, sizeof(g_spotlight_answer_buf));
+    g_spotlight_answer_len = 0;
+}
+
+bool start_spotlight_answer(const char* text) {
+    if (!ttos::apps::launcher_answer_start(text)) {
+        return false;
+    }
+    bool was_answer = g_spotlight_answer_mode;
+    g_spotlight_answer_mode = true;
+    g_spotlight_answer_buf[0] = '\0';
+    g_spotlight_answer_state =
+        ttos::apps::launcher_answer_poll(g_spotlight_answer_buf, sizeof(g_spotlight_answer_buf));
+    g_spotlight_answer_buf[sizeof(g_spotlight_answer_buf) - 1] = '\0';
+    g_spotlight_answer_len = detail::str_len(g_spotlight_answer_buf);
+    if (was_answer) {
+        Rect ar = spotlight_answer_rect();
+        Compositor::invalidate_rect(ar.x, ar.y, ar.w, ar.h);
+    } else {
+        Rect mr = spotlight_max_rect();
+        Compositor::invalidate_rect(mr.x - Compositor::SHADOW_MARGIN, mr.y - Compositor::SHADOW_MARGIN,
+                                    mr.w + Compositor::SHADOW_MARGIN * 2, mr.h + Compositor::SHADOW_MARGIN * 2 + 8);
+    }
+    return true;
+}
+
 void refresh_spotlight_query() {
     if (!g_spotlight_edit) {
         g_spotlight_count = 0;
@@ -540,8 +958,9 @@ void refresh_spotlight_query() {
                                 mr.w + Compositor::SHADOW_MARGIN * 2, mr.h + Compositor::SHADOW_MARGIN * 2 + 8);
 }
 
-void close_spotlight() {
+void close_spotlight(bool cancel_answer = true) {
     if (!g_spotlight_open) return;
+    exit_spotlight_answer_mode(cancel_answer);
     g_spotlight_open = false;
     Rect mr = spotlight_max_rect();
     Compositor::invalidate_rect(mr.x - Compositor::SHADOW_MARGIN, mr.y - Compositor::SHADOW_MARGIN,
@@ -583,6 +1002,19 @@ void close_unlock_modal() {
                                 ur.w + Compositor::SHADOW_MARGIN * 2, ur.h + Compositor::SHADOW_MARGIN * 2 + 8);
 }
 
+void close_power_dialog() {
+    if (!g_power_dialog_open) return;
+    g_power_dialog_open = false;
+    Compositor::invalidate_all();
+}
+
+void confirm_power_dialog() {
+    bool reboot = g_power_dialog_reboot;
+    close_power_dialog();
+    ttos::power::request(reboot ? ttos::power::Action::REBOOT : ttos::power::Action::POWEROFF,
+                         ttos::power::Reason::USER);
+}
+
 void submit_unlock() {
     if (!g_unlock_edit) {
         return;
@@ -620,14 +1052,73 @@ void handle_prompt_mouse(int mx, int my, uint8_t pressed) {
     if (!p || (pressed & ui::MOUSE_LEFT) == 0) {
         return;
     }
-    Rect pr = prompt_modal_rect();
-    Rect deny_btn{pr.x + 24, pr.y + pr.h - 52, 224, 34};
-    Rect allow_btn{pr.x + pr.w - 248, pr.y + pr.h - 52, 224, 34};
+    if (p->is_vault) {
+        ensure_vault_edits_for(p->id);
+        Rect vr = vault_modal_rect(p->vault_mode);
+        Rect pw1_r{vr.x + 24, vr.y + 104, vr.w - 48, 34};
+        Rect pw2_r{vr.x + 24, vr.y + 162, vr.w - 48, 34};
+        Rect pw3_r{vr.x + 24, vr.y + 220, vr.w - 48, 34};
+        Rect left_btn{vr.x + 24, vr.y + vr.h - 52, 224, 34};
+        Rect right_btn{vr.x + vr.w - 248, vr.y + vr.h - 52, 224, 34};
 
-    if (rect_contains(deny_btn, mx, my)) {
-        resolve_prompt(*p, 2, "deny");
-    } else if (rect_contains(allow_btn, mx, my)) {
-        resolve_prompt(*p, 1, "allow");
+        if (rect_contains(pw1_r, mx, my) && g_vault_pw1) {
+            g_vault_focus = 0;
+            ui::line_edit_click(*g_vault_pw1, pw1_r, mx);
+            Compositor::invalidate_rect(vr.x, vr.y, vr.w, vr.h);
+        } else if ((p->vault_mode == 3U || p->vault_mode == 4U || p->vault_mode == 5U) &&
+                   rect_contains(pw2_r, mx, my) && g_vault_pw2) {
+            g_vault_focus = 1;
+            ui::line_edit_click(*g_vault_pw2, pw2_r, mx);
+            Compositor::invalidate_rect(vr.x, vr.y, vr.w, vr.h);
+        } else if ((p->vault_mode == 4U || p->vault_mode == 5U) &&
+                   rect_contains(pw3_r, mx, my) && g_vault_pw3) {
+            g_vault_focus = 2;
+            ui::line_edit_click(*g_vault_pw3, pw3_r, mx);
+            Compositor::invalidate_rect(vr.x, vr.y, vr.w, vr.h);
+        } else if (rect_contains(left_btn, mx, my)) {
+            resolve_vault_prompt(*p, 2, "deny");
+        } else if (rect_contains(right_btn, mx, my)) {
+            submit_vault_prompt(*p);
+        }
+        return;
+    }
+
+    Rect pr = prompt_modal_rect();
+    int btn_y = pr.y + pr.h - 62;
+    if (p->can_persist) {
+        int bw = (pr.w - 48 - 20) / 3;
+        Rect deny_btn{pr.x + 24, btn_y, bw, 34};
+        Rect once_btn{pr.x + 24 + bw + 10, btn_y, bw, 34};
+        Rect always_btn{pr.x + 24 + (bw + 10) * 2, btn_y, pr.w - 48 - (bw + 10) * 2, 34};
+        if (rect_contains(deny_btn, mx, my)) {
+            resolve_prompt(*p, 2, "deny");
+        } else if (rect_contains(once_btn, mx, my)) {
+            resolve_prompt(*p, 1, "allow");
+        } else if (rect_contains(always_btn, mx, my)) {
+            resolve_prompt(*p, 3, "allow_always");
+        }
+    } else {
+        Rect deny_btn{pr.x + 24, btn_y, 240, 34};
+        Rect allow_btn{pr.x + pr.w - 264, btn_y, 240, 34};
+        if (rect_contains(deny_btn, mx, my)) {
+            resolve_prompt(*p, 2, "deny");
+        } else if (rect_contains(allow_btn, mx, my)) {
+            resolve_prompt(*p, 1, "allow");
+        }
+    }
+}
+
+void handle_power_mouse(int mx, int my, uint8_t pressed) {
+    if ((pressed & ui::MOUSE_LEFT) == 0) {
+        return;
+    }
+    Rect pr = power_modal_rect();
+    Rect cancel_btn{pr.x + 24, pr.y + pr.h - 52, 200, 34};
+    Rect ok_btn{pr.x + pr.w - 224, pr.y + pr.h - 52, 200, 34};
+    if (rect_contains(cancel_btn, mx, my)) {
+        close_power_dialog();
+    } else if (rect_contains(ok_btn, mx, my)) {
+        confirm_power_dialog();
     }
 }
 
@@ -663,8 +1154,11 @@ void handle_spotlight_mouse(int mx, int my, uint8_t pressed) {
     Rect input_r{sr.x + 16, sr.y + 14, sr.w - 32, 34};
     if (rect_contains(input_r, mx, my) && g_spotlight_edit) {
         if (ui::line_edit_click(*g_spotlight_edit, input_r, mx)) {
-            Compositor::invalidate_rect(sr.x, sr.y, sr.w, sr.h);
+            Compositor::invalidate_rect(sr.x, sr.y, sr.w, 60);
         }
+        return;
+    }
+    if (g_spotlight_answer_mode) {
         return;
     }
     int list_y = sr.y + 62;
@@ -672,6 +1166,9 @@ void handle_spotlight_mouse(int mx, int my, uint8_t pressed) {
         Rect row{sr.x + 10, list_y + static_cast<int>(i) * 40, sr.w - 20, 38};
         if (rect_contains(row, mx, my)) {
             LaunchResult chosen = g_spotlight_results[i];
+            if (chosen.kind == LaunchKind::ASSISTANT && start_spotlight_answer(chosen.target)) {
+                return;
+            }
             close_spotlight();
             ttos::apps::launcher_activate(chosen);
             return;
@@ -686,7 +1183,14 @@ bool handle_sysmenu_click(int mx, int my) {
         close_sysmenu();
         return false;
     }
-    int item = (my - (mr.y + 8)) / 28;
+    bool has_vault = sysmenu_has_vault_lock();
+    int rel_y = my - (mr.y + 8);
+    int item = -1;
+    if (rel_y >= 0 && rel_y < 4 * 28) {
+        item = rel_y / 28;
+    } else if (rel_y >= 4 * 28 + 8) {
+        item = 4 + (rel_y - (4 * 28 + 8)) / 28;
+    }
     close_sysmenu();
 
     switch (item) {
@@ -711,6 +1215,25 @@ bool handle_sysmenu_click(int mx, int my) {
             }
             break;
         default:
+            if (item >= 4) {
+                int post = item - 4;
+                if (has_vault) {
+                    if (post == 0) {
+                        Vfs::vault_lock();
+                        detail::server_notify(NotifyLevel::INFO, "Tresor gesperrt");
+                    } else if (post == 1) {
+                        Wm::show_power_dialog(true);
+                    } else if (post == 2) {
+                        Wm::show_power_dialog(false);
+                    }
+                } else {
+                    if (post == 0) {
+                        Wm::show_power_dialog(true);
+                    } else if (post == 1) {
+                        Wm::show_power_dialog(false);
+                    }
+                }
+            }
             break;
     }
     return true;
@@ -859,6 +1382,10 @@ void update_dock_hover(int mx, int my) {
     }
 }
 
+inline bool can_resize_slot(const detail::WinSlot& s) {
+    return (s.owner_pid == 0) || s.u_resizable;
+}
+
 void dispatch_window_mouse(detail::WinSlot& s, MouseKind kind, uint8_t btns, uint8_t changed_btn,
                            uint8_t clicks, int mx, int my, int wheel) {
     Rect cr = detail::content_screen_rect(s);
@@ -887,6 +1414,9 @@ void dispatch_window_mouse(detail::WinSlot& s, MouseKind kind, uint8_t btns, uin
             ev.type = TTOS_EV_MOUSE_DOWN;
         } else if (kind == MouseKind::UP) {
             ev.type = TTOS_EV_MOUSE_UP;
+        } else if (kind == MouseKind::WHEEL) {
+            ev.type = TTOS_EV_WHEEL;
+            ev.key  = static_cast<uint32_t>(static_cast<int32_t>(wheel));
         } else {
             return;
         }
@@ -952,6 +1482,14 @@ void handle_mouse_input() {
         return;
     }
 
+    // Power confirmation modal (same priority tier as system menu, spec rev 7 §6.4, §6.7)
+    if (g_power_dialog_open) {
+        if (pressed != 0) {
+            handle_power_mouse(mx, my, pressed);
+        }
+        return;
+    }
+
     // Active drag handling (move, resize, or captured content drag)
     if (g_drag_mode != DRAG_NONE) {
         detail::WinSlot* ds = detail::find_slot_by_id(g_drag_win_id);
@@ -981,8 +1519,15 @@ void handle_mouse_input() {
             if ((btns & ui::MOUSE_LEFT) != 0) {
                 int max_w = Framebuffer::width() - ds->x - 4;
                 int max_h = Framebuffer::height() - Compositor::DOCK_HEIGHT - Compositor::DOCK_MARGIN - ds->y;
-                int min_w = detail::MIN_BUILTIN_CW + 2;
-                int min_h = detail::MIN_BUILTIN_CH + Compositor::TITLEBAR_H + 2;
+                int min_w = (ds->owner_pid == 0) ? (detail::MIN_BUILTIN_CW + 2) : (TTOS_WIN_MIN_W + 2);
+                int min_h = (ds->owner_pid == 0) ? (detail::MIN_BUILTIN_CH + Compositor::TITLEBAR_H + 2)
+                                                 : (TTOS_WIN_MIN_H + Compositor::TITLEBAR_H + 2);
+                if (ds->owner_pid > 0) {
+                    int cap_w = TTOS_WIN_MAX_W + 2;
+                    int cap_h = TTOS_WIN_MAX_H + Compositor::TITLEBAR_H + 2;
+                    if (max_w > cap_w) max_w = cap_w;
+                    if (max_h > cap_h) max_h = cap_h;
+                }
                 if (max_w < min_w) max_w = min_w;
                 if (max_h < min_h) max_h = min_h;
 
@@ -995,10 +1540,18 @@ void handle_mouse_input() {
                     ds->saved_w = nw;
                     ds->saved_h = nh;
                     detail::invalidate_slot(*ds);
+                    Rect cr = detail::content_screen_rect(*ds);
                     if (ds->owner_pid == 0 && ds->app) {
-                        Rect cr = detail::content_screen_rect(*ds);
                         ds->app->on_resize(cr.w, cr.h);
                         detail::flush_pending_closes();
+                    } else if (ds->owner_pid > 0 && ds->u_resizable) {
+                        ds->u_content_w = cr.w;
+                        ds->u_content_h = cr.h;
+                        ttos_event_t rev{};
+                        rev.type = TTOS_EV_RESIZE;
+                        rev.x    = cr.w;
+                        rev.y    = cr.h;
+                        detail::push_user_event(*ds, rev);
                     }
                 }
                 return;
@@ -1073,15 +1626,23 @@ void handle_mouse_input() {
                 return;
             }
             if (pt_in_circle(mx, my, wr.x + 60, wr.y + 18, 8)) {
-                // Only built-in windows can maximize (sec 6.2)
-                if (s.owner_pid == 0) {
+                // Built-in windows and resizable user windows can maximize (spec rev 9 §6.13)
+                if (can_resize_slot(s)) {
                     detail::invalidate_slot(s);
                     s.maximized = !s.maximized;
                     detail::invalidate_slot(s);
-                    if (s.app) {
-                        Rect cr = detail::content_screen_rect(s);
+                    Rect cr = detail::content_screen_rect(s);
+                    if (s.owner_pid == 0 && s.app) {
                         s.app->on_resize(cr.w, cr.h);
                         detail::flush_pending_closes();
+                    } else if (s.owner_pid > 0 && s.u_resizable) {
+                        s.u_content_w = cr.w;
+                        s.u_content_h = cr.h;
+                        ttos_event_t rev{};
+                        rev.type = TTOS_EV_RESIZE;
+                        rev.x    = cr.w;
+                        rev.y    = cr.h;
+                        detail::push_user_event(s, rev);
                     }
                 }
                 return;
@@ -1095,8 +1656,8 @@ void handle_mouse_input() {
             return;
         }
 
-        // Bottom-right 12x12 resize grip for non-maximized built-in windows (sec 6.2)
-        if ((pressed & ui::MOUSE_LEFT) != 0 && s.owner_pid == 0 && !s.maximized) {
+        // Bottom-right 12x12 resize grip for non-maximized resizable windows (spec rev 9 §6.13)
+        if ((pressed & ui::MOUSE_LEFT) != 0 && can_resize_slot(s) && !s.maximized) {
             Rect grip{wr.x + wr.w - detail::RESIZE_GRIP_SIZE,
                       wr.y + wr.h - detail::RESIZE_GRIP_SIZE,
                       detail::RESIZE_GRIP_SIZE,
@@ -1137,7 +1698,7 @@ void handle_mouse_input() {
             if (moved) {
                 dispatch_window_mouse(s, MouseKind::MOVE, btns, 0, 0, mx, my, 0);
             }
-            if (wheel != 0 && s.active && s.owner_pid == 0) {
+            if (wheel != 0 && s.active) {
                 dispatch_window_mouse(s, MouseKind::WHEEL, btns, 0, 0, mx, my, wheel);
             }
         }
@@ -1173,11 +1734,11 @@ void draw_window(const detail::WinSlot& s, const ThemePalette& theme, bool is_fo
     Framebuffer::draw_rect(wr.x + 1, wr.y + Compositor::TITLEBAR_H - 6, wr.w - 2, 6, tb_col);
     Framebuffer::draw_rect(wr.x + 1, wr.y + Compositor::TITLEBAR_H, wr.w - 2, 1, theme.surface_border);
 
-    // Traffic lights: close, minimize, maximize (dimmed for user windows)
+    // Traffic lights: close, minimize, maximize (dimmed for non-resizable user windows)
     Framebuffer::draw_circle(wr.x + 20, wr.y + 18, 6, COLOR_TRAFFIC_CLOSE);
     Framebuffer::draw_circle(wr.x + 40, wr.y + 18, 6, COLOR_TRAFFIC_MIN);
     Framebuffer::draw_circle(wr.x + 60, wr.y + 18, 6,
-                             (s.owner_pid == 0) ? COLOR_TRAFFIC_MAX : theme.surface_border);
+                             can_resize_slot(s) ? COLOR_TRAFFIC_MAX : theme.surface_border);
 
     // Centered window title clipped cleanly inside titlebar
     int title_max_w = wr.w - 92;
@@ -1206,14 +1767,15 @@ void draw_window(const detail::WinSlot& s, const ThemePalette& theme, bool is_fo
             if (cx1 > cx0 && cy1 > cy0) {
                 Framebuffer::set_clip_rect(cx0, cy0, cx1 - cx0, cy1 - cy0);
                 const auto* pixels = static_cast<const uint32_t*>(Pmm::phys_to_virt(s.surface_phys));
-                Framebuffer::blit_opaque(cr.x, cr.y, pixels, s.u_content_w, s.u_content_h, s.u_content_w);
+                int stride = (s.u_stride_px > 0) ? s.u_stride_px : s.u_content_w;
+                Framebuffer::blit_opaque(cr.x, cr.y, pixels, s.u_content_w, s.u_content_h, stride);
             }
         }
         Framebuffer::set_clip_rect(damage.x, damage.y, damage.w, damage.h);
     }
 
-    // Resize grip indicator (12x12 bottom-right) for non-maximized built-in windows
-    if (s.owner_pid == 0 && !s.maximized) {
+    // Resize grip indicator (12x12 bottom-right) for non-maximized resizable windows
+    if (can_resize_slot(s) && !s.maximized) {
         int gx = wr.x + wr.w - 4;
         int gy = wr.y + wr.h - 4;
         uint32_t gc = with_alpha(theme.text_secondary, 140);
@@ -1371,8 +1933,14 @@ void draw_topbar(const ThemePalette& theme) {
         Framebuffer::set_clip_rect(c0, cy0, c1 - c0, cy1 - cy0);
     }
 
-    // [AI] Spotlight button (OK color when host AI bridge is connected, spec rev 6 sec 6.7)
-    uint32_t ai_col = (ttai_state() == TTAI_STATE_CONNECTED) ? COLOR_STATUS_OK : COLOR_INDIGO_ACCENT;
+    // [AI] Spotlight button (spec rev 8 §6.7: cached via ttai_get_info at max 1/s)
+    uint32_t ai_col = theme.text_secondary;
+    if ((g_ai_info.route == TTOS_AI_ROUTE_LOCAL && g_ai_info.local_state != TTOS_AI_LOCAL_NONE) ||
+        (g_ai_info.route == TTOS_AI_ROUTE_HOST && g_ai_info.host_state == TTAI_STATE_CONNECTED)) {
+        ai_col = COLOR_STATUS_OK;
+    } else if (g_ai_info.route == TTOS_AI_ROUTE_HOST && g_ai_info.host_state == TTAI_STATE_BLOCKED) {
+        ai_col = COLOR_STATUS_DANGER;
+    }
     draw_pill(l.ai_btn.x, l.ai_btn.y, l.ai_btn.w, l.ai_btn.h, 5,
               with_alpha(ai_col, g_spotlight_open ? 200 : 36),
               with_alpha(ai_col, 130),
@@ -1380,35 +1948,7 @@ void draw_topbar(const ThemePalette& theme) {
 
     // Clock HH:MM via Rtc (fallback: uptime)
     char clock_buf[16];
-    DateTime dt{};
-    if (Rtc::now(&dt)) {
-        clock_buf[0] = static_cast<char>('0' + (dt.hour / 10));
-        clock_buf[1] = static_cast<char>('0' + (dt.hour % 10));
-        clock_buf[2] = ':';
-        clock_buf[3] = static_cast<char>('0' + (dt.minute / 10));
-        clock_buf[4] = static_cast<char>('0' + (dt.minute % 10));
-        clock_buf[5] = '\0';
-    } else {
-        uint64_t sec = Timer::uptime_seconds();
-        uint64_t hh = (sec / 3600ULL) % 24ULL;
-        uint64_t mm = (sec / 60ULL) % 60ULL;
-        if (hh == 0 && mm == 0) {
-            uint64_t ss = sec % 60ULL;
-            clock_buf[0] = '0';
-            clock_buf[1] = '0';
-            clock_buf[2] = ':';
-            clock_buf[3] = static_cast<char>('0' + (ss / 10ULL));
-            clock_buf[4] = static_cast<char>('0' + (ss % 10ULL));
-            clock_buf[5] = '\0';
-        } else {
-            clock_buf[0] = static_cast<char>('0' + (hh / 10ULL));
-            clock_buf[1] = static_cast<char>('0' + (hh % 10ULL));
-            clock_buf[2] = ':';
-            clock_buf[3] = static_cast<char>('0' + (mm / 10ULL));
-            clock_buf[4] = static_cast<char>('0' + (mm % 10ULL));
-            clock_buf[5] = '\0';
-        }
-    }
+    format_clock_str(clock_buf);
     int cw = Font::measure_string(clock_buf, 1, true);
     int cx = l.clock_rect.x + (l.clock_rect.w - cw) / 2;
     Font::draw_string(cx, 7, clock_buf, theme.text_primary, 1, true);
@@ -1421,16 +1961,44 @@ void draw_sysmenu(const ThemePalette& theme) {
     Framebuffer::draw_rounded_rect(mr.x, mr.y, mr.w, mr.h, 8, theme.win_bg);
     Framebuffer::draw_rounded_rect_outline(mr.x, mr.y, mr.w, mr.h, 8, 1, theme.win_border);
 
-    const char* items[4] = {
+    const char* base_items[4] = {
         "Ueber TTOS",
         "TT-Settings",
         "Theme wechseln",
         "TTFS sperren",
     };
     for (int i = 0; i < 4; ++i) {
-        Font::draw_string(mr.x + 14, mr.y + 14 + i * 28, items[i], theme.text_primary, 1, i == 0);
+        Font::draw_string(mr.x + 14, mr.y + 14 + i * 28, base_items[i], theme.text_primary, 1, i == 0);
         if (i < 3) {
             Framebuffer::draw_rect(mr.x + 10, mr.y + 36 + i * 28, mr.w - 20, 1, theme.surface_border);
+        }
+    }
+
+    // Visual separator before vault/power actions (spec rev 7 §6.7)
+    int sep_y = mr.y + 8 + 4 * 28 + 3;
+    Framebuffer::draw_rect(mr.x + 10, sep_y, mr.w - 20, 2, theme.surface_border);
+
+    bool has_vault = sysmenu_has_vault_lock();
+    const char* extra_items[3];
+    uint32_t extra_colors[3];
+    int extra_n = 0;
+    if (has_vault) {
+        extra_items[extra_n] = "Tresor sperren";
+        extra_colors[extra_n] = theme.text_primary;
+        ++extra_n;
+    }
+    extra_items[extra_n] = "Neustart...";
+    extra_colors[extra_n] = theme.text_primary;
+    ++extra_n;
+    extra_items[extra_n] = "Herunterfahren...";
+    extra_colors[extra_n] = COLOR_STATUS_DANGER;
+    ++extra_n;
+
+    int extra_y = mr.y + 8 + 4 * 28 + 8;
+    for (int i = 0; i < extra_n; ++i) {
+        Font::draw_string(mr.x + 14, extra_y + 6 + i * 28, extra_items[i], extra_colors[i], 1, false);
+        if (i + 1 < extra_n) {
+            Framebuffer::draw_rect(mr.x + 10, extra_y + 28 + i * 28, mr.w - 20, 1, theme.surface_border);
         }
     }
 }
@@ -1442,8 +2010,8 @@ void draw_netmenu(const ThemePalette& theme) {
     Framebuffer::draw_rounded_rect(mr.x, mr.y, mr.w, mr.h, 8, theme.win_bg);
     Framebuffer::draw_rounded_rect_outline(mr.x, mr.y, mr.w, mr.h, 8, 1, theme.win_border);
 
-    // Row 0: Network status
-    char line0[64];
+    // Row 0: Network status (spec rev 7 §6.8: driver name + ", statisch" if static)
+    char line0[80];
     if (g_net_info.present == 0) {
         detail::copy_ascii_cstr(line0, sizeof(line0), "Netz: keine Karte");
     } else if (g_net_info.configured == 0) {
@@ -1455,6 +2023,9 @@ void draw_netmenu(const ThemePalette& theme) {
         pos = append_uint(line0, pos, sizeof(line0), g_net_info.prefix_len);
         pos = append_str(line0, pos, sizeof(line0), " (");
         pos = append_str(line0, pos, sizeof(line0), g_net_info.nic[0] ? g_net_info.nic : "e1000");
+        if (g_net_info.dhcp_state == TTOS_NET_DHCP_STATIC) {
+            pos = append_str(line0, pos, sizeof(line0), ", statisch");
+        }
         append_str(line0, pos, sizeof(line0), ")");
     }
 
@@ -1520,7 +2091,139 @@ void draw_spotlight(const ThemePalette& theme, const Rect& damage) {
                        "Suche Apps, Dateien, > Befehl oder AI...", false);
     canvas.hline(14, 56, sr.w - 28, theme.surface_border);
 
-    if (g_spotlight_count == 0) {
+    if (g_spotlight_answer_mode) {
+        // Status line from launcher_answer_status() + state suffix (spec rev 8 §6.12)
+        char status_line[128];
+        size_t slen = ttos::apps::launcher_answer_status(status_line, sizeof(status_line) - 24);
+        if (slen >= sizeof(status_line) - 24) {
+            slen = sizeof(status_line) - 24;
+        }
+        status_line[slen] = '\0';
+
+        uint32_t status_col = theme.text_secondary;
+        if (g_spotlight_answer_state == AnswerState::RUNNING) {
+            append_str(status_line, slen, sizeof(status_line), " - antwortet...");
+        } else if (g_spotlight_answer_state == AnswerState::DONE) {
+            append_str(status_line, slen, sizeof(status_line), " - fertig");
+        } else if (g_spotlight_answer_state == AnswerState::ERROR) {
+            append_str(status_line, slen, sizeof(status_line), " - Fehler");
+            status_col = COLOR_STATUS_DANGER;
+        }
+        canvas.push_clip(12, SPOTLIGHT_ANSWER_STATUS_Y, sr.w - 24, 20);
+        canvas.text(12, SPOTLIGHT_ANSWER_STATUS_Y, status_line, status_col, false);
+        canvas.pop_clip();
+
+        // Wrap UTF-8 answer text to (bar width - 24 px), breaking at spaces (else hard),
+        // keeping the last 8 lines visible and appending '_' while RUNNING.
+        struct AnswerLine {
+            size_t start;
+            size_t len;
+            bool   cursor;
+        };
+        AnswerLine ring[SPOTLIGHT_ANSWER_MAX_LINES]{};
+        size_t total_lines = 0;
+
+        auto push_line = [&](size_t start, size_t len, bool cursor) {
+            while (len > 0 && g_spotlight_answer_buf[start + len - 1] == '\r') {
+                --len;
+            }
+            ring[total_lines % SPOTLIGHT_ANSWER_MAX_LINES] = AnswerLine{start, len, cursor};
+            ++total_lines;
+        };
+
+        int adv = Font::char_advance(1, false);
+        int text_w = sr.w - 24;
+        int max_cols = (adv > 0 && text_w > adv) ? (text_w / adv) : 1;
+
+        const char* buf = g_spotlight_answer_buf;
+        size_t total_bytes = g_spotlight_answer_len;
+        const auto* ubuf = reinterpret_cast<const uint8_t*>(buf);
+
+        size_t line_start = 0;
+        size_t pos = 0;
+        int cols = 0;
+        bool has_space = false;
+        size_t last_space_pos = 0;
+        size_t last_space_end = 0;
+
+        while (pos < total_bytes) {
+            uint32_t cp = 0;
+            bool trunc = false;
+            size_t step = utf8::decode_next(ubuf + pos, total_bytes - pos, &cp, &trunc);
+            if (step == 0) {
+                break;
+            }
+            if (cp == '\n') {
+                push_line(line_start, pos - line_start, false);
+                pos += step;
+                line_start = pos;
+                cols = 0;
+                has_space = false;
+                continue;
+            }
+            if (cp == '\r') {
+                pos += step;
+                continue;
+            }
+            if (cols >= max_cols) {
+                if (has_space) {
+                    push_line(line_start, last_space_pos - line_start, false);
+                    line_start = last_space_end;
+                    pos = line_start;
+                } else {
+                    push_line(line_start, pos - line_start, false);
+                    line_start = pos;
+                }
+                cols = 0;
+                has_space = false;
+                continue;
+            }
+            if (cp == ' ') {
+                has_space = true;
+                last_space_pos = pos;
+                last_space_end = pos + step;
+            }
+            pos += step;
+            ++cols;
+        }
+
+        bool show_cursor = (g_spotlight_answer_state == AnswerState::RUNNING);
+        if (show_cursor) {
+            if (cols >= max_cols) {
+                push_line(line_start, pos - line_start, false);
+                push_line(pos, 0, true);
+            } else {
+                push_line(line_start, pos - line_start, true);
+            }
+        } else if (pos > line_start || total_lines == 0) {
+            push_line(line_start, pos - line_start, false);
+        }
+
+        size_t visible = (total_lines < SPOTLIGHT_ANSWER_MAX_LINES) ? total_lines : SPOTLIGHT_ANSWER_MAX_LINES;
+        size_t first_idx = (total_lines > visible) ? (total_lines - visible) : 0;
+
+        canvas.push_clip(12, SPOTLIGHT_ANSWER_TEXT_Y, text_w,
+                         static_cast<int>(SPOTLIGHT_ANSWER_MAX_LINES) * SPOTLIGHT_ANSWER_LINE_H);
+        for (size_t i = 0; i < visible; ++i) {
+            const AnswerLine& ln = ring[(first_idx + i) % SPOTLIGHT_ANSWER_MAX_LINES];
+            int ly = SPOTLIGHT_ANSWER_TEXT_Y + static_cast<int>(i) * SPOTLIGHT_ANSWER_LINE_H;
+            if (ln.len > 0) {
+                canvas.text_n(12, ly, buf + ln.start, ln.len, theme.text_primary, false);
+            }
+            if (ln.cursor) {
+                int cx = 12 + Font::measure_string_n(buf + ln.start, ln.len, 1, false);
+                canvas.text(cx, ly, "_", theme.text_primary, false);
+            }
+        }
+        canvas.pop_clip();
+
+        canvas.hline(14, SPOTLIGHT_ANSWER_SEP_Y, sr.w - 28, theme.surface_border);
+        canvas.push_clip(12, SPOTLIGHT_ANSWER_FOOTER_Y, sr.w - 24, 18);
+        canvas.text(12, SPOTLIGHT_ANSWER_FOOTER_Y,
+                    "Esc: schliessen   Ctrl+Enter: in TT-AI oeffnen",
+                    theme.text_secondary, false);
+        canvas.pop_clip();
+    } else if (g_spotlight_count == 0) {
         ui::draw_label(canvas, 20, 72, "Keine Treffer", true, false);
     } else {
         for (size_t i = 0; i < g_spotlight_count; ++i) {
@@ -1621,9 +2324,160 @@ void draw_toasts(const ThemePalette& theme) {
     }
 }
 
+void draw_power_dialog(const ThemePalette& theme, const Rect& damage) {
+    if (!g_power_dialog_open) return;
+
+    Framebuffer::draw_rect(0, 0, Framebuffer::width(), Framebuffer::height(), 0x58000000U);
+
+    Rect pr = power_modal_rect();
+    Framebuffer::draw_shadow(pr.x, pr.y, pr.w, pr.h, 12, 26, 100);
+    Framebuffer::draw_rounded_rect(pr.x, pr.y, pr.w, pr.h, 12, theme.win_bg);
+    Framebuffer::draw_rounded_rect_outline(pr.x, pr.y, pr.w, pr.h, 12, 2,
+                                           g_power_dialog_reboot ? theme.accent : COLOR_STATUS_DANGER);
+
+    detail::ServerCanvas canvas(pr.x, pr.y, pr.w, pr.h, damage, theme, g_theme == ThemeMode::DARK);
+    ui::draw_badge(canvas, 24, 20, "POWER", g_power_dialog_reboot ? theme.accent : COLOR_STATUS_DANGER);
+    ui::draw_label(canvas, 96, 22,
+                   g_power_dialog_reboot ? "TTOS neu starten?" : "TTOS herunterfahren?",
+                   false, true);
+    canvas.hline(20, 48, pr.w - 40, theme.surface_border);
+
+    ui::draw_label(canvas, 24, 64, "Nicht gespeicherte Aenderungen gehen verloren.", false, false);
+    if (g_stealth) {
+        canvas.text(24, 90, "Stealth: Alle Daten im Arbeitsspeicher werden geloescht.",
+                    COLOR_STATUS_WARN, false);
+    }
+
+    Rect cancel_btn{24, pr.h - 52, 200, 34};
+    Rect ok_btn{pr.w - 224, pr.h - 52, 200, 34};
+    ui::draw_button(canvas, cancel_btn, "Abbrechen", ButtonKind::SECONDARY, true);
+    ui::draw_button(canvas, ok_btn,
+                    g_power_dialog_reboot ? "Neu starten" : "Herunterfahren",
+                    g_power_dialog_reboot ? ButtonKind::PRIMARY : ButtonKind::DANGER, true);
+
+    Framebuffer::set_clip_rect(damage.x, damage.y, damage.w, damage.h);
+}
+
+void draw_vault_prompt(const detail::PromptEntry& p, const ThemePalette& theme, const Rect& damage) {
+    ensure_vault_edits_for(p.id);
+    Framebuffer::draw_rect(0, 0, Framebuffer::width(), Framebuffer::height(), 0x58000000U);
+
+    Rect vr = vault_modal_rect(p.vault_mode);
+    Framebuffer::draw_shadow(vr.x, vr.y, vr.w, vr.h, 12, 28, 110);
+    Framebuffer::draw_rounded_rect(vr.x, vr.y, vr.w, vr.h, 12, theme.win_bg);
+    Framebuffer::draw_rounded_rect_outline(vr.x, vr.y, vr.w, vr.h, 12, 2,
+                                           g_vault_err[0] ? COLOR_STATUS_DANGER : theme.accent);
+
+    detail::ServerCanvas canvas(vr.x, vr.y, vr.w, vr.h, damage, theme, g_theme == ThemeMode::DARK);
+    const char* badge = (p.vault_mode == 5U) ? "TTFS" : "TRESOR";
+    ui::draw_badge(canvas, 24, 18, badge, theme.accent);
+    const char* title = "Tresor entsperren";
+    if (p.vault_mode == 3U)      title = "Tresor einrichten";
+    else if (p.vault_mode == 4U) title = "Tresor-Passwort aendern";
+    else if (p.vault_mode == 5U) title = "TTFS-Passwort aendern";
+    ui::draw_label(canvas, 102, 20, title, false, true);
+    canvas.hline(20, 46, vr.w - 40, theme.surface_border);
+
+    char msg[128];
+    const char* app = p.app_name[0] ? p.app_name : "Unbekannt";
+    if (p.vault_mode == 1U) {
+        size_t pos = append_str(msg, 0, sizeof(msg), app);
+        pos = append_str(msg, pos, sizeof(msg), " (PID ");
+        pos = append_uint(msg, pos, sizeof(msg), p.pid);
+        append_str(msg, pos, sizeof(msg), ") moechte auf den Tresor (/home/vault) zugreifen.");
+    } else if (p.vault_mode == 2U) {
+        size_t pos = append_str(msg, 0, sizeof(msg), "Tresor ist gesperrt. ");
+        pos = append_str(msg, pos, sizeof(msg), app);
+        pos = append_str(msg, pos, sizeof(msg), " (PID ");
+        pos = append_uint(msg, pos, sizeof(msg), p.pid);
+        append_str(msg, pos, sizeof(msg), ") braucht das Tresor-Passwort.");
+    } else if (p.vault_mode == 3U) {
+        size_t pos = append_str(msg, 0, sizeof(msg), app);
+        pos = append_str(msg, pos, sizeof(msg), " (PID ");
+        pos = append_uint(msg, pos, sizeof(msg), p.pid);
+        append_str(msg, pos, sizeof(msg), ") moechte einen Tresor einrichten.");
+    } else if (p.vault_mode == 4U) {
+        size_t pos = append_str(msg, 0, sizeof(msg), app);
+        pos = append_str(msg, pos, sizeof(msg), " (PID ");
+        pos = append_uint(msg, pos, sizeof(msg), p.pid);
+        append_str(msg, pos, sizeof(msg), ") moechte das Tresor-Passwort aendern.");
+    } else {
+        size_t pos = append_str(msg, 0, sizeof(msg), app);
+        pos = append_str(msg, pos, sizeof(msg), " (PID ");
+        pos = append_uint(msg, pos, sizeof(msg), p.pid);
+        append_str(msg, pos, sizeof(msg), ") moechte das TTFS-Passwort aendern.");
+    }
+    canvas.push_clip(24, 56, vr.w - 48, 36);
+    canvas.text(24, 58, msg, theme.text_primary, false);
+    canvas.pop_clip();
+
+    bool is_change = (p.vault_mode == 4U || p.vault_mode == 5U);
+    ui::draw_label(canvas, 24, 84, is_change ? "Altes Passwort:" : "Passwort:", true, false);
+    Rect pw1_r{24, 104, vr.w - 48, 34};
+    if (g_vault_pw1) {
+        ui::draw_line_edit(canvas, pw1_r, *g_vault_pw1, g_vault_focus == 0,
+                           is_change ? "Altes Passwort..." : "Passwort...", true);
+    }
+
+    int info_y = 148;
+    if (p.vault_mode == 3U) {
+        ui::draw_label(canvas, 24, 144, "Wiederholen:", true, false);
+        Rect pw2_r{24, 162, vr.w - 48, 34};
+        if (g_vault_pw2) {
+            ui::draw_line_edit(canvas, pw2_r, *g_vault_pw2, g_vault_focus == 1, "Passwort wiederholen...", true);
+        }
+        info_y = 206;
+    } else if (is_change) {
+        ui::draw_label(canvas, 24, 144, "Neues Passwort:", true, false);
+        Rect pw2_r{24, 162, vr.w - 48, 34};
+        if (g_vault_pw2) {
+            ui::draw_line_edit(canvas, pw2_r, *g_vault_pw2, g_vault_focus == 1, "Neues Passwort...", true);
+        }
+        ui::draw_label(canvas, 24, 202, "Wiederholen:", true, false);
+        Rect pw3_r{24, 220, vr.w - 48, 34};
+        if (g_vault_pw3) {
+            ui::draw_line_edit(canvas, pw3_r, *g_vault_pw3, g_vault_focus == 2, "Passwort wiederholen...", true);
+        }
+        info_y = 264;
+    }
+
+    if (g_vault_err[0] != '\0') {
+        canvas.text(24, info_y, g_vault_err, COLOR_STATUS_DANGER, true);
+    } else {
+        uint64_t now_ms = Timer::uptime_ms();
+        uint64_t elapsed = (now_ms >= p.created_ms) ? (now_ms - p.created_ms) : 0ULL;
+        uint64_t rem_ms = (elapsed < TTOS_VAULT_PROMPT_TIMEOUT_MS) ? (TTOS_VAULT_PROMPT_TIMEOUT_MS - elapsed) : 0ULL;
+        uint64_t rem_s = (rem_ms + 999ULL) / 1000ULL;
+        char rem_txt[64];
+        size_t pos = append_str(rem_txt, 0, sizeof(rem_txt), "Zeitlimit: ");
+        pos = append_uint(rem_txt, pos, sizeof(rem_txt), rem_s);
+        append_str(rem_txt, pos, sizeof(rem_txt), " s  (Esc: abbrechen, Enter: bestaetigen)");
+        canvas.text(24, info_y, rem_txt, theme.text_secondary, false);
+    }
+
+    Rect left_btn{24, vr.h - 52, 224, 34};
+    Rect right_btn{vr.w - 248, vr.h - 52, 224, 34};
+    ui::draw_button(canvas, left_btn,
+                    (p.vault_mode == 3U || is_change) ? "Abbrechen" : "Ablehnen",
+                    ButtonKind::SECONDARY, true);
+    ui::draw_button(canvas, right_btn,
+                    is_change ? "Aendern" : ((p.vault_mode == 3U) ? "Einrichten" : "Entsperren"),
+                    ButtonKind::PRIMARY, true);
+
+    Framebuffer::set_clip_rect(damage.x, damage.y, damage.w, damage.h);
+}
+
 void draw_permission_prompt(const ThemePalette& theme, const Rect& damage) {
     detail::PromptEntry* p = active_prompt();
     if (!p) return;
+
+    if (p->is_vault) {
+        draw_vault_prompt(*p, theme, damage);
+        return;
+    }
+
+    bool is_sys_admin = ((p->cap & TTOS_CAP_SYS_ADMIN) != 0);
+    uint32_t accent_col = is_sys_admin ? COLOR_STATUS_DANGER : COLOR_STATUS_WARN;
 
     // Dim backdrop so kernel modal is unmistakably on top
     Framebuffer::draw_rect(0, 0, Framebuffer::width(), Framebuffer::height(), 0x58000000U);
@@ -1631,11 +2485,11 @@ void draw_permission_prompt(const ThemePalette& theme, const Rect& damage) {
     Rect pr = prompt_modal_rect();
     Framebuffer::draw_shadow(pr.x, pr.y, pr.w, pr.h, 12, 28, 110);
     Framebuffer::draw_rounded_rect(pr.x, pr.y, pr.w, pr.h, 12, theme.win_bg);
-    Framebuffer::draw_rounded_rect_outline(pr.x, pr.y, pr.w, pr.h, 12, 2, COLOR_STATUS_WARN);
+    Framebuffer::draw_rounded_rect_outline(pr.x, pr.y, pr.w, pr.h, 12, 2, accent_col);
 
     detail::ServerCanvas canvas(pr.x, pr.y, pr.w, pr.h, damage, theme, g_theme == ThemeMode::DARK);
 
-    ui::draw_badge(canvas, 24, 18, "SANDBOX", COLOR_STATUS_WARN);
+    ui::draw_badge(canvas, 24, 18, "SANDBOX", accent_col);
     ui::draw_label(canvas, 108, 20, "Berechtigungsanfrage", false, true);
     canvas.hline(20, 46, pr.w - 40, theme.surface_border);
 
@@ -1655,7 +2509,20 @@ void draw_permission_prompt(const ThemePalette& theme, const Rect& damage) {
     if (desc_len == 0) {
         detail::copy_ascii_cstr(desc, sizeof(desc), "Privilegierten Zugriff ausfuehren");
     }
-    ui::draw_label(canvas, 24, 84, desc, false, false);
+    if (is_sys_admin) {
+        canvas.text(24, 84, desc, COLOR_STATUS_DANGER, true);
+    } else {
+        ui::draw_label(canvas, 24, 84, desc, false, false);
+    }
+
+    // Optional vault locked hint (spec rev 7 §6.6)
+    int info_y = 136;
+    if ((p->cap & TTOS_CAP_VAULT) != 0 && Vfs::vault_state() != Vfs::VAULT_UNLOCKED) {
+        canvas.text(24, 108, "Tresor ist gesperrt - zuerst in TT-Files entsperren",
+                    COLOR_STATUS_WARN, false);
+    } else {
+        info_y = 124;
+    }
 
     // Line 3: "Berechtigung: <kw>" and "Automatisch abgelehnt in <s> s"
     char kw[32];
@@ -1669,7 +2536,7 @@ void draw_permission_prompt(const ThemePalette& theme, const Rect& damage) {
     char left_info[64];
     pos = append_str(left_info, 0, sizeof(left_info), "Berechtigung: ");
     append_str(left_info, pos, sizeof(left_info), kw);
-    ui::draw_label(canvas, 24, 118, left_info, true, false);
+    ui::draw_label(canvas, 24, info_y, left_info, true, false);
 
     uint64_t now_ms = Timer::uptime_ms();
     uint64_t elapsed = (now_ms >= p->created_ms) ? (now_ms - p->created_ms) : 0ULL;
@@ -1681,33 +2548,47 @@ void draw_permission_prompt(const ThemePalette& theme, const Rect& damage) {
     pos = append_uint(right_info, pos, sizeof(right_info), rem_s);
     append_str(right_info, pos, sizeof(right_info), " s");
     int rw = canvas.text_width(right_info, false);
-    canvas.text(pr.w - 24 - rw, 118, right_info, COLOR_STATUS_WARN, false);
+    canvas.text(pr.w - 24 - rw, info_y, right_info, accent_col, false);
 
-    Rect deny_btn{24, pr.h - 52, 224, 34};
-    Rect allow_btn{pr.w - 248, pr.h - 52, 224, 34};
-    ui::draw_button(canvas, deny_btn, "Ablehnen", ButtonKind::DANGER, true);
-    ui::draw_button(canvas, allow_btn, "Erlauben", ButtonKind::PRIMARY, true);
+    int btn_y = pr.h - 62;
+    int hint_y = pr.h - 24;
+    if (p->can_persist && !is_sys_admin) {
+        int bw = (pr.w - 48 - 20) / 3;
+        Rect deny_btn{24, btn_y, bw, 34};
+        Rect once_btn{24 + bw + 10, btn_y, bw, 34};
+        Rect always_btn{24 + (bw + 10) * 2, btn_y, pr.w - 48 - (bw + 10) * 2, 34};
+        ui::draw_button(canvas, deny_btn, "Ablehnen", ButtonKind::DANGER, true);
+        ui::draw_button(canvas, once_btn, "Einmal erlauben", ButtonKind::SECONDARY, true);
+        ui::draw_button(canvas, always_btn, "Immer erlauben", ButtonKind::PRIMARY, true);
+
+        const char* h_esc = "(Esc)";
+        const char* h_e   = "(Alt+E)";
+        const char* h_i   = "(Alt+I)";
+        canvas.text(deny_btn.x + (deny_btn.w - canvas.text_width(h_esc, false)) / 2,
+                    hint_y, h_esc, theme.text_secondary, false);
+        canvas.text(once_btn.x + (once_btn.w - canvas.text_width(h_e, false)) / 2,
+                    hint_y, h_e, theme.text_secondary, false);
+        canvas.text(always_btn.x + (always_btn.w - canvas.text_width(h_i, false)) / 2,
+                    hint_y, h_i, theme.text_secondary, false);
+    } else {
+        Rect deny_btn{24, btn_y, 240, 34};
+        Rect allow_btn{pr.w - 264, btn_y, 240, 34};
+        ui::draw_button(canvas, deny_btn, "Ablehnen", ButtonKind::DANGER, true);
+        ui::draw_button(canvas, allow_btn, "Einmal erlauben", ButtonKind::PRIMARY, true);
+
+        const char* h_esc = "(Esc)";
+        const char* h_e   = "(Alt+E)";
+        canvas.text(deny_btn.x + (deny_btn.w - canvas.text_width(h_esc, false)) / 2,
+                    hint_y, h_esc, theme.text_secondary, false);
+        canvas.text(allow_btn.x + (allow_btn.w - canvas.text_width(h_e, false)) / 2,
+                    hint_y, h_e, theme.text_secondary, false);
+    }
 
     Framebuffer::set_clip_rect(damage.x, damage.y, damage.w, damage.h);
 }
 
-void render_frame() {
-    if (!g_dirty || !Framebuffer::is_ready()) {
-        return;
-    }
-
-    Rect damage{g_dirty_x0, g_dirty_y0, g_dirty_x1 - g_dirty_x0, g_dirty_y1 - g_dirty_y0};
-    if (damage.w <= 0 || damage.h <= 0) {
-        g_dirty = false;
-        return;
-    }
-
-    const ThemePalette& theme = palette_for(g_theme);
-    int top_idx = detail::top_visible_slot();
-
-    Framebuffer::reset_clip_rect();
-    Cursor::hide();
-
+void render_damage_region(const Rect& damage, const ThemePalette& theme, int top_idx,
+                          const Rect& dock_rect, const Rect& toast_rect) {
     Framebuffer::set_clip_rect(damage.x, damage.y, damage.w, damage.h);
     draw_desktop_background(theme);
 
@@ -1726,12 +2607,9 @@ void render_frame() {
     }
 
     // Dock
-    DockItem items[MAX_DOCK_ITEMS];
-    Rect dr{};
-    build_dock_items(items, &dr, nullptr);
     if (rects_intersect(damage.x, damage.y, damage.w, damage.h,
-                        dr.x - Compositor::SHADOW_MARGIN, dr.y - 36,
-                        dr.w + Compositor::SHADOW_MARGIN * 2, dr.h + 36 + Compositor::SHADOW_MARGIN)) {
+                        dock_rect.x - Compositor::SHADOW_MARGIN, dock_rect.y - 36,
+                        dock_rect.w + Compositor::SHADOW_MARGIN * 2, dock_rect.h + 36 + Compositor::SHADOW_MARGIN)) {
         draw_dock(theme);
     }
 
@@ -1750,6 +2628,11 @@ void render_frame() {
         draw_netmenu(theme);
     }
 
+    // Power confirmation dialog
+    if (g_power_dialog_open) {
+        draw_power_dialog(theme, damage);
+    }
+
     // Spotlight
     if (g_spotlight_open) {
         draw_spotlight(theme, damage);
@@ -1761,8 +2644,8 @@ void render_frame() {
     }
 
     // Toasts
-    Rect tr = toast_region_rect();
-    if (rects_intersect(damage.x, damage.y, damage.w, damage.h, tr.x, tr.y, tr.w, tr.h)) {
+    if (rects_intersect(damage.x, damage.y, damage.w, damage.h,
+                        toast_rect.x, toast_rect.y, toast_rect.w, toast_rect.h)) {
         draw_toasts(theme);
     }
 
@@ -1770,14 +2653,56 @@ void render_frame() {
     if (active_prompt() != nullptr) {
         draw_permission_prompt(theme, damage);
     }
+}
+
+void render_frame() {
+    if (g_shutdown_active || g_damage_count == 0 || !Framebuffer::is_ready()) {
+        return;
+    }
+
+    uint64_t t0_us = Timer::uptime_us();
+
+    const ThemePalette& theme = palette_for(g_theme);
+    int top_idx = detail::top_visible_slot();
+    DockItem dock_items[MAX_DOCK_ITEMS];
+    Rect dock_rect{};
+    build_dock_items(dock_items, &dock_rect, nullptr);
+    Rect toast_rect = toast_region_rect();
+
+    Framebuffer::reset_clip_rect();
+    Cursor::hide();
+
+    for (size_t i = 0; i < g_damage_count; ++i) {
+        const Rect& d = g_damage[i];
+        if (d.w <= 0 || d.h <= 0) continue;
+        render_damage_region(d, theme, top_idx, dock_rect, toast_rect);
+    }
 
     Framebuffer::reset_clip_rect();
     Cursor::show();
 
-    Framebuffer::present_rect(damage.x, damage.y, damage.w, damage.h);
+    for (size_t i = 0; i < g_damage_count; ++i) {
+        const Rect& d = g_damage[i];
+        if (d.w <= 0 || d.h <= 0) continue;
+        Framebuffer::present_rect(d.x, d.y, d.w, d.h);
+    }
     Framebuffer::present_rect(Cursor::x(), Cursor::y(), Cursor::WIDTH, Cursor::HEIGHT);
 
-    g_dirty = false;
+    g_damage_count = 0;
+
+    uint64_t t1_us = Timer::uptime_us();
+    uint32_t dt_us = (t1_us >= t0_us) ? static_cast<uint32_t>(t1_us - t0_us) : 0U;
+
+    ++g_perf_frames;
+    ++g_perf_sec_frames;
+    g_frame_us_ring[g_frame_us_idx] = dt_us;
+    g_frame_us_idx = (g_frame_us_idx + 1) & 63U;
+    if (g_frame_us_count < 64) {
+        ++g_frame_us_count;
+    }
+    if (dt_us > g_perf_max_us) {
+        g_perf_max_us = dt_us;
+    }
 }
 
 } // namespace
@@ -1927,12 +2852,21 @@ void next_cascade_pos(int w, int h, int* out_x, int* out_y) {
 }
 
 Rect effective_outer_rect(const WinSlot& s) {
-    if (s.maximized && s.owner_pid == 0) {
+    if (s.maximized && can_resize_slot(s)) {
         int sw = Framebuffer::width();
         int sh = Framebuffer::height();
         int work_h = sh - Compositor::TOPBAR_HEIGHT - Compositor::DOCK_HEIGHT - Compositor::DOCK_MARGIN * 2;
         if (work_h < 220) work_h = sh - Compositor::TOPBAR_HEIGHT - 8;
-        return Rect{0, Compositor::TOPBAR_HEIGHT + 1, sw, work_h};
+        int ow = sw;
+        int oh = work_h;
+        if (s.owner_pid > 0) {
+            int max_ow = TTOS_WIN_MAX_W + 2;
+            int max_oh = TTOS_WIN_MAX_H + Compositor::TITLEBAR_H + 2;
+            if (ow > max_ow) ow = max_ow;
+            if (oh > max_oh) oh = max_oh;
+        }
+        int ox = (sw - ow) / 2;
+        return Rect{ox, Compositor::TOPBAR_HEIGHT + 1, ow, oh};
     }
     return Rect{s.x, s.y, s.w, s.h};
 }
@@ -2056,6 +2990,28 @@ void push_user_event(WinSlot& s, const ttos_event_t& ev_in) {
         }
     }
 
+    // Coalesce pending RESIZE events: at most one waits, newest wins (spec rev 9 §6.13)
+    if (ev.type == TTOS_EV_RESIZE && s.ev_count > 0) {
+        for (size_t i = 0; i < s.ev_count; ++i) {
+            size_t idx = (s.ev_head + i) % TTOS_WIN_EVENT_QUEUE;
+            if (s.ev_queue[idx].type == TTOS_EV_RESIZE) {
+                s.ev_queue[idx] = ev;
+                return;
+            }
+        }
+    }
+
+    // Coalesce consecutive WHEEL events by summing steps (spec rev 9 §6.13)
+    if (ev.type == TTOS_EV_WHEEL && s.ev_count > 0) {
+        size_t last = (s.ev_head + s.ev_count - 1) % TTOS_WIN_EVENT_QUEUE;
+        if (s.ev_queue[last].type == TTOS_EV_WHEEL) {
+            int32_t sum = static_cast<int32_t>(s.ev_queue[last].key) + static_cast<int32_t>(ev.key);
+            s.ev_queue[last] = ev;
+            s.ev_queue[last].key = static_cast<uint32_t>(sum);
+            return;
+        }
+    }
+
     // Ring full: drop oldest event (sec 6.5)
     if (s.ev_count >= TTOS_WIN_EVENT_QUEUE) {
         s.ev_head = (s.ev_head + 1) % TTOS_WIN_EVENT_QUEUE;
@@ -2161,11 +3117,9 @@ bool server_is_dark() {
 
 void server_set_dark(bool dark) {
     ThemeMode next = dark ? ThemeMode::DARK : ThemeMode::LIGHT;
-    if (next == g_theme) {
-        return;
-    }
+    bool changed = (next != g_theme);
     g_theme = next;
-    // Notify all user windows to redraw after theme change (sec 6.5)
+    // Always notify all user windows to redraw after set_dark (spec rev 10 §6.13)
     for (size_t i = 0; i < Wm::MAX_WINDOWS; ++i) {
         if (g_slots[i].active && g_slots[i].owner_pid > 0) {
             ttos_event_t ev{};
@@ -2173,7 +3127,9 @@ void server_set_dark(bool dark) {
             push_user_event(g_slots[i], ev);
         }
     }
-    Compositor::invalidate_all();
+    if (changed) {
+        Compositor::invalidate_all();
+    }
 }
 
 void server_notify(NotifyLevel level, const char* text) {
@@ -2211,9 +3167,11 @@ void server_show_unlock_dialog() {
         g_unlock_edit = new LineEdit();
         if (!g_unlock_edit) return;
     }
+    g_unlock_edit->set_secret(true);
     close_sysmenu();
     close_netmenu();
     close_spotlight();
+    close_power_dialog();
     g_unlock_edit->clear();
     g_unlock_error = false;
     g_unlock_open = true;
@@ -2229,6 +3187,7 @@ void server_open_spotlight(const char* initial_query) {
     }
     close_sysmenu();
     close_netmenu();
+    exit_spotlight_answer_mode(true);
     g_spotlight_open = true;
     g_spotlight_edit->set_text(initial_query ? initial_query : "");
     refresh_spotlight_query();
@@ -2250,7 +3209,7 @@ size_t server_list_windows(WinListEntry* out, size_t max) {
         e.id = s.id;
         e.owner_pid = s.owner_pid;
         copy_ascii_cstr(e.title, sizeof(e.title), s.title);
-        copy_ascii_cstr(e.app_id, sizeof(e.app_id), (s.owner_pid == 0) ? s.app_id : "user");
+        copy_ascii_cstr(e.app_id, sizeof(e.app_id), s.app_id[0] ? s.app_id : "user");
         e.focused = (s.id == g_focused_id);
         e.minimized = s.minimized;
     }
@@ -2279,6 +3238,7 @@ int32_t server_prompt_open(uint32_t pid, const char* app_name, uint64_t cap) {
     }
 
     PromptEntry& p = g_prompts[free_idx];
+    p = PromptEntry{};
     p.in_use = true;
     p.id = id;
     p.pid = pid;
@@ -2286,6 +3246,66 @@ int32_t server_prompt_open(uint32_t pid, const char* app_name, uint64_t cap) {
     p.cap = cap;
     p.created_ms = Timer::uptime_ms();
     p.state = 0;
+    p.can_persist = ((cap & TTOS_CAP_SYS_ADMIN) == 0) && ttsb_can_persist(pid, cap);
+    p.is_vault = false;
+
+    char kw[32];
+    size_t kw_len = ttsb_cap_keyword(cap, reinterpret_cast<uint8_t*>(kw), sizeof(kw) - 1);
+    if (kw_len >= sizeof(kw)) kw_len = sizeof(kw) - 1;
+    kw[kw_len] = '\0';
+    if (kw_len == 0) {
+        copy_ascii_cstr(kw, sizeof(kw), "unknown");
+    }
+    Serial::info("TTOS_PROMPT_OPEN id=%d pid=%u app=%s cap=%s",
+                 static_cast<int>(id), static_cast<unsigned int>(pid), p.app_name, kw);
+
+    Compositor::invalidate_all();
+    return id;
+}
+
+int32_t server_vault_prompt_open(uint32_t pid, const char* app_name, uint32_t mode) {
+    if (mode < 1U || mode > 5U) {
+        return TTOS_ERR_INVAL;
+    }
+    size_t pending = 0;
+    size_t free_idx = PROMPT_SLOTS;
+    for (size_t i = 0; i < PROMPT_SLOTS; ++i) {
+        if (g_prompts[i].in_use) {
+            if (g_prompts[i].state == 0) {
+                ++pending;
+            }
+        } else if (free_idx == PROMPT_SLOTS) {
+            free_idx = i;
+        }
+    }
+    if (pending >= MAX_PENDING_PROMPTS || free_idx == PROMPT_SLOTS) {
+        return TTOS_ERR_LIMIT;
+    }
+
+    int32_t id = g_next_prompt_id++;
+    if (g_next_prompt_id <= 0) {
+        g_next_prompt_id = 1;
+    }
+
+    PromptEntry& p = g_prompts[free_idx];
+    p = PromptEntry{};
+    p.in_use = true;
+    p.id = id;
+    p.pid = pid;
+    copy_ascii_cstr(p.app_name, sizeof(p.app_name), app_name ? app_name : "Unbekannt");
+    p.cap = TTOS_CAP_VAULT;
+    p.created_ms = Timer::uptime_ms();
+    p.state = 0;
+    p.can_persist = false;
+    p.is_vault = true;
+    p.vault_mode = mode;
+    p.vault_tries = 0;
+
+    Serial::info("TTOS_VAULT_PROMPT_OPEN id=%d pid=%u app=%s mode=%s",
+                 static_cast<int>(id),
+                 static_cast<unsigned int>(pid),
+                 p.app_name,
+                 vault_mode_str(mode));
 
     Compositor::invalidate_all();
     return id;
@@ -2320,12 +3340,418 @@ void server_proc_exited(uint32_t pid) {
         }
     }
 
-    // Deny all pending prompts for pid
+    // Deny all pending prompts for pid (sandbox & vault)
     for (size_t i = 0; i < PROMPT_SLOTS; ++i) {
         if (g_prompts[i].in_use && g_prompts[i].pid == pid && g_prompts[i].state == 0) {
             resolve_prompt(g_prompts[i], 2, "deny");
         }
     }
+
+    // Clear pending open-path storage for pid
+    for (size_t i = 0; i < MAX_PROG_APPS; ++i) {
+        if (g_open_paths[i].active && g_open_paths[i].pid == pid) {
+            secure_zero(g_open_paths[i].path, sizeof(g_open_paths[i].path));
+            g_open_paths[i].active = false;
+            g_open_paths[i].pid = 0;
+        }
+    }
+
+    // Clear and zero pending handoff storage for pid (spec rev 10 §6.13, §6.16)
+    for (size_t i = 0; i < MAX_PROG_APPS; ++i) {
+        if (g_handoff_slots[i].active && g_handoff_slots[i].pid == pid) {
+            if (g_handoff_slots[i].data) {
+                secure_zero(g_handoff_slots[i].data, sizeof(ttos_desk_handoff_t));
+                ::kfree(g_handoff_slots[i].data);
+                g_handoff_slots[i].data = nullptr;
+            }
+            g_handoff_slots[i].active = false;
+            g_handoff_slots[i].pid = 0;
+        }
+    }
+
+    // Clear ring-3 program-app mapping and log TTOS_APP_EXIT
+    for (size_t i = 0; i < MAX_PROG_APPS; ++i) {
+        if (g_prog_apps[i].active && g_prog_apps[i].pid == pid) {
+            Serial::info("TTOS_APP_EXIT id=%s pid=%u",
+                         g_prog_apps[i].app_id, static_cast<unsigned int>(pid));
+            g_prog_apps[i] = ProgramAppEntry{};
+            invalidate_dock_full();
+        }
+    }
+}
+
+ProgramAppEntry* find_prog_app_by_id(const char* app_id) {
+    if (!app_id || !*app_id) return nullptr;
+    for (size_t i = 0; i < MAX_PROG_APPS; ++i) {
+        if (g_prog_apps[i].active && str_eq(g_prog_apps[i].app_id, app_id)) {
+            return &g_prog_apps[i];
+        }
+    }
+    return nullptr;
+}
+
+ProgramAppEntry* find_prog_app_by_pid(uint32_t pid) {
+    if (pid == 0) return nullptr;
+    for (size_t i = 0; i < MAX_PROG_APPS; ++i) {
+        if (g_prog_apps[i].active && g_prog_apps[i].pid == pid) {
+            return &g_prog_apps[i];
+        }
+    }
+    return nullptr;
+}
+
+void register_prog_app(const char* app_id, uint32_t pid) {
+    if (!app_id || !*app_id || pid == 0) return;
+    ProgramAppEntry* existing = find_prog_app_by_id(app_id);
+    if (existing) {
+        existing->pid = pid;
+        existing->window_logged = false;
+        return;
+    }
+    for (size_t i = 0; i < MAX_PROG_APPS; ++i) {
+        if (!g_prog_apps[i].active) {
+            g_prog_apps[i] = ProgramAppEntry{};
+            g_prog_apps[i].active = true;
+            copy_ascii_cstr(g_prog_apps[i].app_id, sizeof(g_prog_apps[i].app_id), app_id);
+            g_prog_apps[i].pid = pid;
+            g_prog_apps[i].window_logged = false;
+            return;
+        }
+    }
+}
+
+static void copy_path_cstr(char* dst, size_t dst_cap, const char* src) {
+    if (!dst || dst_cap == 0) return;
+    size_t n = 0;
+    if (src) {
+        while (n + 1 < dst_cap && src[n] != '\0') {
+            dst[n] = src[n];
+            ++n;
+        }
+    }
+    dst[n] = '\0';
+}
+
+void set_open_path_for_pid(uint32_t pid, const char* path) {
+    if (pid == 0 || !path || !*path) return;
+    size_t free_idx = MAX_PROG_APPS;
+    for (size_t i = 0; i < MAX_PROG_APPS; ++i) {
+        if (g_open_paths[i].active && g_open_paths[i].pid == pid) {
+            copy_path_cstr(g_open_paths[i].path, sizeof(g_open_paths[i].path), path);
+            return;
+        }
+        if (!g_open_paths[i].active && free_idx == MAX_PROG_APPS) {
+            free_idx = i;
+        }
+    }
+    if (free_idx < MAX_PROG_APPS) {
+        g_open_paths[free_idx].active = true;
+        g_open_paths[free_idx].pid = pid;
+        copy_path_cstr(g_open_paths[free_idx].path, sizeof(g_open_paths[free_idx].path), path);
+    }
+}
+
+size_t server_take_open_path(uint32_t pid, char* out, size_t cap) {
+    if (out && cap > 0) {
+        out[0] = '\0';
+    }
+    if (pid == 0) {
+        return 0;
+    }
+    for (size_t i = 0; i < MAX_PROG_APPS; ++i) {
+        if (g_open_paths[i].active && g_open_paths[i].pid == pid) {
+            size_t len = str_len(g_open_paths[i].path);
+            if (out && cap > 0) {
+                copy_path_cstr(out, cap, g_open_paths[i].path);
+            }
+            secure_zero(g_open_paths[i].path, sizeof(g_open_paths[i].path));
+            g_open_paths[i].active = false;
+            g_open_paths[i].pid = 0;
+            return len;
+        }
+    }
+    return 0;
+}
+
+WinSlot* find_first_uwin_for_pid(uint32_t pid) {
+    if (pid == 0) return nullptr;
+    WinSlot* best = nullptr;
+    for (size_t i = 0; i < Wm::MAX_WINDOWS; ++i) {
+        if (g_slots[i].active && g_slots[i].owner_pid == pid) {
+            if (!best || g_slots[i].id < best->id) {
+                best = &g_slots[i];
+            }
+        }
+    }
+    return best;
+}
+
+int64_t server_queue_launch(uint32_t from_pid, const char* app_id, const char* abs_path_or_null) {
+    if (!app_id || !*app_id) {
+        return TTOS_ERR_INVAL;
+    }
+    if (!ttos::apps::app_find(app_id)) {
+        return TTOS_ERR_NOENT;
+    }
+    if (g_desk_q_count >= DESK_QUEUE_MAX) {
+        return TTOS_ERR_LIMIT;
+    }
+    size_t tail = (g_desk_q_head + g_desk_q_count) % DESK_QUEUE_MAX;
+    DeskReq& req = g_desk_queue[tail];
+    req = DeskReq{};
+    req.op = DeskOp::LAUNCH;
+    req.from_pid = from_pid;
+    copy_ascii_cstr(req.app_id, sizeof(req.app_id), app_id);
+    if (abs_path_or_null && *abs_path_or_null) {
+        copy_path_cstr(req.path, sizeof(req.path), abs_path_or_null);
+    }
+    ++g_desk_q_count;
+    return TTOS_OK;
+}
+
+int64_t server_queue_open_path(uint32_t from_pid, const char* abs_path) {
+    if (!abs_path || !*abs_path) {
+        return TTOS_ERR_INVAL;
+    }
+    if (g_desk_q_count >= DESK_QUEUE_MAX) {
+        return TTOS_ERR_LIMIT;
+    }
+    size_t tail = (g_desk_q_head + g_desk_q_count) % DESK_QUEUE_MAX;
+    DeskReq& req = g_desk_queue[tail];
+    req = DeskReq{};
+    req.op = DeskOp::OPEN_PATH;
+    req.from_pid = from_pid;
+    copy_path_cstr(req.path, sizeof(req.path), abs_path);
+    ++g_desk_q_count;
+    return TTOS_OK;
+}
+
+int64_t server_queue_close_window(uint32_t win_id) {
+    if (!find_slot_by_id(win_id)) {
+        return TTOS_ERR_NOENT;
+    }
+    if (g_desk_q_count >= DESK_QUEUE_MAX) {
+        return TTOS_ERR_LIMIT;
+    }
+    size_t tail = (g_desk_q_head + g_desk_q_count) % DESK_QUEUE_MAX;
+    DeskReq& req = g_desk_queue[tail];
+    req = DeskReq{};
+    req.op = DeskOp::CLOSE_WIN;
+    req.win_id = win_id;
+    ++g_desk_q_count;
+    return TTOS_OK;
+}
+
+int64_t server_set_handoff_for_pid(uint32_t pid, uint32_t from_pid, const ttos_desk_handoff_t& h) {
+    if (pid == 0) {
+        return TTOS_ERR_INVAL;
+    }
+    size_t free_idx = MAX_PROG_APPS;
+    for (size_t i = 0; i < MAX_PROG_APPS; ++i) {
+        if (g_handoff_slots[i].active && g_handoff_slots[i].pid == pid) {
+            if (g_handoff_slots[i].data) {
+                secure_zero(g_handoff_slots[i].data, sizeof(ttos_desk_handoff_t));
+            } else {
+                g_handoff_slots[i].data =
+                    static_cast<ttos_desk_handoff_t*>(::kmalloc(sizeof(ttos_desk_handoff_t)));
+                if (!g_handoff_slots[i].data) {
+                    return TTOS_ERR_NOMEM;
+                }
+            }
+            *g_handoff_slots[i].data = h;
+            g_handoff_slots[i].data->from_pid = from_pid;
+            return TTOS_OK;
+        }
+        if (!g_handoff_slots[i].active && free_idx == MAX_PROG_APPS) {
+            free_idx = i;
+        }
+    }
+    if (free_idx >= MAX_PROG_APPS) {
+        return TTOS_ERR_LIMIT;
+    }
+    auto* buf = static_cast<ttos_desk_handoff_t*>(::kmalloc(sizeof(ttos_desk_handoff_t)));
+    if (!buf) {
+        return TTOS_ERR_NOMEM;
+    }
+    *buf = h;
+    buf->from_pid = from_pid;
+    g_handoff_slots[free_idx].active = true;
+    g_handoff_slots[free_idx].pid = pid;
+    g_handoff_slots[free_idx].data = buf;
+    return TTOS_OK;
+}
+
+int64_t server_take_handoff(uint32_t pid, ttos_desk_handoff_t* out) {
+    if (pid == 0 || !out) {
+        return 0;
+    }
+    for (size_t i = 0; i < MAX_PROG_APPS; ++i) {
+        if (g_handoff_slots[i].active && g_handoff_slots[i].pid == pid) {
+            if (!g_handoff_slots[i].data) {
+                g_handoff_slots[i].active = false;
+                g_handoff_slots[i].pid = 0;
+                return 0;
+            }
+            *out = *g_handoff_slots[i].data;
+            secure_zero(g_handoff_slots[i].data, sizeof(ttos_desk_handoff_t));
+            ::kfree(g_handoff_slots[i].data);
+            g_handoff_slots[i].data = nullptr;
+            g_handoff_slots[i].active = false;
+            g_handoff_slots[i].pid = 0;
+            return 1;
+        }
+    }
+    return 0;
+}
+
+int64_t server_queue_handoff(uint32_t from_pid, const ttos_desk_handoff_t& h) {
+    if (g_handoff_q_count >= HANDOFF_QUEUE_MAX) {
+        return TTOS_ERR_LIMIT;
+    }
+    auto* buf = static_cast<ttos_desk_handoff_t*>(::kmalloc(sizeof(ttos_desk_handoff_t)));
+    if (!buf) {
+        return TTOS_ERR_NOMEM;
+    }
+    *buf = h;
+    size_t tail = (g_handoff_q_head + g_handoff_q_count) % HANDOFF_QUEUE_MAX;
+    g_handoff_queue[tail].from_pid = from_pid;
+    g_handoff_queue[tail].data = buf;
+    ++g_handoff_q_count;
+    return TTOS_OK;
+}
+
+int64_t server_queue_session(uint32_t action, int64_t arg) {
+    DeskOp op = DeskOp::NONE;
+    if (action == Wm::SESSION_THEME) {
+        op = DeskOp::SESSION_THEME;
+    } else if (action == Wm::SESSION_TTFS_LOCK) {
+        op = DeskOp::SESSION_TTFS_LOCK;
+    } else {
+        return TTOS_ERR_INVAL;
+    }
+    if (g_desk_q_count >= DESK_QUEUE_MAX) {
+        return TTOS_ERR_LIMIT;
+    }
+    size_t tail = (g_desk_q_head + g_desk_q_count) % DESK_QUEUE_MAX;
+    DeskReq& req = g_desk_queue[tail];
+    req = DeskReq{};
+    req.op = op;
+    req.session_arg = arg;
+    ++g_desk_q_count;
+    return TTOS_OK;
+}
+
+uint32_t server_focused_pid() {
+    int top_idx = top_visible_slot();
+    if (top_idx < 0) {
+        return 0;
+    }
+    const WinSlot& s = g_slots[top_idx];
+    if (!s.active || s.minimized) {
+        return 0;
+    }
+    if (s.owner_pid > 0) {
+        return s.owner_pid;
+    }
+    if (s.app) {
+        return s.app->foreground_pid();
+    }
+    return 0;
+}
+
+void server_show_power_dialog(bool reboot) {
+    if (g_shutdown_active) {
+        return;
+    }
+    close_sysmenu();
+    close_netmenu();
+    close_spotlight();
+    g_power_dialog_reboot = reboot;
+    g_power_dialog_open = true;
+    Compositor::invalidate_all();
+}
+
+void server_perf(WmPerf* out) {
+    if (!out) {
+        return;
+    }
+    uint64_t sum = 0;
+    for (size_t i = 0; i < g_frame_us_count; ++i) {
+        sum += g_frame_us_ring[i];
+    }
+    out->frames = g_perf_frames;
+    out->fps = g_perf_fps;
+    out->frame_us_avg = (g_frame_us_count > 0)
+                            ? static_cast<uint32_t>(sum / static_cast<uint64_t>(g_frame_us_count))
+                            : 0U;
+    out->frame_us_max = g_perf_max_us;
+    out->idle_ticks = g_perf_idle_ticks;
+}
+
+void server_shutdown_begin(bool reboot) {
+    exit_spotlight_answer_mode(true);
+    g_shutdown_active = true;
+    g_power_dialog_open = false;
+    g_sysmenu_open = false;
+    g_netmenu_open = false;
+    g_spotlight_open = false;
+    g_unlock_open = false;
+    if (g_vault_pw1) g_vault_pw1->clear();
+    if (g_vault_pw2) g_vault_pw2->clear();
+    g_vault_err[0] = '\0';
+
+    WmPerf perf{};
+    server_perf(&perf);
+    Serial::info("TTOS_WM_PERF frames=%llu fps=%u avg_us=%u max_us=%u",
+                 static_cast<unsigned long long>(perf.frames),
+                 static_cast<unsigned int>(perf.fps),
+                 static_cast<unsigned int>(perf.frame_us_avg),
+                 static_cast<unsigned int>(perf.frame_us_max));
+
+    // Destroy all built-in apps without asking (spec rev 7 §5.12, §6.7)
+    for (size_t i = 0; i < Wm::MAX_WINDOWS; ++i) {
+        if (g_slots[i].active && g_slots[i].owner_pid == 0) {
+            destroy_slot_now(static_cast<int>(i));
+        }
+    }
+
+    // Zero-fill clipboard (spec rev 7 §6.9)
+    Wm::clipboard_clear();
+
+    // Draw shutdown screen immediately without frame-pacing (spec rev 7 §6.7)
+    if (Framebuffer::is_ready()) {
+        int sw = Framebuffer::width();
+        int sh = Framebuffer::height();
+        const ThemePalette& theme = palette_for(g_theme);
+
+        Framebuffer::reset_clip_rect();
+        Cursor::hide();
+        Framebuffer::draw_rect(0, 0, sw, sh, 0x90000000U);
+
+        int pw = 460;
+        int ph = 124;
+        int px = (sw - pw) / 2;
+        int py = (sh - ph) / 2;
+        Framebuffer::draw_shadow(px, py, pw, ph, 12, 24, 110);
+        Framebuffer::draw_rounded_rect(px, py, pw, ph, 12, theme.win_bg);
+        Framebuffer::draw_rounded_rect_outline(px, py, pw, ph, 12, 2, theme.accent);
+
+        const char* title = reboot ? "TTOS startet neu..." : "TTOS wird heruntergefahren...";
+        const char* sub   = "Speicher wird geloescht (Zero-Trace)";
+        int tw = Font::measure_string(title, 1, true);
+        int sw_txt = Font::measure_string(sub, 1, false);
+        Font::draw_string(px + (pw - tw) / 2, py + 34, title, theme.text_primary, 1, true);
+        Font::draw_string(px + (pw - sw_txt) / 2, py + 68, sub, theme.text_secondary, 1, false);
+
+        Framebuffer::present();
+    }
+}
+
+void server_shutdown_final() {
+    g_shutdown_active = true;
+    g_damage_count = 0;
+    Cursor::hide();
+    Framebuffer::wipe_all();
 }
 
 } // namespace detail
@@ -2355,6 +3781,21 @@ void Compositor::init(bool stealth_mode, bool heap_ok) {
         g_prompts[i] = detail::PromptEntry{};
     }
     g_next_prompt_id = 1;
+    if (g_vault_pw1) g_vault_pw1->clear();
+    if (g_vault_pw2) g_vault_pw2->clear();
+    g_vault_active_id = 0;
+    g_vault_focus = 0;
+    g_vault_err[0] = '\0';
+
+    for (size_t i = 0; i < MAX_PROG_APPS; ++i) {
+        g_prog_apps[i] = detail::ProgramAppEntry{};
+        g_open_paths[i] = OpenPathEntry{};
+    }
+    for (size_t i = 0; i < DESK_QUEUE_MAX; ++i) {
+        g_desk_queue[i] = DeskReq{};
+    }
+    g_desk_q_head = 0;
+    g_desk_q_count = 0;
 
     if (!g_spotlight_edit) {
         g_spotlight_edit = new LineEdit();
@@ -2366,16 +3807,27 @@ void Compositor::init(bool stealth_mode, bool heap_ok) {
     } else {
         g_unlock_edit->clear();
     }
+    if (g_unlock_edit) {
+        g_unlock_edit->set_secret(true);
+    }
 
     g_sysmenu_open = false;
     g_netmenu_open = false;
+    g_power_dialog_open = false;
+    g_power_dialog_reboot = false;
+    g_shutdown_active = false;
     g_net_info = ttos_net_info_t{};
     ttnet_get_info(&g_net_info);
     g_last_killswitch = ttnet_killswitch();
-    g_last_ai_state = ttai_state();
+    g_ai_info = ttos_ai_info_t{};
+    ttai_get_info(&g_ai_info);
     g_spotlight_open = false;
     g_spotlight_count = 0;
     g_spotlight_sel = 0;
+    g_spotlight_answer_mode = false;
+    g_spotlight_answer_state = AnswerState::IDLE;
+    detail::secure_zero(g_spotlight_answer_buf, sizeof(g_spotlight_answer_buf));
+    g_spotlight_answer_len = 0;
     g_unlock_error = false;
     g_unlock_open = (!stealth_mode && !Vfs::is_unlocked());
     g_hovered_dock = -1;
@@ -2389,13 +3841,32 @@ void Compositor::init(bool stealth_mode, bool heap_ok) {
     g_mod_ctrl = false;
     g_mod_alt = false;
 
-    g_last_app_tick_ms = Timer::uptime_ms();
-    g_last_sec = Timer::uptime_seconds();
+    uint64_t now_ms = Timer::uptime_ms();
+    g_last_app_tick_ms = now_ms;
+    g_last_sec = now_ms / 1000ULL;
     g_last_vfs_unlocked = Vfs::is_unlocked();
+    format_clock_str(g_last_clock_str);
+    g_last_net_prompt = false;
 
-    g_dirty = false;
+    g_damage_count = 0;
+    g_last_frame_ms = now_ms;
+    g_has_rendered_once = false;
+    g_desktop_ready_logged = false;
+    g_perf_frames = 0;
+    g_perf_fps = 0;
+    g_perf_max_us = 0;
+    g_perf_idle_ticks = 0;
+    g_perf_sec_start_ms = now_ms;
+    g_perf_sec_frames = 0;
+    g_perf_sec_idle = 0;
+    g_frame_us_idx = 0;
+    g_frame_us_count = 0;
+
     invalidate_all();
     render_frame();
+    // Queue one full frame for the first tick_and_render() in the main loop so
+    // TTOS_DESKTOP_READY is logged after TTOS_WM_OK and TTOS_BOOT_OK (spec rev 7 §3.4, §6.11).
+    invalidate_all();
 
     Serial::ok("TTOS_WM_OK windows=%u apps=%u",
                static_cast<unsigned int>(Wm::MAX_WINDOWS),
@@ -2407,27 +3878,54 @@ void Compositor::toggle_theme() {
 }
 
 void Compositor::invalidate_rect(int x, int y, int w, int h) {
-    if (w <= 0 || h <= 0) return;
+    if (g_shutdown_active || w <= 0 || h <= 0) return;
     int sw = Framebuffer::width();
     int sh = Framebuffer::height();
-    int x0 = clamp_i(x, 0, sw);
-    int y0 = clamp_i(y, 0, sh);
-    int x1 = clamp_i(x + w, 0, sw);
-    int y1 = clamp_i(y + h, 0, sh);
-    if (x0 >= x1 || y0 >= y1) return;
+    int nx0 = clamp_i(x, 0, sw);
+    int ny0 = clamp_i(y, 0, sh);
+    int nx1 = clamp_i(x + w, 0, sw);
+    int ny1 = clamp_i(y + h, 0, sh);
+    if (nx0 >= nx1 || ny0 >= ny1) return;
 
-    if (!g_dirty) {
-        g_dirty = true;
-        g_dirty_x0 = x0;
-        g_dirty_y0 = y0;
-        g_dirty_x1 = x1;
-        g_dirty_y1 = y1;
-    } else {
-        if (x0 < g_dirty_x0) g_dirty_x0 = x0;
-        if (y0 < g_dirty_y0) g_dirty_y0 = y0;
-        if (x1 > g_dirty_x1) g_dirty_x1 = x1;
-        if (y1 > g_dirty_y1) g_dirty_y1 = y1;
+    // R-FPS2: Merge overlapping or adjacent rectangles (up to 32 entries)
+    bool merged = true;
+    while (merged) {
+        merged = false;
+        for (size_t i = 0; i < g_damage_count; ++i) {
+            const Rect& r = g_damage[i];
+            int rx0 = r.x;
+            int ry0 = r.y;
+            int rx1 = r.x + r.w;
+            int ry1 = r.y + r.h;
+            if (rx0 <= nx1 && rx1 >= nx0 && ry0 <= ny1 && ry1 >= ny0) {
+                if (rx0 < nx0) nx0 = rx0;
+                if (ry0 < ny0) ny0 = ry0;
+                if (rx1 > nx1) nx1 = rx1;
+                if (ry1 > ny1) ny1 = ry1;
+                // Remove entry i by swapping with last
+                g_damage[i] = g_damage[g_damage_count - 1];
+                --g_damage_count;
+                merged = true;
+                break;
+            }
+        }
     }
+
+    if (g_damage_count < MAX_DAMAGE_RECTS) {
+        g_damage[g_damage_count++] = Rect{nx0, ny0, nx1 - nx0, ny1 - ny0};
+        return;
+    }
+
+    // Overflow: collapse all rectangles + new rectangle into one bounding box
+    for (size_t i = 0; i < g_damage_count; ++i) {
+        const Rect& r = g_damage[i];
+        if (r.x < nx0) nx0 = r.x;
+        if (r.y < ny0) ny0 = r.y;
+        if (r.x + r.w > nx1) nx1 = r.x + r.w;
+        if (r.y + r.h > ny1) ny1 = r.y + r.h;
+    }
+    g_damage[0] = Rect{nx0, ny0, nx1 - nx0, ny1 - ny0};
+    g_damage_count = 1;
 }
 
 void Compositor::invalidate_all() {
@@ -2435,6 +3933,9 @@ void Compositor::invalidate_all() {
 }
 
 void Compositor::handle_key_event(const KeyEvent& ev) {
+    if (g_shutdown_active) {
+        return;
+    }
     // Track modifier state for MouseEvent
     g_mod_shift = ev.shift;
     g_mod_ctrl  = ev.ctrl;
@@ -2444,11 +3945,47 @@ void Compositor::handle_key_event(const KeyEvent& ev) {
         return;
     }
 
-    // Priority 1: Permission popup (accepts ONLY Esc to deny; Enter ignored; sec 6.4, sec 6.6)
+    // Priority 1: Permission / Vault popup (spec rev 9 §6.4, §6.14)
     detail::PromptEntry* p = active_prompt();
     if (p != nullptr) {
+        if (p->is_vault) {
+            ensure_vault_edits_for(p->id);
+            if (ev.special == KeySpecial::ESCAPE) {
+                resolve_vault_prompt(*p, 2, "deny");
+                return;
+            }
+            if (ev.special == KeySpecial::TAB && p->vault_mode >= 3U) {
+                int fields = (p->vault_mode == 3U) ? 2 : 3;
+                g_vault_focus = (g_vault_focus + 1) % fields;
+                Rect vr = vault_modal_rect(p->vault_mode);
+                invalidate_rect(vr.x, vr.y, vr.w, vr.h);
+                return;
+            }
+            if (ev.special == KeySpecial::ENTER) {
+                submit_vault_prompt(*p);
+                return;
+            }
+            LineEdit* target_edit = g_vault_pw1;
+            if (p->vault_mode >= 3U && g_vault_focus == 1) {
+                target_edit = g_vault_pw2;
+            } else if ((p->vault_mode == 4U || p->vault_mode == 5U) && g_vault_focus == 2) {
+                target_edit = g_vault_pw3;
+            }
+            if (target_edit && target_edit->handle_key(ev)) {
+                g_vault_err[0] = '\0';
+                Rect vr = vault_modal_rect(p->vault_mode);
+                invalidate_rect(vr.x, vr.y, vr.w, vr.h);
+            }
+            return;
+        }
+        // Sandbox popup: Esc = deny, Alt+E = allow once, Alt+I = allow always (if visible); Enter ignored
         if (ev.special == KeySpecial::ESCAPE) {
             resolve_prompt(*p, 2, "deny");
+        } else if (ev.alt && !ev.ctrl && (ev.ch == 'e' || ev.ch == 'E')) {
+            resolve_prompt(*p, 1, "allow");
+        } else if (ev.alt && !ev.ctrl && (ev.ch == 'i' || ev.ch == 'I') &&
+                   p->can_persist && ((p->cap & TTOS_CAP_SYS_ADMIN) == 0)) {
+            resolve_prompt(*p, 3, "allow_always");
         }
         return;
     }
@@ -2471,10 +4008,48 @@ void Compositor::handle_key_event(const KeyEvent& ev) {
         return;
     }
 
-    // Priority 3: Spotlight (sec 6.4, sec 6.7)
+    // Priority 3: Spotlight & Spotlight answer mode (spec rev 8 §6.4, §6.7, §6.12)
     if (g_spotlight_open) {
         if (ev.special == KeySpecial::ESCAPE || (ev.alt && !ev.ctrl && ev.ch == ' ')) {
             close_spotlight();
+            return;
+        }
+        if (g_spotlight_answer_mode) {
+            if (ev.ctrl && ev.special == KeySpecial::ENTER) {
+                close_spotlight(false);
+                ttos::apps::launcher_answer_to_ai();
+                return;
+            }
+            if (ev.special == KeySpecial::ENTER) {
+                const char* cur = g_spotlight_edit ? g_spotlight_edit->text() : "";
+                if (!start_spotlight_answer(cur)) {
+                    LaunchResult fallback{};
+                    size_t cnt = ttos::apps::launcher_query(cur, &fallback, 1);
+                    close_spotlight();
+                    if (cnt > 0) {
+                        ttos::apps::launcher_activate(fallback);
+                    }
+                }
+                return;
+            }
+            uint32_t sp_cp = (ev.cp != 0) ? ev.cp : static_cast<uint32_t>(static_cast<uint8_t>(ev.ch));
+            bool is_edit_key = (ev.special == KeySpecial::BACKSPACE ||
+                                ev.special == KeySpecial::DELETE ||
+                                (!ev.ctrl && !ev.alt && utf8::is_printable_cp(sp_cp)) ||
+                                (ev.ctrl && !ev.alt &&
+                                 (ev.ch == 'v' || ev.ch == 'V' || ev.ch == 'x' || ev.ch == 'X')));
+            if (is_edit_key) {
+                if (g_spotlight_edit) {
+                    g_spotlight_edit->handle_key(ev);
+                }
+                exit_spotlight_answer_mode(true);
+                refresh_spotlight_query();
+                return;
+            }
+            if (g_spotlight_edit && g_spotlight_edit->handle_key(ev)) {
+                Rect sr = spotlight_rect();
+                invalidate_rect(sr.x, sr.y, sr.w, 60);
+            }
             return;
         }
         if (ev.special == KeySpecial::UP) {
@@ -2496,11 +4071,20 @@ void Compositor::handle_key_event(const KeyEvent& ev) {
             return;
         }
         if (ev.special == KeySpecial::ENTER) {
+            const char* q = g_spotlight_edit ? g_spotlight_edit->text() : "";
             if (g_spotlight_count > 0 && g_spotlight_sel >= 0 &&
                 static_cast<size_t>(g_spotlight_sel) < g_spotlight_count) {
                 LaunchResult chosen = g_spotlight_results[g_spotlight_sel];
+                if (chosen.kind == LaunchKind::ASSISTANT || query_starts_with_qmark(q)) {
+                    const char* target = (chosen.kind == LaunchKind::ASSISTANT) ? chosen.target : q;
+                    if (start_spotlight_answer(target)) {
+                        return;
+                    }
+                }
                 close_spotlight();
                 ttos::apps::launcher_activate(chosen);
+            } else if (query_starts_with_qmark(q) && start_spotlight_answer(q)) {
+                return;
             } else {
                 close_spotlight();
             }
@@ -2508,6 +4092,16 @@ void Compositor::handle_key_event(const KeyEvent& ev) {
         }
         if (g_spotlight_edit && g_spotlight_edit->handle_key(ev)) {
             refresh_spotlight_query();
+        }
+        return;
+    }
+
+    // Power confirmation dialog (same priority as system menu: Esc = cancel, Enter = confirm)
+    if (g_power_dialog_open) {
+        if (ev.special == KeySpecial::ESCAPE) {
+            close_power_dialog();
+        } else if (ev.special == KeySpecial::ENTER) {
+            confirm_power_dialog();
         }
         return;
     }
@@ -2580,19 +4174,115 @@ void Compositor::handle_key_event(const KeyEvent& ev) {
         uev.type = TTOS_EV_KEY_DOWN;
         uev.mods = current_mods_mask();
         uev.key  = static_cast<uint32_t>(ev.special);
-        uev.ch   = static_cast<uint32_t>(static_cast<uint8_t>(ev.ch));
+        uev.ch   = (ev.cp != 0) ? ev.cp : static_cast<uint32_t>(static_cast<uint8_t>(ev.ch));
         detail::push_user_event(s, uev);
     }
 }
 
+__attribute__((noinline))
+static void process_desktop_queues() {
+    auto path_ends_ttsh_ci = [](const char* p) -> bool {
+        size_t n = detail::str_len(p);
+        if (n < 5) return false;
+        const char* s = p + (n - 5);
+        auto lo = [](char c) -> char { return (c >= 'A' && c <= 'Z') ? static_cast<char>(c - 'A' + 'a') : c; };
+        return s[0] == '.' && lo(s[1]) == 't' && lo(s[2]) == 't' && lo(s[3]) == 's' && lo(s[4]) == 'h';
+    };
+    auto handle_ring3_ttsh = [](const char* path) {
+        for (size_t i = 0; path[i] != '\0'; ++i) {
+            if (path[i] == ' ') {
+                detail::server_notify(NotifyLevel::WARN, "Pfad mit Leerzeichen wird nicht unterstuetzt");
+                return;
+            }
+        }
+        char cmd[264];
+        size_t pos = append_str(cmd, 0, sizeof(cmd), "run ");
+        pos = append_str(cmd, pos, sizeof(cmd), path);
+        ttos::apps::app_handoff("term", TTOS_HANDOFF_TERM_LINE, cmd, pos);
+    };
+
+    while (g_desk_q_count > 0) {
+        DeskReq req = g_desk_queue[g_desk_q_head];
+        g_desk_queue[g_desk_q_head] = DeskReq{};
+        g_desk_q_head = (g_desk_q_head + 1) % DESK_QUEUE_MAX;
+        --g_desk_q_count;
+
+        switch (req.op) {
+            case DeskOp::LAUNCH:
+                if (req.from_pid != 0 && detail::str_eq(req.app_id, "term") &&
+                    req.path[0] != '\0' && path_ends_ttsh_ci(req.path)) {
+                    handle_ring3_ttsh(req.path);
+                } else {
+                    Wm::launch_ex(req.app_id, req.path[0] ? req.path : nullptr);
+                }
+                break;
+            case DeskOp::OPEN_PATH:
+                if (req.from_pid != 0 && path_ends_ttsh_ci(req.path)) {
+                    handle_ring3_ttsh(req.path);
+                } else {
+                    Wm::open_path(req.path);
+                }
+                break;
+            case DeskOp::CLOSE_WIN:
+                Wm::close_window(req.win_id);
+                break;
+            case DeskOp::SESSION_THEME:
+                Wm::set_dark(req.session_arg != 0);
+                break;
+            case DeskOp::SESSION_TTFS_LOCK:
+                Vfs::lock();
+                Wm::show_unlock_dialog();
+                break;
+            default:
+                break;
+        }
+    }
+
+    // Process queued handoffs (max 4, spec rev 10 §6.16 no. 2)
+    while (g_handoff_q_count > 0) {
+        QueuedHandoff qh = g_handoff_queue[g_handoff_q_head];
+        g_handoff_queue[g_handoff_q_head] = QueuedHandoff{};
+        g_handoff_q_head = (g_handoff_q_head + 1) % HANDOFF_QUEUE_MAX;
+        --g_handoff_q_count;
+
+        if (!qh.data) continue;
+        int64_t hr = Wm::handoff(qh.from_pid, *qh.data);
+        if (hr < 0) {
+            const AppInfo* info = ttos::apps::app_find(qh.data->app_id);
+            const char* title = (info && info->title && info->title[0]) ? info->title : qh.data->app_id;
+            char msg[96];
+            size_t pos = append_str(msg, 0, sizeof(msg), "Uebergabe an ");
+            pos = append_str(msg, pos, sizeof(msg), title);
+            append_str(msg, pos, sizeof(msg), " fehlgeschlagen");
+            detail::server_notify(NotifyLevel::ERROR, msg);
+        }
+        detail::secure_zero(qh.data, sizeof(ttos_desk_handoff_t));
+        ::kfree(qh.data);
+    }
+}
+
 void Compositor::tick_and_render() {
+    if (g_shutdown_active) {
+        return;
+    }
+
     handle_mouse_input();
+    process_desktop_queues();
 
     if (!Timer::consume_frame_tick()) {
         return;
     }
 
     uint64_t now_ms = Timer::uptime_ms();
+
+    // Update per-second performance statistics (R-FPS7)
+    if (now_ms >= g_perf_sec_start_ms && (now_ms - g_perf_sec_start_ms) >= 1000ULL) {
+        g_perf_fps = g_perf_sec_frames;
+        g_perf_idle_ticks = g_perf_sec_idle;
+        g_perf_sec_frames = 0;
+        g_perf_sec_idle = 0;
+        g_perf_sec_start_ms = now_ms;
+    }
 
     // Built-in App::on_tick every 100 ms for every open window (including minimized ones, sec 6.3)
     if (now_ms >= g_last_app_tick_ms && (now_ms - g_last_app_tick_ms) >= detail::APP_TICK_INTERVAL_MS) {
@@ -2657,17 +4347,46 @@ void Compositor::tick_and_render() {
                         tr.w + SHADOW_MARGIN * 2, tr.h + SHADOW_MARGIN * 2);
     }
 
-    // 1-second periodic UI updates (clock, net info, active prompt countdown, VFS lock badge)
+    // R-FPS5: Top-Bar periodic check (max 1/s): invalidate ONLY on minute or value changes
     uint64_t cur_sec = now_ms / 1000ULL;
     if (cur_sec != g_last_sec) {
         g_last_sec = cur_sec;
-        ttnet_get_info(&g_net_info);
-        detail::invalidate_topbar();
-        if (g_netmenu_open) {
-            invalidate_netmenu();
+
+        bool topbar_dirty = false;
+
+        char clock_now[16];
+        format_clock_str(clock_now);
+        if (!detail::str_eq(clock_now, g_last_clock_str)) {
+            detail::copy_ascii_cstr(g_last_clock_str, sizeof(g_last_clock_str), clock_now);
+            topbar_dirty = true;
         }
-        if (active_prompt() != nullptr) {
-            Rect pr = prompt_modal_rect();
+
+        ttos_net_info_t net_now{};
+        ttnet_get_info(&net_now);
+        bool net_prompt_now = has_pending_net_prompt();
+        if (net_info_topbar_differs(net_now, g_net_info) || net_prompt_now != g_last_net_prompt) {
+            g_net_info = net_now;
+            g_last_net_prompt = net_prompt_now;
+            topbar_dirty = true;
+            if (g_netmenu_open) {
+                invalidate_netmenu();
+            }
+        }
+
+        ttos_ai_info_t ai_now{};
+        ttai_get_info(&ai_now);
+        if (ai_now.route != g_ai_info.route ||
+            ai_now.local_state != g_ai_info.local_state ||
+            ai_now.host_state != g_ai_info.host_state) {
+            g_ai_info = ai_now;
+            topbar_dirty = true;
+        }
+
+        if (topbar_dirty) {
+            detail::invalidate_topbar();
+        }
+        if (detail::PromptEntry* ap = active_prompt()) {
+            Rect pr = ap->is_vault ? vault_modal_rect(ap->vault_mode) : prompt_modal_rect();
             invalidate_rect(pr.x, pr.y, pr.w, pr.h);
         }
     }
@@ -2688,14 +4407,42 @@ void Compositor::tick_and_render() {
         }
     }
 
-    int32_t ai_now = ttai_state();
-    if (ai_now != g_last_ai_state) {
-        g_last_ai_state = ai_now;
-        detail::invalidate_topbar();
+    // Spotlight inline answer streaming (spec rev 8 §6.12, R-FPS2)
+    if (g_spotlight_open && g_spotlight_answer_mode &&
+        g_spotlight_answer_state == AnswerState::RUNNING) {
+        AnswerState next_state =
+            ttos::apps::launcher_answer_poll(g_spotlight_answer_buf, sizeof(g_spotlight_answer_buf));
+        g_spotlight_answer_buf[sizeof(g_spotlight_answer_buf) - 1] = '\0';
+        size_t next_len = detail::str_len(g_spotlight_answer_buf);
+        if (next_state != g_spotlight_answer_state || next_len != g_spotlight_answer_len) {
+            g_spotlight_answer_state = next_state;
+            g_spotlight_answer_len = next_len;
+            Rect ar = spotlight_answer_rect();
+            invalidate_rect(ar.x, ar.y, ar.w, ar.h);
+        }
     }
 
     detail::flush_pending_closes();
+
+    // R-FPS1: Frame pacing (16 ms) only when damaged (no catch-up)
+    if (g_damage_count == 0) {
+        ++g_perf_sec_idle;
+        return;
+    }
+
+    if (g_has_rendered_once && now_ms < g_last_frame_ms + 16ULL) {
+        return;
+    }
+
+    g_last_frame_ms = now_ms;
+    g_has_rendered_once = true;
     render_frame();
+
+    // R-FPS8: Log TTOS_DESKTOP_READY once after the first complete frame in main loop
+    if (!g_desktop_ready_logged) {
+        g_desktop_ready_logged = true;
+        Serial::ok("TTOS_DESKTOP_READY ms=%llu", static_cast<unsigned long long>(Timer::uptime_ms()));
+    }
 }
 
 } // namespace ttos::gui

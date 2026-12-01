@@ -93,6 +93,7 @@ public:
     virtual void vline(int x, int y, int h, uint32_t argb) = 0;
 
     // Text at top-left (x, y), single line, no wrapping, '\n' not interpreted.
+    // Text is UTF-8, drawn with the 8x16 font of spec rev 7 §6.10; n counts bytes.
     virtual void text(int x, int y, const char* s, uint32_t argb, bool bold) = 0;
     virtual void text_n(int x, int y, const char* s, size_t n, uint32_t argb, bool bold) = 0;
     // Per-character colors (syntax highlighting), regular weight.
@@ -159,6 +160,11 @@ public:
     // Close button / Alt+F4. Return false to veto (e.g. unsaved changes; the
     // app then shows its own confirmation and calls Window::close() later).
     virtual bool on_close_request();
+
+    // pid of the ring-3 process this window currently fronts (TT-Term: its
+    // foreground console process), 0 = none. Clipboard focus rule (spec rev 7
+    // §4.7). Default implementation returns 0.
+    virtual uint32_t foreground_pid() const;
 };
 
 // ---------------------------------------------------------------------------
@@ -206,14 +212,21 @@ public:
     size_t      cursor() const;
     void        set_cursor(size_t pos);
     bool        insert(const char* text);           // at cursor
-    // Handles printable 0x20..0x7E (without ctrl/alt), BACKSPACE, DELETE, LEFT,
-    // RIGHT, HOME, END. Returns true if text or cursor changed.
+    // Handles printable code points ev.cp (0x20..0x7E, >= 0xA0; without ctrl/alt, inserted as UTF-8, spec rev 9 §5.14), BACKSPACE, DELETE, LEFT,
+    // RIGHT, HOME, END and the clipboard keys Ctrl+C (copy whole text), Ctrl+X
+    // (cut whole text), Ctrl+V (insert the first clipboard line at the cursor).
+    // Cursor movement and deletion work on whole UTF-8 code points
+    // (spec rev 7 §6.9, §6.10). Returns true if text or cursor changed.
     bool        handle_key(const ttos::drivers::KeyEvent& ev);
+    // Secret fields (passwords): Ctrl+C and Ctrl+X do nothing (spec rev 7 §6.9).
+    void        set_secret(bool secret);
+    bool        secret() const;
 
 private:
     char   buf_[CAPACITY + 1];
     size_t len_;
     size_t cursor_;
+    bool   secret_;
 };
 
 // password = true renders '*' per character.
@@ -249,9 +262,12 @@ public:
     void        set_cursor_line_col(size_t line, size_t col);   // clamped
 
     bool        insert(const char* text, size_t len);
-    // printable (no ctrl/alt), ENTER (keeps indentation of current line), TAB (4 spaces),
-    // BACKSPACE, DELETE, UP, DOWN, LEFT, RIGHT, HOME, END, PAGE_UP, PAGE_DOWN.
-    // Returns true if text or cursor changed.
+    // printable code points ev.cp as UTF-8 (no ctrl/alt), ENTER (keeps indentation of current line), TAB (4 spaces),
+    // BACKSPACE, DELETE, UP, DOWN, LEFT, RIGHT, HOME, END, PAGE_UP, PAGE_DOWN,
+    // Ctrl+C (copy current line incl. '\n'), Ctrl+X (cut current line),
+    // Ctrl+V (insert clipboard at the cursor, '\r' dropped). cursor()/line_start()/
+    // line_length() count bytes, cursor_col()/set_cursor_line_col() count UTF-8
+    // code points (spec rev 7 §6.9, §6.10). Returns true if text or cursor changed.
     bool        handle_key(const ttos::drivers::KeyEvent& ev, size_t page_lines);
 
     bool        modified() const;

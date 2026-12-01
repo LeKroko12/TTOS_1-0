@@ -1,0 +1,4 @@
+name=tt_files
+caps=gui,fs_read,fs_write,vault,clipboard,proc,sysinfo,ai
+system=1
+description=TT-Files

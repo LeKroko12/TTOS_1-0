@@ -264,4 +264,25 @@ uint64_t Pmm::zeroed_pages_count() {
     return zeroed_pages_;
 }
 
+uint64_t Pmm::wipe_free() {
+    if (!ready_) {
+        return 0;
+    }
+    IrqGuard guard;
+    uint64_t wiped = 0;
+    for (uint64_t frame = 1; frame < total_frames_; ++frame) {
+        if (test_frame(frame)) {
+            continue;
+        }
+        void* dst = phys_to_virt(frame * PAGE_SIZE);
+        uint64_t qwords = PAGE_SIZE / sizeof(uint64_t);
+        asm volatile("rep stosq"
+                     : "+D"(dst), "+c"(qwords)
+                     : "a"(0ULL)
+                     : "memory");
+        ++wiped;
+    }
+    return wiped;
+}
+
 } // namespace ttos::mm

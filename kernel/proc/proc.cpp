@@ -12,7 +12,8 @@
 #include "ttos/abi/kernel_rust.h"
 
 /*
- * TTOS 1.0 - Process table, spawn, kill, teardown (E8) and boot selftest.
+ * TTOS 1.0 - Process table, spawn, kill, teardown (E8), boot selftest,
+ * program identity (spec rev 7 §8.9, §9.4) and shutdown (spec rev 7 §5.12, E14).
  */
 
 namespace ttos::proc {
@@ -32,6 +33,27 @@ detail::Task* g_tasks[MAX_PROCS]{};
 detail::Task* g_current = nullptr;
 uint32_t      g_next_pid = 1;
 bool          g_ready = false;
+
+// Shutdown (spec rev 7 E14.3): after shutdown_all() spawn() returns TTOS_ERR_PERM.
+bool          g_shutdown = false;
+
+// Boot selftest bookkeeping (spec rev 7 §3.6, §9.4).
+bool          g_selftest_no_pregrant = false;   // "persist=2": no pre-grant in the tree
+uint32_t      g_selftest_pid = 0;
+bool          g_selftest_exited = false;        // TTOS_USER_OK / TTOS_USER_FAIL logged
+bool          g_selftest_reported = false;      // selftest_finished() returned true
+int64_t       g_selftest_code = 0;
+
+// SHA-256 cache for initrd programs (spec rev 7 §9.4): the initrd is immutable,
+// so the digest is computed once per initrd entry (keyed by its data pointer).
+struct ElfHashEntry {
+    const uint8_t* data;
+    uint64_t       size;
+    uint8_t        digest[32];
+};
+constexpr size_t ELF_HASH_CACHE_MAX = 256;   // initrd entry limit (spec §2.4)
+ElfHashEntry  g_elf_hash_cache[ELF_HASH_CACHE_MAX]{};
+size_t        g_elf_hash_count = 0;
 
 bool ends_with(const char* s, const char* suffix) {
     const size_t slen = detail::str_len(s, TTOS_PATH_MAX);
@@ -92,12 +114,18 @@ void reap_stale_kernel_zombies() {
     }
 }
 
+// Caps that are never pre-granted in the selftest tree (spec rev 9 §9.4):
+// FS_SYSTEM, and the always-asking VAULT, NET_RAW and SYS_ADMIN.
+constexpr uint64_t PREGRANT_EXCLUDED =
+    TTOS_CAP_FS_SYSTEM | TTOS_CAP_VAULT | TTOS_CAP_NET_RAW | TTOS_CAP_SYS_ADMIN;
+
 // Grants every declared capability of `pid` bit by bit (spec §9.4.4).
-// Rev 6 §9.4: only FS_SYSTEM is excluded, NET is included (nettest, python,
-// qjs in the selftest tree). The policy itself stays in rust_modules/sandbox.
+// Rev 6 §9.4: NET is included (nettest, python, qjs in the selftest tree).
+// Rev 9 §9.4: FS_SYSTEM, VAULT, NET_RAW and SYS_ADMIN are excluded. The policy
+// itself stays in rust_modules/sandbox.
 // Returns the mask of declared capabilities that were granted.
 uint64_t pregrant_declared(uint32_t pid) {
-    const uint64_t grantable = ttsb_declared(pid) & ~TTOS_CAP_FS_SYSTEM;
+    const uint64_t grantable = ttsb_declared(pid) & ~PREGRANT_EXCLUDED;
     for (uint32_t bit = 0; bit < 64; ++bit) {
         const uint64_t cap = 1ULL << bit;
         if ((grantable & cap) != 0) {
@@ -105,6 +133,57 @@ uint64_t pregrant_declared(uint32_t pid) {
         }
     }
     return grantable;
+}
+
+// SHA-256 over the whole ELF file (spec rev 7 §8.9). Initrd files are cached
+// per entry, TTFS files (<= TTOS_FILE_MAX) are hashed on every spawn.
+void elf_sha256(const uint8_t* data, uint64_t size, bool from_initrd, uint8_t out[32]) {
+    if (from_initrd) {
+        for (size_t i = 0; i < g_elf_hash_count; ++i) {
+            if (g_elf_hash_cache[i].data == data && g_elf_hash_cache[i].size == size) {
+                detail::mem_copy(out, g_elf_hash_cache[i].digest, 32);
+                return;
+            }
+        }
+    }
+    ttcrypto_sha256(data, static_cast<size_t>(size), out);
+    if (from_initrd && g_elf_hash_count < ELF_HASH_CACHE_MAX) {
+        ElfHashEntry& e = g_elf_hash_cache[g_elf_hash_count++];
+        e.data = data;
+        e.size = size;
+        detail::mem_copy(e.digest, out, 32);
+    }
+}
+
+// True if the space separated argument string contains exactly the token `tok`.
+bool args_have_token(const char* args, const char* tok) {
+    if (!args || !tok) {
+        return false;
+    }
+    const size_t tlen = detail::str_len(tok, 64);
+    size_t pos = 0;
+    while (args[pos] != '\0') {
+        while (args[pos] == ' ' || args[pos] == '\t') {
+            ++pos;
+        }
+        const size_t start = pos;
+        while (args[pos] != '\0' && args[pos] != ' ' && args[pos] != '\t') {
+            ++pos;
+        }
+        if (pos > start && pos - start == tlen) {
+            bool same = true;
+            for (size_t i = 0; i < tlen; ++i) {
+                if (args[start + i] != tok[i]) {
+                    same = false;
+                    break;
+                }
+            }
+            if (same) {
+                return true;
+            }
+        }
+    }
+    return false;
 }
 
 size_t count_open_windows(const detail::Task* t) {
@@ -169,6 +248,10 @@ size_t live_count() {
     return n;
 }
 
+bool shutting_down() {
+    return g_shutdown;
+}
+
 void reap_stale() {
     reap_stale_kernel_zombies();
 }
@@ -210,6 +293,7 @@ void terminate(Task* t, int64_t code, ExitKind kind) {
     t->exit_ms = Timer::uptime_ms();
     t->restart.valid = false;
     t->restart.prompt_id = 0;
+    t->restart.vault_mode = 0;
     t->restart.net_started = false;
     t->restart.ai_req_id = 0;
 
@@ -237,6 +321,11 @@ void terminate(Task* t, int64_t code, ExitKind kind) {
 
     // 7. Network: hard-close all sockets, drop pending ping/DNS (spec rev 6 E8).
     ttnet_proc_exited(t->pid);
+    // 7b. AI: cancel the requests of this process, detach the local engine
+    //     (spec rev 8 §7.18, R18).
+    ttai_proc_exited(t->pid);
+    t->ai_stream_id = 0;
+    t->ai_stream_off = 0;
 
     // 8. Cancel a running AI_ASK of this process on the shared bridge.
     if (ai_running) {
@@ -269,6 +358,8 @@ void terminate(Task* t, int64_t code, ExitKind kind) {
         } else {
             Serial::error("TTOS_USER_FAIL code=%ld", code);
         }
+        g_selftest_exited = true;
+        g_selftest_code = code;
     }
 
     // Wake parent if it is waiting in TTOS_SYS_WAIT.
@@ -332,6 +423,9 @@ void init() {
 }
 
 int64_t spawn(const char* abs_path, const char* args, Console* console, uint32_t parent_pid) {
+    if (g_shutdown) {
+        return TTOS_ERR_PERM;   // spec rev 7 E14.3
+    }
     if (!g_ready || !abs_path || abs_path[0] == '\0') {
         return TTOS_ERR_INVAL;
     }
@@ -360,7 +454,8 @@ int64_t spawn(const char* abs_path, const char* args, Console* console, uint32_t
     uint64_t elf_size = 0;
     uint8_t* heap_elf = nullptr;
 
-    if (!Vfs::initrd_file(norm, &elf_data, &elf_size)) {
+    const bool from_initrd = Vfs::initrd_file(norm, &elf_data, &elf_size);
+    if (!from_initrd) {
         fs::VfsStat st{};
         int src = Vfs::stat(norm, &st);
         if (src != TTOS_OK) {
@@ -384,6 +479,10 @@ int64_t spawn(const char* abs_path, const char* args, Console* console, uint32_t
         elf_data = heap_elf;
         elf_size = static_cast<uint64_t>(rd);
     }
+
+    // Program identity: SHA-256 over the whole ELF file (spec rev 7 §8.9, §9.4).
+    uint8_t elf_digest[32];
+    elf_sha256(elf_data, elf_size, from_initrd, elf_digest);
 
     char prog_name[32];
     derive_prog_name(norm, prog_name);
@@ -472,9 +571,11 @@ int64_t spawn(const char* abs_path, const char* args, Console* console, uint32_t
     task->frame = frame;
 
     // Optional manifest: replace ".elf" with ".manifest" (spec §9.2).
+    // TTFS manifests are read into a heap buffer (kernel stack budget, spec rev 9
+    // §0.4.11); initrd manifests are used in place.
     const uint8_t* man_ptr = nullptr;
     size_t man_len = 0;
-    char man_buf[MAX_MANIFEST];
+    char* man_buf = nullptr;
     if (ends_with(norm, ".elf")) {
         char man_path[TTOS_PATH_MAX];
         const size_t base_len = detail::str_len(norm, TTOS_PATH_MAX) - 4;
@@ -485,7 +586,8 @@ int64_t spawn(const char* abs_path, const char* args, Console* console, uint32_t
             if (Vfs::initrd_file(man_path, &man_ptr, &msize)) {
                 man_len = (msize > MAX_MANIFEST) ? MAX_MANIFEST : static_cast<size_t>(msize);
             } else {
-                int64_t rd = Vfs::read_all(man_path, man_buf, MAX_MANIFEST);
+                man_buf = static_cast<char*>(kmalloc(MAX_MANIFEST));
+                const int64_t rd = man_buf ? Vfs::read_all(man_path, man_buf, MAX_MANIFEST) : 0;
                 if (rd > 0) {
                     man_ptr = reinterpret_cast<const uint8_t*>(man_buf);
                     man_len = static_cast<size_t>(rd);
@@ -498,16 +600,44 @@ int64_t spawn(const char* abs_path, const char* args, Console* console, uint32_t
                              reinterpret_cast<const uint8_t*>(task->name),
                              detail::str_len(task->name, sizeof(task->name)),
                              man_ptr, man_len);
+    if (man_buf) {
+        kfree(man_buf);
+        man_buf = nullptr;
+        man_ptr = nullptr;
+    }
+
+    // Identity right after the registration and before any pre-grant
+    // (spec rev 7 §8.9, §9.4): applies permanent DB decisions for path + hash.
+    ttsb_proc_identity(pid, reinterpret_cast<const uint8_t*>(norm),
+                       detail::str_len(norm, TTOS_PATH_MAX), elf_digest);
+    detail::mem_zero(elf_digest, sizeof(elf_digest));
+
+    // System apps (spec rev 9 §9.11): only executables of a read-only boot
+    // module (initrd) whose manifest says "system=1" get their uncritical
+    // declared caps (TTSB_SYSTEM_GRANT) without a prompt. Never for TTFS files.
+    {
+        const uint8_t* mod_data = nullptr;
+        uint64_t mod_size = 0;
+        if (Vfs::module_file(norm, &mod_data, &mod_size)) {
+            const uint64_t g = ttsb_proc_system_grant(pid);
+            if (g != 0) {
+                Serial::info("TTOS_PROC_SYSGRANT pid=%u app=%s caps=0x%lx", pid, task->name, g);
+            }
+        }
+    }
 
     // Selftest tree (spec §9.4.4): children of a tree member inherit the flag
     // and get their own declared capabilities pre-granted. The tree root is
-    // only ever created by boot_selftest(), i.e. with "selftest=1".
+    // only ever created by boot_selftest(), i.e. with "selftest=1". With
+    // "persist=2" the whole tree gets no pre-grant (spec rev 7 §9.4).
     if (parent_pid != KERNEL_PID) {
         const detail::Task* parent = detail::task_by_pid(parent_pid);
         if (parent && parent->selftest_tree) {
             task->selftest_tree = true;
-            const uint64_t granted = pregrant_declared(pid);
-            Serial::info("TTOS_PROC_PREGRANT pid=%u caps=0x%lx", pid, granted);
+            if (!g_selftest_no_pregrant) {
+                const uint64_t granted = pregrant_declared(pid);
+                Serial::info("TTOS_PROC_PREGRANT pid=%u caps=0x%lx", pid, granted);
+            }
         }
     }
 
@@ -606,23 +736,88 @@ bool name_of(uint32_t pid, char* out, size_t cap) {
 }
 
 void boot_selftest(const char* args) {
-    if (!g_ready) {
-        return;
+    if (!g_ready || g_selftest_pid != 0 || g_selftest_exited) {
+        return;   // at most one boot selftest per boot
     }
-    // args: "nettest=<port> aitest=1" (subset) or nullptr, spec rev 6 §3.4 step 12.
+    // args: "nettest=<port> aitest=1 persist=<n>" (subset) or nullptr,
+    // spec rev 7 §3.4 step 12. "persist=2": no pre-grant in the whole selftest
+    // tree, the permanent decisions from /system/sandbox.db are tested (§9.4).
+    g_selftest_no_pregrant = args_have_token(args, "persist=2");
+
     int64_t pid = spawn("/bin/selftest.elf", args, nullptr, KERNEL_PID);
     if (pid < 0) {
         Serial::error("TTOS_USER_FAIL code=%ld", pid);
+        g_selftest_exited = true;
+        g_selftest_code = pid;
         return;
     }
-    detail::Task* t = detail::task_by_pid(static_cast<uint32_t>(pid));
+    g_selftest_pid = static_cast<uint32_t>(pid);
+    detail::Task* t = detail::task_by_pid(g_selftest_pid);
     if (t) {
         t->is_selftest = true;
         t->selftest_tree = true;   // root of the selftest tree (spec §9.4.4)
     }
 
     // Pre-grant declared capabilities (kernel decision, no GUI popup; spec §9.4.4).
-    (void)pregrant_declared(static_cast<uint32_t>(pid));
+    // Permanently denied caps stay denied (ttsb_resolve has no effect, §8.9).
+    if (!g_selftest_no_pregrant) {
+        (void)pregrant_declared(g_selftest_pid);
+    }
+}
+
+bool selftest_finished(int64_t* exit_code) {
+    if (!g_ready || !g_selftest_exited || g_selftest_reported) {
+        return false;
+    }
+    // Reap the selftest zombie (parent pid 0) unless it was already reaped
+    // (poll_exit, 60 s auto-reap) or never existed (spawn failure).
+    if (g_selftest_pid != 0) {
+        detail::Task* t = detail::task_by_pid(g_selftest_pid);
+        if (t && t->is_selftest) {
+            if (t->state != detail::TaskState::ZOMBIE || t == g_current) {
+                return false;
+            }
+            detail::reap(t);
+        }
+    }
+    g_selftest_reported = true;
+    if (exit_code) {
+        *exit_code = g_selftest_code;
+    }
+    return true;
+}
+
+void shutdown_all() {
+    g_shutdown = true;   // from now on spawn() returns TTOS_ERR_PERM
+    if (!g_ready) {
+        return;
+    }
+    // End every user process like EXIT (dirty file buffers are written back)
+    // with exit code -9, highest pid first (spec rev 7 §5.12 step 3, E14).
+    for (;;) {
+        detail::Task* victim = nullptr;
+        for (size_t i = 1; i < MAX_PROCS; ++i) {
+            detail::Task* t = g_tasks[i];
+            if (!t || t == g_current || t->pid == KERNEL_PID ||
+                t->state == detail::TaskState::ZOMBIE) {
+                continue;
+            }
+            if (!victim || t->pid > victim->pid) {
+                victim = t;
+            }
+        }
+        if (!victim) {
+            break;
+        }
+        detail::terminate(victim, -9, detail::ExitKind::EXIT);
+    }
+    // Reap all zombies (kernel stacks and FPU pages are zeroed on release).
+    for (size_t i = 1; i < MAX_PROCS; ++i) {
+        detail::Task* t = g_tasks[i];
+        if (t && t != g_current && t->state == detail::TaskState::ZOMBIE) {
+            detail::reap(t);
+        }
+    }
 }
 
 } // namespace ttos::proc

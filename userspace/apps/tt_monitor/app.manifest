@@ -1,0 +1,4 @@
+name=tt_monitor
+caps=gui,sysinfo,ai,sys_admin
+system=1
+description=TT-Monitor

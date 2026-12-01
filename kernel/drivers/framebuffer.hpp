@@ -41,6 +41,7 @@ public:
 
     static void present();
     static void present_rect(int x, int y, int w, int h);
+    static void wipe_all();
 
 private:
     static limine_framebuffer* hw_fb_;

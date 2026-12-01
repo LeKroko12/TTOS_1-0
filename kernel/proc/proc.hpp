@@ -61,6 +61,7 @@ void init();
 // nullptr); argv[0] is the program name. The child inherits `console`
 // (retained; may be nullptr). Returns pid > 0 or TTOS_ERR_*.
 // Logs "TTOS_PROC_SPAWN pid=<n> name=<name>".
+// Boot-module executables whose manifest has "system=1" get declared & TTSB_SYSTEM_GRANT (logs "TTOS_PROC_SYSGRANT ...", spec rev 9 §9.11).
 int64_t spawn(const char* abs_path, const char* args, Console* console, uint32_t parent_pid);
 
 // Terminates a process (pid 0 -> TTOS_ERR_PERM, unknown -> TTOS_ERR_SRCH).
@@ -82,10 +83,26 @@ uint64_t total_ticks();
 uint64_t idle_ticks();
 
 // Spawns /bin/selftest.elf (no console) with the argument string `args`
-// (may be nullptr; built by kmain from the cmdline tokens nettest=<port> and
-// aitest=1, spec rev 6 §3.4). On its exit logs "TTOS_USER_OK" (code 0) or
-// "TTOS_USER_FAIL code=<c>".
+// (may be nullptr; built by kmain from the cmdline tokens nettest=<port>,
+// aitest=1 and persist=<n>, spec rev 7 §3.4). With "persist=2" in args the
+// selftest tree gets no pre-grant (spec rev 7 §9.4). On its exit logs
+// "TTOS_USER_OK" (code 0) or "TTOS_USER_FAIL code=<c>".
 void boot_selftest(const char* args);
+
+// True exactly once, after the boot selftest process was reaped and
+// TTOS_USER_OK / TTOS_USER_FAIL was logged; *exit_code receives its status.
+// pid 0 main loop only (spec rev 7 §3.6).
+bool selftest_finished(int64_t* exit_code);
+
+// Shutdown (spec rev 7 §5.12, E14): ends every user process like EXIT (dirty
+// file buffers are written back, logged exit code -9) in descending pid order
+// and reaps them. pid 0 only. Afterwards spawn() returns TTOS_ERR_PERM.
+void shutdown_all();
+
+// Local AI engine service (spec rev 8 §7.18, E16): starts /bin/llm.elf --serve
+// on demand (ttai_local_wanted), reaps it, enforces the 30 s start timeout and
+// the 10 s back-off. pid-0 main loop only, right after ttai_poll().
+void llm_service_poll(uint64_t now_ms);
 
 // Safe point for the kmain loop: enables interrupts and halts until the next
 // interrupt. Only here may the scheduler switch away from pid 0.

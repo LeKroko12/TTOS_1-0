@@ -3,11 +3,16 @@
 
 #include "fs/vfs.hpp"
 #include "fs/initrd.hpp"
+#include "fs/sbdb.hpp"
 #include "drivers/ata.hpp"
 #include "mm/heap.hpp"
 #include "ttos/abi/fs.h"
 #include "ttos/abi/kernel_rust.h"
 #include "ttos/abi/types.h"
+
+static_assert(ttos::fs::Vfs::VAULT_NONE     == TTFS_VAULT_NONE,     "VAULT_NONE mismatch");
+static_assert(ttos::fs::Vfs::VAULT_LOCKED   == TTFS_VAULT_LOCKED,   "VAULT_LOCKED mismatch");
+static_assert(ttos::fs::Vfs::VAULT_UNLOCKED == TTFS_VAULT_UNLOCKED, "VAULT_UNLOCKED mismatch");
 
 static_assert(ttos::fs::VFS_TYPE_NONE == TTOS_FT_NONE, "VFS_TYPE_NONE mismatch");
 static_assert(ttos::fs::VFS_TYPE_FILE == TTOS_FT_FILE, "VFS_TYPE_FILE mismatch");
@@ -56,6 +61,13 @@ void copy_bytes(void* dst, const void* src, size_t n) {
     const auto* s = static_cast<const uint8_t*>(src);
     for (size_t i = 0; i < n; ++i) {
         d[i] = s[i];
+    }
+}
+
+void wipe_bytes(void* dst, size_t n) {
+    volatile uint8_t* p = static_cast<volatile uint8_t*>(dst);
+    for (size_t i = 0; i < n; ++i) {
+        p[i] = 0;
     }
 }
 
@@ -160,6 +172,11 @@ bool path_matches_prefix(const char* norm_path, const char* prefix) {
     return (len == plen) || (norm_path[plen] == '/');
 }
 
+// True for any normalized path strictly below /home/vault.
+bool is_vault_subpath(const char* norm) {
+    return path_matches_prefix(norm, "/home/vault") && !cstr_eq(norm, "/home/vault");
+}
+
 // Spec §5.3 protected paths (neither remove nor rename allowed).
 bool is_protected_path(const char* norm) {
     return cstr_eq(norm, "/")
@@ -186,6 +203,12 @@ bool is_initrd_path(const char* norm) {
     top[i] = '\0';
     const InitrdEntry* entry = Initrd::find(top);
     return (entry != nullptr) && entry->is_dir;
+}
+
+// Spec rev 8 §5.4 Nr. 21: "/models" and everything below is served exclusively
+// from ModelStore (never from TTFS), even when no models.tar module is loaded.
+bool is_models_path(const char* norm) {
+    return path_matches_prefix(norm, "/models");
 }
 
 // Normalizes an expected-absolute path argument for Path-API methods.
@@ -294,7 +317,11 @@ bool Vfs::is_unlocked() {
 
 bool Vfs::unlock(const char* password) {
     size_t len = cstr_len(password);
-    return ttfs_rust_unlock(reinterpret_cast<const uint8_t*>(password ? password : ""), len);
+    bool ok = ttfs_rust_unlock(reinterpret_cast<const uint8_t*>(password ? password : ""), len);
+    if (ok) {
+        Sbdb::on_unlock();
+    }
+    return ok;
 }
 
 void Vfs::lock() {
@@ -487,6 +514,34 @@ int Vfs::stat(const char* path, VfsStat* out) {
         return TTOS_OK;
     }
 
+    if (is_models_path(norm)) {
+        if (cstr_eq(norm, "/models")) {
+            out->inode_id = 0;
+            out->size_bytes = 0;
+            out->permissions = VFS_PERM_USER_READ;
+            out->file_type = VFS_TYPE_DIR;
+            out->read_only = true;
+            out->in_initrd = true;
+            out->_pad = 0;
+            return TTOS_OK;
+        }
+        if (!ModelStore::ready()) {
+            return TTOS_ERR_NOENT;
+        }
+        const InitrdEntry* entry = ModelStore::find(norm + 8);
+        if (!entry) {
+            return TTOS_ERR_NOENT;
+        }
+        out->inode_id = 0;
+        out->size_bytes = entry->is_dir ? 0 : entry->size;
+        out->permissions = VFS_PERM_USER_READ;
+        out->file_type = entry->is_dir ? VFS_TYPE_DIR : VFS_TYPE_FILE;
+        out->read_only = true;
+        out->in_initrd = true;
+        out->_pad = 0;
+        return TTOS_OK;
+    }
+
     uint64_t ino = 0;
     rc = resolve_ttfs_path(norm, &ino);
     if (rc != TTOS_OK) {
@@ -535,11 +590,7 @@ int Vfs::list(const char* path, VfsDirEntry* out, size_t max, size_t* out_count)
         }
 
         bool ttfs_open = ttfs_rust_is_unlocked();
-        size_t cap = initrd_top_count + (ttfs_open ? MAX_TTFS_INODES : 0);
-        if (cap == 0) {
-            *out_count = 0;
-            return TTOS_OK;
-        }
+        size_t cap = initrd_top_count + 1 + (ttfs_open ? MAX_TTFS_INODES : 0);
 
         auto* all = static_cast<VfsDirEntry*>(kmalloc(cap * sizeof(VfsDirEntry)));
         if (!all) {
@@ -571,6 +622,27 @@ int Vfs::list(const char* path, VfsDirEntry* out, size_t max, size_t* out_count)
                 item.permissions = VFS_PERM_USER_READ;
                 item.size_bytes = 0;
                 copy_name_64(item.name, e->path);
+                all[total++] = item;
+            }
+        }
+
+        // Spec rev 8 §5.4 Nr. 23: "/" always lists "models" once (shadowing TTFS /models)
+        {
+            bool has_models = false;
+            for (size_t k = 0; k < total; ++k) {
+                if (cstr_eq(all[k].name, "models")) {
+                    has_models = true;
+                    break;
+                }
+            }
+            if (!has_models && total < cap) {
+                VfsDirEntry item{};
+                item.inode_id = 0;
+                item.parent_id = 1;
+                item.file_type = VFS_TYPE_DIR;
+                item.permissions = VFS_PERM_USER_READ;
+                item.size_bytes = 0;
+                copy_name_64(item.name, "models");
                 all[total++] = item;
             }
         }
@@ -689,6 +761,130 @@ int Vfs::list(const char* path, VfsDirEntry* out, size_t max, size_t* out_count)
         return TTOS_OK;
     }
 
+    // Case 2b: ModelStore directory ("/models" or "/models/...")
+    if (is_models_path(norm)) {
+        const bool is_models_root = cstr_eq(norm, "/models");
+        if (!ModelStore::ready()) {
+            if (is_models_root) {
+                *out_count = 0;
+                return TTOS_OK;
+            }
+            return TTOS_ERR_NOENT;
+        }
+
+        const char* rel = is_models_root ? "" : (norm + 8);
+        size_t rel_len = cstr_len(rel);
+        if (!is_models_root) {
+            const InitrdEntry* dir = ModelStore::find(rel);
+            if (!dir) {
+                return TTOS_ERR_NOENT;
+            }
+            if (!dir->is_dir) {
+                return TTOS_ERR_NOTDIR;
+            }
+        }
+
+        size_t cnt = ModelStore::count();
+        size_t child_count = 0;
+        for (size_t i = 0; i < cnt; ++i) {
+            const InitrdEntry* e = ModelStore::at(i);
+            if (!e || !e->path || e->path[0] == '\0') continue;
+            const char* child_name = nullptr;
+            if (is_models_root) {
+                if (!str_has_slash(e->path)) {
+                    child_name = e->path;
+                }
+            } else {
+                size_t elen = cstr_len(e->path);
+                if (elen > rel_len + 1 && e->path[rel_len] == '/') {
+                    bool match = true;
+                    for (size_t k = 0; k < rel_len; ++k) {
+                        if (e->path[k] != rel[k]) {
+                            match = false;
+                            break;
+                        }
+                    }
+                    if (match) {
+                        const char* cand = e->path + rel_len + 1;
+                        if (cand[0] != '\0' && !str_has_slash(cand)) {
+                            child_name = cand;
+                        }
+                    }
+                }
+            }
+            if (child_name) {
+                ++child_count;
+            }
+        }
+
+        if (child_count == 0) {
+            *out_count = 0;
+            return TTOS_OK;
+        }
+
+        auto* all = static_cast<VfsDirEntry*>(kmalloc(child_count * sizeof(VfsDirEntry)));
+        if (!all) {
+            return TTOS_ERR_NOMEM;
+        }
+
+        size_t total = 0;
+        for (size_t i = 0; i < cnt && total < child_count; ++i) {
+            const InitrdEntry* e = ModelStore::at(i);
+            if (!e || !e->path || e->path[0] == '\0') continue;
+            const char* child_name = nullptr;
+            if (is_models_root) {
+                if (!str_has_slash(e->path)) {
+                    child_name = e->path;
+                }
+            } else {
+                size_t elen = cstr_len(e->path);
+                if (elen > rel_len + 1 && e->path[rel_len] == '/') {
+                    bool match = true;
+                    for (size_t k = 0; k < rel_len; ++k) {
+                        if (e->path[k] != rel[k]) {
+                            match = false;
+                            break;
+                        }
+                    }
+                    if (match) {
+                        const char* cand = e->path + rel_len + 1;
+                        if (cand[0] != '\0' && !str_has_slash(cand)) {
+                            child_name = cand;
+                        }
+                    }
+                }
+            }
+            if (!child_name) continue;
+
+            bool dup = false;
+            for (size_t k = 0; k < total; ++k) {
+                if (cstr_eq(all[k].name, child_name)) {
+                    dup = true;
+                    break;
+                }
+            }
+            if (dup) continue;
+
+            VfsDirEntry item{};
+            item.inode_id = 0;
+            item.parent_id = 0;
+            item.file_type = e->is_dir ? VFS_TYPE_DIR : VFS_TYPE_FILE;
+            item.permissions = VFS_PERM_USER_READ;
+            item.size_bytes = e->is_dir ? 0 : e->size;
+            copy_name_64(item.name, child_name);
+            all[total++] = item;
+        }
+
+        sort_dirents(all, total);
+        size_t to_copy = (total < max) ? total : max;
+        for (size_t i = 0; i < to_copy; ++i) {
+            out[i] = all[i];
+        }
+        *out_count = to_copy;
+        kfree(all);
+        return TTOS_OK;
+    }
+
     // Case 3: TTFS directory
     uint64_t ino = 0;
     rc = resolve_ttfs_path(norm, &ino);
@@ -769,6 +965,32 @@ int64_t Vfs::read_all(const char* path, char* buf, size_t cap) {
         return static_cast<int64_t>(entry->size);
     }
 
+    if (is_models_path(norm)) {
+        if (cstr_eq(norm, "/models")) {
+            return TTOS_ERR_ISDIR;
+        }
+        if (!ModelStore::ready()) {
+            return TTOS_ERR_NOENT;
+        }
+        const InitrdEntry* entry = ModelStore::find(norm + 8);
+        if (!entry) {
+            return TTOS_ERR_NOENT;
+        }
+        if (entry->is_dir) {
+            return TTOS_ERR_ISDIR;
+        }
+        if (entry->size > cap) {
+            return TTOS_ERR_TOOBIG;
+        }
+        if (entry->size > 0 && entry->data) {
+            copy_bytes(buf, entry->data, static_cast<size_t>(entry->size));
+        }
+        if (cap > entry->size) {
+            buf[entry->size] = '\0';
+        }
+        return static_cast<int64_t>(entry->size);
+    }
+
     uint64_t ino = 0;
     rc = resolve_ttfs_path(norm, &ino);
     if (rc != TTOS_OK) {
@@ -782,6 +1004,11 @@ int64_t Vfs::read_all(const char* path, char* buf, size_t cap) {
     }
     if (node.file_type == VFS_TYPE_DIR) {
         return TTOS_ERR_ISDIR;
+    }
+    // Spec rev 7 §5.4 Nr. 20: locked vault blocks read_all for vault files
+    if (((node.permissions & VFS_PERM_VAULT_ENC) != 0 || is_vault_subpath(norm))
+        && ttfs_rust_vault_state() == TTFS_VAULT_LOCKED) {
+        return TTOS_ERR_LOCKED;
     }
     if (node.size_bytes > cap) {
         return TTOS_ERR_TOOBIG;
@@ -820,13 +1047,24 @@ int Vfs::write_all(const char* path, const char* data, size_t len) {
     if (cstr_eq(norm, "/")) {
         return TTOS_ERR_ISDIR;
     }
-    if (is_initrd_path(norm)) {
+    if (is_initrd_path(norm) || is_models_path(norm)) {
         return TTOS_ERR_ROFS;
     }
 
     int ready = ttfs_ready_status();
     if (ready != TTOS_OK) {
         return ready;
+    }
+
+    // Spec rev 7 §5.4 Nr. 20: locked vault blocks write_all for files below /home/vault
+    if (is_vault_subpath(norm)) {
+        int32_t vstate = ttfs_rust_vault_state();
+        if (vstate == TTFS_VAULT_LOCKED) {
+            return TTOS_ERR_LOCKED;
+        }
+        if (vstate == TTFS_VAULT_UNLOCKED && len > FILE_MAX - TTFS_VAULT_SEAL_OVERHEAD) {
+            return TTOS_ERR_TOOBIG;
+        }
     }
 
     char parent_path[PATH_MAX];
@@ -894,13 +1132,18 @@ int Vfs::append(const char* path, const char* data, size_t len) {
     if (cstr_eq(norm, "/")) {
         return TTOS_ERR_ISDIR;
     }
-    if (is_initrd_path(norm)) {
+    if (is_initrd_path(norm) || is_models_path(norm)) {
         return TTOS_ERR_ROFS;
     }
 
     int ready = ttfs_ready_status();
     if (ready != TTOS_OK) {
         return ready;
+    }
+
+    // Spec rev 7 §5.4 Nr. 20: locked vault blocks append for files below /home/vault
+    if (is_vault_subpath(norm) && ttfs_rust_vault_state() == TTFS_VAULT_LOCKED) {
+        return TTOS_ERR_LOCKED;
     }
 
     VfsStat st{};
@@ -941,6 +1184,9 @@ int Vfs::append(const char* path, const char* data, size_t len) {
     }
 
     int wr = Vfs::write_all(norm, buf, total);
+    if (is_vault_subpath(norm)) {
+        wipe_bytes(buf, total);
+    }
     kfree(buf);
     return wr;
 }
@@ -954,7 +1200,7 @@ int Vfs::mkdir(const char* path) {
     if (cstr_eq(norm, "/")) {
         return TTOS_ERR_EXIST;
     }
-    if (is_initrd_path(norm)) {
+    if (is_initrd_path(norm) || is_models_path(norm)) {
         return TTOS_ERR_ROFS;
     }
 
@@ -1015,11 +1261,11 @@ int Vfs::remove(const char* path) {
     if (rc != TTOS_OK) {
         return rc;
     }
-    if (is_initrd_path(norm)) {
-        return TTOS_ERR_ROFS;
-    }
     if (is_protected_path(norm)) {
         return TTOS_ERR_PERM;
+    }
+    if (is_initrd_path(norm) || is_models_path(norm)) {
+        return TTOS_ERR_ROFS;
     }
 
     uint64_t ino = 0;
@@ -1043,7 +1289,8 @@ int Vfs::rename(const char* from, const char* to) {
         return rc;
     }
 
-    if (is_initrd_path(norm_from) || is_initrd_path(norm_to)) {
+    if (is_initrd_path(norm_from) || is_initrd_path(norm_to)
+        || is_models_path(norm_from) || is_models_path(norm_to)) {
         return TTOS_ERR_ROFS;
     }
     if (is_protected_path(norm_from) || is_protected_path(norm_to)) {
@@ -1094,7 +1341,7 @@ int Vfs::copy(const char* from, const char* to) {
         return rc;
     }
 
-    if (is_initrd_path(norm_to)) {
+    if (is_initrd_path(norm_to) || is_models_path(norm_to)) {
         return TTOS_ERR_ROFS;
     }
 
@@ -1115,6 +1362,14 @@ int Vfs::copy(const char* from, const char* to) {
         return ready;
     }
 
+    // Spec rev 7 §5.4 Nr. 20: locked vault blocks copy as source or destination
+    bool vault_involved = is_vault_subpath(norm_from)
+                       || is_vault_subpath(norm_to)
+                       || ((src_st.permissions & VFS_PERM_VAULT_ENC) != 0);
+    if (vault_involved && ttfs_rust_vault_state() == TTFS_VAULT_LOCKED) {
+        return TTOS_ERR_LOCKED;
+    }
+
     if (src_st.size_bytes == 0) {
         return Vfs::write_all(norm_to, "", 0);
     }
@@ -1127,11 +1382,17 @@ int Vfs::copy(const char* from, const char* to) {
 
     int64_t rd = Vfs::read_all(norm_from, buf, sz);
     if (rd < 0) {
+        if (vault_involved) {
+            wipe_bytes(buf, sz);
+        }
         kfree(buf);
         return static_cast<int>(rd);
     }
 
     int wr = Vfs::write_all(norm_to, buf, static_cast<size_t>(rd));
+    if (vault_involved) {
+        wipe_bytes(buf, sz);
+    }
     kfree(buf);
     return wr;
 }
@@ -1160,11 +1421,79 @@ bool Vfs::initrd_file(const char* path, const uint8_t** data, uint64_t* size) {
     return true;
 }
 
+bool Vfs::module_file(const char* path, const uint8_t** data, uint64_t* size) {
+    if (!path || !data || !size) {
+        return false;
+    }
+    *data = nullptr;
+    *size = 0;
+
+    char norm[PATH_MAX];
+    if (normalize_abs(path, norm) != TTOS_OK || cstr_eq(norm, "/")) {
+        return false;
+    }
+    if (is_initrd_path(norm)) {
+        const InitrdEntry* entry = Initrd::find(norm + 1);
+        if (!entry || entry->is_dir) {
+            return false;
+        }
+        *data = entry->data;
+        *size = entry->size;
+        return true;
+    }
+    if (is_models_path(norm)) {
+        if (cstr_eq(norm, "/models") || !ModelStore::ready()) {
+            return false;
+        }
+        const InitrdEntry* entry = ModelStore::find(norm + 8);
+        if (!entry || entry->is_dir) {
+            return false;
+        }
+        *data = entry->data;
+        *size = entry->size;
+        return true;
+    }
+    return false;
+}
+
 int Vfs::change_password(const char* old_pw, const char* new_pw) {
     if (!old_pw || !new_pw) {
         return TTOS_ERR_INVAL;
     }
     return static_cast<int>(ttfs_rust_change_password(
+        reinterpret_cast<const uint8_t*>(old_pw), cstr_len(old_pw),
+        reinterpret_cast<const uint8_t*>(new_pw), cstr_len(new_pw)));
+}
+
+int Vfs::vault_state() {
+    return static_cast<int>(ttfs_rust_vault_state());
+}
+
+int Vfs::vault_setup(const char* password) {
+    if (!password) {
+        return TTOS_ERR_INVAL;
+    }
+    return static_cast<int>(ttfs_rust_vault_setup(
+        reinterpret_cast<const uint8_t*>(password), cstr_len(password)));
+}
+
+int Vfs::vault_unlock(const char* password) {
+    if (!password) {
+        return TTOS_ERR_INVAL;
+    }
+    return static_cast<int>(ttfs_rust_vault_unlock(
+        reinterpret_cast<const uint8_t*>(password), cstr_len(password)));
+}
+
+void Vfs::vault_lock() {
+    ttfs_rust_vault_lock();
+}
+
+int Vfs::vault_change_password(const char* old_pw, const char* new_pw) {
+    if (!old_pw || !new_pw) {
+        return TTOS_ERR_INVAL;
+    }
+    return static_cast<int>(ttfs_rust_vault_change_password(
         reinterpret_cast<const uint8_t*>(old_pw), cstr_len(old_pw),
         reinterpret_cast<const uint8_t*>(new_pw), cstr_len(new_pw)));
 }

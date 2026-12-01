@@ -4,16 +4,19 @@
 //   Block 0:     Superblock v2 (plaintext, protected by SHA-256 sb_digest)
 //   Block 1:     Free-block bitmap (ChaCha20-Poly1305 AEAD encrypted)
 //   Blocks 2-5:  Inode table (64 x 256 B, AEAD encrypted)
-//   Block 6:     Journal (reserved, unused in M5a)
+//   Block 6:     Vault header (TTVAULT1, AEAD encrypted with VMK, spec rev 7 §5.11)
 //   Blocks 7-8:  Tag table (plaintext, 256 x 32 B: {tag[16], gen u64 LE, reserved[8]})
 //   Blocks 9-255: Data blocks (247 blocks, AEAD encrypted)
+
+pub mod vault;
 
 use core::mem::{offset_of, size_of};
 use core::ptr;
 use core::slice;
 
 use crate::abi::{
-    zero_bytes, SyncCell, TtfsNode, TtfsStats, TTOS_ERR_EXIST, TTOS_ERR_INVAL, TTOS_ERR_IO,
+    zero_bytes, SyncCell, TtfsNode, TtfsStats, TTFS_VAULT_LOCKED, TTFS_VAULT_NONE,
+    TTFS_VAULT_SEAL_OVERHEAD, TTFS_VAULT_UNLOCKED, TTOS_ERR_EXIST, TTOS_ERR_INVAL, TTOS_ERR_IO,
     TTOS_ERR_ISDIR, TTOS_ERR_LOCKED, TTOS_ERR_NAMETOOLONG, TTOS_ERR_NOENT, TTOS_ERR_NOSPC,
     TTOS_ERR_NOTDIR, TTOS_ERR_NOTEMPTY, TTOS_ERR_PERM, TTOS_ERR_TOOBIG, TTOS_FILE_MAX,
     TTOS_FT_APP, TTOS_FT_DIR, TTOS_FT_FILE, TTOS_FT_NONE, TTOS_NAME_MAX, TTOS_OK,
@@ -144,6 +147,11 @@ struct TtfsRuntime {
     vmk: [u8; 32],
     verified_reads: u64,
     encrypted_writes: u64,
+    vault_state: i32,
+    vault_corrupt: bool,
+    vault_loaded: bool,
+    vault_key: [u8; 32],
+    vault_last_access_ms: u64,
     sb_buf: AlignedBlock,
     tag_buf: AlignedBlock,
     bitmap_buf: AlignedBlock,
@@ -163,6 +171,11 @@ static STATE: SyncCell<TtfsRuntime> = SyncCell::new(TtfsRuntime {
     vmk: [0u8; 32],
     verified_reads: 0,
     encrypted_writes: 0,
+    vault_state: TTFS_VAULT_NONE,
+    vault_corrupt: false,
+    vault_loaded: false,
+    vault_key: [0u8; 32],
+    vault_last_access_ms: 0,
     sb_buf: AlignedBlock::zeroed(),
     tag_buf: AlignedBlock::zeroed(),
     bitmap_buf: AlignedBlock::zeroed(),
@@ -170,6 +183,9 @@ static STATE: SyncCell<TtfsRuntime> = SyncCell::new(TtfsRuntime {
     data_buf: AlignedBlock::zeroed(),
     io_tmp: AlignedBlock::zeroed(),
 });
+
+// Static 48 KiB work buffer for vault sealing/unsealing (spec rev 7 §8.1 R13)
+static VAULT_WORK_BUF: SyncCell<[u8; TTOS_FILE_MAX]> = SyncCell::new([0u8; TTOS_FILE_MAX]);
 
 // =========================================================================
 // Helper Conversions & Validation
@@ -214,13 +230,37 @@ fn inode_to_node(inode: &TtfsInode) -> TtfsNode {
     node
 }
 
-fn read_sb_from_buf(buf: &[u8; BLOCK_SIZE]) -> TtfsSuperblock {
-    unsafe { ptr::read_unaligned(buf.as_ptr() as *const TtfsSuperblock) }
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct TtfsSuperblockHead {
+    pub magic: [u8; 8],           // 0x00
+    pub version: u32,             // 0x08
+    pub block_size: u32,          // 0x0C
+    pub total_blocks: u64,        // 0x10
+    pub inode_count: u64,         // 0x18
+    pub kdf_salt: [u8; 32],       // 0x20
+    pub master_nonce: [u8; 24],   // 0x40
+    pub encrypted_vmk: [u8; 48],  // 0x58
+    pub kdf_id: u32,              // 0x88
+    pub kdf_iterations: u32,      // 0x8C
+    pub tag_table_start: u64,     // 0x90
+    pub tag_table_blocks: u64,    // 0x98
+    pub data_start: u64,          // 0xA0
+    pub sb_digest: [u8; 32],      // 0xA8
 }
 
-fn write_sb_to_buf(sb: &TtfsSuperblock, buf: &mut [u8; BLOCK_SIZE]) {
+const _: () = {
+    assert!(size_of::<TtfsSuperblockHead>() == 0xC8);
+};
+
+fn read_sb_head(buf: &[u8; BLOCK_SIZE]) -> TtfsSuperblockHead {
+    unsafe { ptr::read_unaligned(buf.as_ptr() as *const TtfsSuperblockHead) }
+}
+
+fn write_sb_head(sb: &TtfsSuperblockHead, buf: &mut [u8; BLOCK_SIZE]) {
+    buf[0xC8..BLOCK_SIZE].fill(0);
     unsafe {
-        ptr::write_unaligned(buf.as_mut_ptr() as *mut TtfsSuperblock, *sb);
+        ptr::write_unaligned(buf.as_mut_ptr() as *mut TtfsSuperblockHead, *sb);
     }
 }
 
@@ -237,8 +277,8 @@ fn write_inode_slot(buf: &mut [u8; BLOCK_SIZE], slot: usize, inode: &TtfsInode) 
     }
 }
 
-fn validate_superblock_v2(buf: &[u8; BLOCK_SIZE], max_blocks: u64) -> Option<TtfsSuperblock> {
-    let sb = read_sb_from_buf(buf);
+fn validate_superblock_v2(buf: &[u8; BLOCK_SIZE], max_blocks: u64) -> Option<TtfsSuperblockHead> {
+    let sb = read_sb_head(buf);
     if sb.magic != TTFS_MAGIC {
         return None;
     }
@@ -289,6 +329,192 @@ impl TtfsRuntime {
             return Err(TTOS_ERR_LOCKED);
         }
         Ok(())
+    }
+
+    fn ensure_vault_loaded(&mut self) {
+        if !self.unlocked || self.corrupt || self.vault_loaded {
+            return;
+        }
+        if !self.read_encrypted(BLOCK_JOURNAL, BufKind::Data) {
+            self.vault_state = TTFS_VAULT_LOCKED;
+            self.vault_corrupt = true;
+            self.vault_loaded = true;
+            return;
+        }
+        let status = vault::parse_vault_header(&self.data_buf.0);
+        zero_bytes(&mut self.data_buf.0);
+        match status {
+            vault::VaultHeaderStatus::Empty => {
+                self.vault_state = TTFS_VAULT_NONE;
+                self.vault_corrupt = false;
+            }
+            vault::VaultHeaderStatus::Valid { .. } => {
+                self.vault_state = TTFS_VAULT_LOCKED;
+                self.vault_corrupt = false;
+            }
+            vault::VaultHeaderStatus::Corrupt => {
+                self.vault_state = TTFS_VAULT_LOCKED;
+                self.vault_corrupt = true;
+            }
+        }
+        self.vault_loaded = true;
+    }
+
+    fn check_vault_autolock(&mut self) {
+        self.ensure_vault_loaded();
+        if self.vault_state == TTFS_VAULT_UNLOCKED {
+            let now = klog::uptime_ms();
+            if now.saturating_sub(self.vault_last_access_ms) > vault::VAULT_AUTOLOCK_MS {
+                zero_bytes(&mut self.vault_key);
+                self.vault_state = TTFS_VAULT_LOCKED;
+                self.vault_last_access_ms = 0;
+                klog::log_str("TTOS_VAULT autolock");
+            }
+        }
+    }
+
+    fn lock_vault_inner(&mut self, log_it: bool) {
+        zero_bytes(&mut self.vault_key);
+        self.vault_last_access_ms = 0;
+        if self.vault_state != TTFS_VAULT_NONE {
+            self.vault_state = TTFS_VAULT_LOCKED;
+            if log_it {
+                klog::log_str("TTOS_VAULT lock");
+            }
+        }
+    }
+
+    fn effective_file_size(&mut self, inode: &TtfsInode) -> u64 {
+        if inode.file_type != TTOS_FT_DIR
+            && (inode.permissions & TTOS_PERM_VAULT_ENC) != 0
+            && self.vault_state == TTFS_VAULT_UNLOCKED
+            && inode.size_bytes >= TTFS_VAULT_SEAL_OVERHEAD as u64
+        {
+            let first_blk = inode.direct_blocks[0];
+            if first_blk >= BLOCK_DATA_START && first_blk < self.total_blocks {
+                if self.read_encrypted(first_blk, BufKind::Data) {
+                    let sealed = vault::is_sealed_header_valid(
+                        &self.data_buf.0[..8],
+                        inode.size_bytes as usize,
+                    );
+                    zero_bytes(&mut self.data_buf.0);
+                    if sealed {
+                        return inode.size_bytes - TTFS_VAULT_SEAL_OVERHEAD as u64;
+                    }
+                }
+            }
+        }
+        inode.size_bytes
+    }
+
+    fn read_raw_blocks(&mut self, inode: &TtfsInode, dst: &mut [u8]) -> Result<usize, i32> {
+        let total = (inode.size_bytes as usize).min(dst.len());
+        let mut copied = 0usize;
+        let mut blk_slot = 0usize;
+        while copied < total && blk_slot < 12 {
+            let data_blk = inode.direct_blocks[blk_slot];
+            if data_blk == 0 {
+                break;
+            }
+            if !self.read_encrypted(data_blk, BufKind::Data) {
+                return Err(TTOS_ERR_IO);
+            }
+            let take = (total - copied).min(BLOCK_SIZE);
+            dst[copied..copied + take].copy_from_slice(&self.data_buf.0[..take]);
+            zero_bytes(&mut self.data_buf.0);
+            copied += take;
+            blk_slot += 1;
+        }
+        Ok(copied)
+    }
+
+    fn overwrite_raw_blocks(
+        &mut self,
+        inode_id: u64,
+        inode: &mut TtfsInode,
+        data: &[u8],
+    ) -> Result<(), i32> {
+        let data_len = data.len();
+        if data_len > TTOS_FILE_MAX {
+            return Err(TTOS_ERR_TOOBIG);
+        }
+
+        let mut old_blocks = [0u64; 12];
+        let mut old_count = 0usize;
+        for &b in &inode.direct_blocks {
+            if b >= BLOCK_DATA_START && b < self.total_blocks {
+                old_blocks[old_count] = b;
+                old_count += 1;
+            }
+        }
+
+        let needed_blocks = if data_len == 0 {
+            0
+        } else {
+            (data_len + BLOCK_SIZE - 1) / BLOCK_SIZE
+        };
+
+        let mut final_blocks = [0u64; 12];
+        let mut extra_blocks = [0u64; 12];
+        let mut extra_count = 0usize;
+
+        if needed_blocks > old_count {
+            extra_count = needed_blocks - old_count;
+            self.find_free_blocks(extra_count, &mut extra_blocks)?;
+            final_blocks[..old_count].copy_from_slice(&old_blocks[..old_count]);
+            final_blocks[old_count..needed_blocks].copy_from_slice(&extra_blocks[..extra_count]);
+        } else {
+            final_blocks[..needed_blocks].copy_from_slice(&old_blocks[..needed_blocks]);
+        }
+
+        let mut offset = 0usize;
+        for slot in 0..needed_blocks {
+            self.data_buf.0.fill(0);
+            let take = (data.len() - offset).min(BLOCK_SIZE);
+            self.data_buf.0[..take].copy_from_slice(&data[offset..offset + take]);
+            let ok = self.write_encrypted(final_blocks[slot], BufKind::Data);
+            zero_bytes(&mut self.data_buf.0);
+            if !ok {
+                return Err(TTOS_ERR_IO);
+            }
+            offset += take;
+        }
+
+        if old_count > needed_blocks {
+            for slot in needed_blocks..old_count {
+                self.data_buf.0.fill(0);
+                if !self.write_encrypted(old_blocks[slot], BufKind::Data) {
+                    return Err(TTOS_ERR_IO);
+                }
+            }
+        }
+
+        if extra_count > 0 || old_count > needed_blocks {
+            if !self.read_encrypted(BLOCK_BITMAP, BufKind::Bitmap) {
+                return Err(TTOS_ERR_IO);
+            }
+            for slot in 0..extra_count {
+                let blk = extra_blocks[slot];
+                let byte_i = (blk / 8) as usize;
+                let bit_i = (blk % 8) as u8;
+                self.bitmap_buf.0[byte_i] |= 1u8 << bit_i;
+            }
+            for slot in needed_blocks..old_count {
+                let blk = old_blocks[slot];
+                let byte_i = (blk / 8) as usize;
+                let bit_i = (blk % 8) as u8;
+                self.bitmap_buf.0[byte_i] &= !(1u8 << bit_i);
+            }
+            if !self.write_encrypted(BLOCK_BITMAP, BufKind::Bitmap) {
+                return Err(TTOS_ERR_IO);
+            }
+        }
+
+        inode.direct_blocks = final_blocks;
+        inode.size_bytes = data_len as u64;
+        inode.modified_at = 0;
+
+        self.put_inode(inode_id, inode)
     }
 
     fn scan_max_gen(&mut self) -> Option<u64> {
@@ -539,6 +765,17 @@ impl TtfsRuntime {
             return 0;
         }
 
+        let is_vault_file = file_type != TTOS_FT_DIR && (permissions & TTOS_PERM_VAULT_ENC) != 0;
+        if is_vault_file {
+            self.check_vault_autolock();
+            if self.vault_state == TTFS_VAULT_LOCKED {
+                return 0;
+            }
+            if self.vault_state == TTFS_VAULT_UNLOCKED && data.len() > vault::VAULT_PLAIN_MAX {
+                return 0;
+            }
+        }
+
         // Verify parent exists and is a directory
         let parent = match self.get_inode(parent_id) {
             Ok(p) => p,
@@ -559,8 +796,30 @@ impl TtfsRuntime {
             Err(_) => return 0,
         };
 
-        let needed_blocks = if file_type != TTOS_FT_DIR && !data.is_empty() {
-            (data.len() + BLOCK_SIZE - 1) / BLOCK_SIZE
+        let seal_now = is_vault_file && self.vault_state == TTFS_VAULT_UNLOCKED;
+        let payload_len: usize;
+        if seal_now {
+            let work = unsafe { VAULT_WORK_BUF.get_mut() };
+            if !data.is_empty() {
+                work[..data.len()].copy_from_slice(data);
+            }
+            let mut nonce = [0u8; 12];
+            fill_random(&mut nonce, &free_id.to_le_bytes());
+            match vault::seal_inplace(work, data.len(), &self.vault_key, &nonce, free_id) {
+                Ok(sl) => payload_len = sl,
+                Err(_) => {
+                    zero_bytes(&mut nonce);
+                    zero_bytes(&mut work[..data.len()]);
+                    return 0;
+                }
+            }
+            zero_bytes(&mut nonce);
+        } else {
+            payload_len = if file_type == TTOS_FT_DIR { 0 } else { data.len() };
+        }
+
+        let needed_blocks = if file_type != TTOS_FT_DIR && payload_len > 0 {
+            (payload_len + BLOCK_SIZE - 1) / BLOCK_SIZE
         } else {
             0
         };
@@ -568,20 +827,38 @@ impl TtfsRuntime {
         let mut alloc_blocks = [0u64; 12];
         if needed_blocks > 0 {
             if self.find_free_blocks(needed_blocks, &mut alloc_blocks).is_err() {
+                if seal_now {
+                    let work = unsafe { VAULT_WORK_BUF.get_mut() };
+                    zero_bytes(&mut work[..payload_len]);
+                }
                 return 0;
             }
+            let src_slice: &[u8] = if seal_now {
+                let work = unsafe { VAULT_WORK_BUF.get_mut() };
+                &work[..payload_len]
+            } else {
+                data
+            };
             // Write encrypted data blocks first; bitmap is still clean if a write fails
             let mut offset = 0usize;
             for blk_slot in 0..needed_blocks {
                 self.data_buf.0.fill(0);
-                let take = (data.len() - offset).min(BLOCK_SIZE);
-                self.data_buf.0[..take].copy_from_slice(&data[offset..offset + take]);
+                let take = (payload_len - offset).min(BLOCK_SIZE);
+                self.data_buf.0[..take].copy_from_slice(&src_slice[offset..offset + take]);
                 let ok = self.write_encrypted(alloc_blocks[blk_slot], BufKind::Data);
                 zero_bytes(&mut self.data_buf.0);
                 if !ok {
+                    if seal_now {
+                        let work = unsafe { VAULT_WORK_BUF.get_mut() };
+                        zero_bytes(&mut work[..payload_len]);
+                    }
                     return 0;
                 }
                 offset += take;
+            }
+            if seal_now {
+                let work = unsafe { VAULT_WORK_BUF.get_mut() };
+                zero_bytes(&mut work[..payload_len]);
             }
 
             // Mark allocated blocks in bitmap
@@ -597,6 +874,9 @@ impl TtfsRuntime {
             if !self.write_encrypted(BLOCK_BITMAP, BufKind::Bitmap) {
                 return 0;
             }
+        } else if seal_now {
+            let work = unsafe { VAULT_WORK_BUF.get_mut() };
+            zero_bytes(&mut work[..payload_len]);
         }
 
         let mut new_inode = TtfsInode {
@@ -608,7 +888,7 @@ impl TtfsRuntime {
             size_bytes: if file_type == TTOS_FT_DIR {
                 0
             } else {
-                data.len() as u64
+                payload_len as u64
             },
             created_at: 0,
             modified_at: 0,
@@ -623,6 +903,9 @@ impl TtfsRuntime {
 
         if self.put_inode(free_id, &new_inode).is_err() {
             return 0;
+        }
+        if seal_now {
+            self.vault_last_access_ms = klog::uptime_ms();
         }
         free_id
     }
@@ -828,6 +1111,11 @@ impl TtfsRuntime {
             self.unlocked = false;
             return false;
         }
+        zero_bytes(&mut self.vault_key);
+        self.vault_state = TTFS_VAULT_NONE;
+        self.vault_corrupt = false;
+        self.vault_loaded = true;
+        self.vault_last_access_ms = 0;
 
         // Build Superblock v2 in self.sb_buf
         let mut kdf_salt = [0u8; 32];
@@ -850,7 +1138,7 @@ impl TtfsRuntime {
             zero_bytes(&mut nonce12);
         }
 
-        let sb = TtfsSuperblock {
+        let sb = TtfsSuperblockHead {
             magic: TTFS_MAGIC,
             version: TTFS_VERSION_V2,
             block_size: BLOCK_SIZE as u32,
@@ -865,10 +1153,9 @@ impl TtfsRuntime {
             tag_table_blocks: BLOCK_TAG_TABLE_BLOCKS,
             data_start: BLOCK_DATA_START,
             sb_digest: [0u8; 32],
-            reserved: [0u8; 3896],
         };
 
-        write_sb_to_buf(&sb, &mut self.sb_buf.0);
+        write_sb_head(&sb, &mut self.sb_buf.0);
         let digest = sha256(&self.sb_buf.0[..SB_DIGEST_OFFSET]);
         self.sb_buf.0[SB_DIGEST_OFFSET..SB_DIGEST_OFFSET + 32].copy_from_slice(&digest);
 
@@ -900,6 +1187,7 @@ pub extern "C" fn ttfs_rust_init(stealth_mode: bool, total_blocks: u64) -> bool 
     let st = unsafe { STATE.get_mut() };
 
     zero_bytes(&mut st.vmk);
+    zero_bytes(&mut st.vault_key);
     st.initialized = false;
     st.corrupt = false;
     st.stealth_mode = stealth_mode;
@@ -908,6 +1196,10 @@ pub extern "C" fn ttfs_rust_init(stealth_mode: bool, total_blocks: u64) -> bool 
     st.verified_reads = 0;
     st.encrypted_writes = 0;
     st.gen = 0;
+    st.vault_state = TTFS_VAULT_NONE;
+    st.vault_corrupt = false;
+    st.vault_loaded = false;
+    st.vault_last_access_ms = 0;
 
     if total_blocks <= BLOCK_DATA_START {
         return false;
@@ -1035,17 +1327,29 @@ pub extern "C" fn ttfs_rust_unlock(pw_ptr: *const u8, pw_len: usize) -> bool {
     zero_bytes(&mut candidate_vmk);
     st.unlocked = true;
     st.verified_reads = st.verified_reads.wrapping_add(1);
+    st.vault_loaded = false;
+    zero_bytes(&mut st.vault_key);
+    st.vault_last_access_ms = 0;
+    st.ensure_vault_loaded();
     true
 }
 
 #[no_mangle]
 pub extern "C" fn ttfs_rust_lock() {
     let st = unsafe { STATE.get_mut() };
+    // Always lock the vault and wipe its key (spec rev 7 §5.11)
+    if st.vault_state == TTFS_VAULT_UNLOCKED {
+        st.lock_vault_inner(true);
+    } else {
+        zero_bytes(&mut st.vault_key);
+        st.vault_last_access_ms = 0;
+    }
     if st.stealth_mode {
         return;
     }
     zero_bytes(&mut st.vmk);
     st.unlocked = false;
+    st.vault_loaded = false;
 }
 
 #[no_mangle]
@@ -1166,6 +1470,7 @@ pub extern "C" fn ttfs_rust_list_dir(
         Ok(dir) if dir.file_type == TTOS_FT_DIR => {}
         _ => return 0,
     }
+    st.check_vault_autolock();
 
     let mut count = 0usize;
     for b in 0..INODE_TABLE_BLOCKS as u64 {
@@ -1178,7 +1483,8 @@ pub extern "C" fn ttfs_rust_list_dir(
                 && inode.inode_id != 1
                 && inode.parent_id == dir_inode
             {
-                let entry = inode_to_node(&inode);
+                let mut entry = inode_to_node(&inode);
+                entry.size_bytes = st.effective_file_size(&inode);
                 unsafe {
                     *out_entries.add(count) = entry;
                 }
@@ -1210,31 +1516,55 @@ pub extern "C" fn ttfs_rust_read_file(inode_id: u64, out_buf: *mut u8, max_len: 
         return TTOS_ERR_ISDIR as i64;
     }
 
+    if (inode.permissions & TTOS_PERM_VAULT_ENC) != 0 {
+        st.check_vault_autolock();
+        if st.vault_state == TTFS_VAULT_LOCKED {
+            return TTOS_ERR_LOCKED as i64;
+        }
+        if st.vault_state == TTFS_VAULT_UNLOCKED {
+            st.vault_last_access_ms = klog::uptime_ms();
+            let raw_len = inode.size_bytes as usize;
+            if raw_len > TTOS_FILE_MAX {
+                return TTOS_ERR_IO as i64;
+            }
+            if raw_len == 0 {
+                return 0;
+            }
+            let work = unsafe { VAULT_WORK_BUF.get_mut() };
+            let read_n = match st.read_raw_blocks(&inode, &mut work[..raw_len]) {
+                Ok(n) => n,
+                Err(e) => {
+                    zero_bytes(&mut work[..raw_len]);
+                    return e as i64;
+                }
+            };
+            let plain_len = match vault::unseal_inplace(work, read_n, &st.vault_key, inode_id) {
+                Ok(n) => n,
+                Err(e) => {
+                    zero_bytes(&mut work[..read_n]);
+                    return e as i64;
+                }
+            };
+            let take = plain_len.min(max_len);
+            if take > 0 {
+                let out_slice = unsafe { slice::from_raw_parts_mut(out_buf, take) };
+                out_slice.copy_from_slice(&work[..take]);
+            }
+            zero_bytes(&mut work[..plain_len]);
+            return take as i64;
+        }
+    }
+
     let total = (inode.size_bytes as usize).min(max_len);
     if total == 0 {
         return 0;
     }
 
     let out_slice = unsafe { slice::from_raw_parts_mut(out_buf, total) };
-    let mut copied = 0usize;
-    let mut blk_slot = 0usize;
-
-    while copied < total && blk_slot < 12 {
-        let data_blk = inode.direct_blocks[blk_slot];
-        if data_blk == 0 {
-            break;
-        }
-        if !st.read_encrypted(data_blk, BufKind::Data) {
-            return TTOS_ERR_IO as i64;
-        }
-        let take = (total - copied).min(BLOCK_SIZE);
-        out_slice[copied..copied + take].copy_from_slice(&st.data_buf.0[..take]);
-        zero_bytes(&mut st.data_buf.0);
-        copied += take;
-        blk_slot += 1;
+    match st.read_raw_blocks(&inode, out_slice) {
+        Ok(n) => n as i64,
+        Err(e) => e as i64,
     }
-
-    copied as i64
 }
 
 #[no_mangle]
@@ -1286,9 +1616,12 @@ pub extern "C" fn ttfs_rust_stat(inode_id: u64, out: *mut TtfsNode) -> i32 {
         Ok(i) => i,
         Err(e) => return e,
     };
+    st.check_vault_autolock();
+    let mut node = inode_to_node(&inode);
+    node.size_bytes = st.effective_file_size(&inode);
 
     unsafe {
-        *out = inode_to_node(&inode);
+        *out = node;
     }
     TTOS_OK
 }
@@ -1350,91 +1683,46 @@ pub extern "C" fn ttfs_rust_overwrite(
         unsafe { slice::from_raw_parts(data_ptr, data_len) }
     };
 
-    // Collect currently owned blocks
-    let mut old_blocks = [0u64; 12];
-    let mut old_count = 0usize;
-    for &b in &inode.direct_blocks {
-        if b >= BLOCK_DATA_START && b < st.total_blocks {
-            old_blocks[old_count] = b;
-            old_count += 1;
+    if (inode.permissions & TTOS_PERM_VAULT_ENC) != 0 {
+        st.check_vault_autolock();
+        if st.vault_state == TTFS_VAULT_LOCKED {
+            return TTOS_ERR_LOCKED;
         }
-    }
-
-    let needed_blocks = if data_len == 0 {
-        0
-    } else {
-        (data_len + BLOCK_SIZE - 1) / BLOCK_SIZE
-    };
-
-    let mut final_blocks = [0u64; 12];
-    let mut extra_blocks = [0u64; 12];
-    let mut extra_count = 0usize;
-
-    if needed_blocks > old_count {
-        extra_count = needed_blocks - old_count;
-        if let Err(e) = st.find_free_blocks(extra_count, &mut extra_blocks) {
-            return e;
-        }
-        final_blocks[..old_count].copy_from_slice(&old_blocks[..old_count]);
-        final_blocks[old_count..needed_blocks].copy_from_slice(&extra_blocks[..extra_count]);
-    } else {
-        final_blocks[..needed_blocks].copy_from_slice(&old_blocks[..needed_blocks]);
-    }
-
-    // Write all new data blocks (each write increments gen -> unique nonce)
-    let mut offset = 0usize;
-    for slot in 0..needed_blocks {
-        st.data_buf.0.fill(0);
-        let take = (data.len() - offset).min(BLOCK_SIZE);
-        st.data_buf.0[..take].copy_from_slice(&data[offset..offset + take]);
-        let ok = st.write_encrypted(final_blocks[slot], BufKind::Data);
-        zero_bytes(&mut st.data_buf.0);
-        if !ok {
-            return TTOS_ERR_IO;
-        }
-        offset += take;
-    }
-
-    // Securely wipe excess old blocks before releasing them in the bitmap
-    if old_count > needed_blocks {
-        for slot in needed_blocks..old_count {
-            st.data_buf.0.fill(0);
-            if !st.write_encrypted(old_blocks[slot], BufKind::Data) {
-                return TTOS_ERR_IO;
+        if st.vault_state == TTFS_VAULT_UNLOCKED {
+            if data_len > vault::VAULT_PLAIN_MAX {
+                return TTOS_ERR_TOOBIG;
             }
+            let work = unsafe { VAULT_WORK_BUF.get_mut() };
+            if data_len > 0 {
+                work[..data_len].copy_from_slice(data);
+            }
+            let mut nonce = [0u8; 12];
+            fill_random(&mut nonce, &inode_id.to_le_bytes());
+            let sealed_len = match vault::seal_inplace(work, data_len, &st.vault_key, &nonce, inode_id) {
+                Ok(sl) => sl,
+                Err(e) => {
+                    zero_bytes(&mut nonce);
+                    zero_bytes(&mut work[..data_len]);
+                    return e;
+                }
+            };
+            zero_bytes(&mut nonce);
+            let res = st.overwrite_raw_blocks(inode_id, &mut inode, &work[..sealed_len]);
+            zero_bytes(&mut work[..sealed_len]);
+            return match res {
+                Ok(()) => {
+                    st.vault_last_access_ms = klog::uptime_ms();
+                    TTOS_OK
+                }
+                Err(e) => e,
+            };
         }
     }
 
-    // Update bitmap if blocks were added or freed
-    if extra_count > 0 || old_count > needed_blocks {
-        if !st.read_encrypted(BLOCK_BITMAP, BufKind::Bitmap) {
-            return TTOS_ERR_IO;
-        }
-        for slot in 0..extra_count {
-            let blk = extra_blocks[slot];
-            let byte_i = (blk / 8) as usize;
-            let bit_i = (blk % 8) as u8;
-            st.bitmap_buf.0[byte_i] |= 1u8 << bit_i;
-        }
-        for slot in needed_blocks..old_count {
-            let blk = old_blocks[slot];
-            let byte_i = (blk / 8) as usize;
-            let bit_i = (blk % 8) as u8;
-            st.bitmap_buf.0[byte_i] &= !(1u8 << bit_i);
-        }
-        if !st.write_encrypted(BLOCK_BITMAP, BufKind::Bitmap) {
-            return TTOS_ERR_IO;
-        }
+    match st.overwrite_raw_blocks(inode_id, &mut inode, data) {
+        Ok(()) => TTOS_OK,
+        Err(e) => e,
     }
-
-    inode.direct_blocks = final_blocks;
-    inode.size_bytes = data_len as u64;
-    inode.modified_at = 0;
-
-    if let Err(e) = st.put_inode(inode_id, &inode) {
-        return e;
-    }
-    TTOS_OK
 }
 
 #[no_mangle]
@@ -1686,7 +1974,7 @@ pub extern "C" fn ttfs_rust_change_password(
     sb.encrypted_vmk[32..48].copy_from_slice(&new_tag);
     zero_bytes(&mut vmk_ct);
 
-    write_sb_to_buf(&sb, &mut st.sb_buf.0);
+    write_sb_head(&sb, &mut st.sb_buf.0);
     let digest = sha256(&st.sb_buf.0[..SB_DIGEST_OFFSET]);
     st.sb_buf.0[SB_DIGEST_OFFSET..SB_DIGEST_OFFSET + 32].copy_from_slice(&digest);
 
@@ -1702,4 +1990,351 @@ pub extern "C" fn ttfs_rust_change_password(
 pub extern "C" fn ttfs_rust_was_formatted() -> bool {
     let st = unsafe { STATE.get_mut() };
     st.initialized && st.was_formatted
+}
+
+// =========================================================================
+// C FFI Exports - Section A.1b (TTFS Vault /home/vault, spec rev 7 §5.11)
+// =========================================================================
+
+#[no_mangle]
+pub extern "C" fn ttfs_rust_vault_state() -> i32 {
+    let st = unsafe { STATE.get_mut() };
+    if let Err(e) = st.check_ready() {
+        return e;
+    }
+    st.check_vault_autolock();
+    st.vault_state
+}
+
+#[no_mangle]
+pub extern "C" fn ttfs_rust_vault_setup(pw_ptr: *const u8, pw_len: usize) -> i32 {
+    let st = unsafe { STATE.get_mut() };
+    if let Err(e) = st.check_ready() {
+        return e;
+    }
+    st.check_vault_autolock();
+    if st.vault_state != TTFS_VAULT_NONE {
+        return TTOS_ERR_EXIST;
+    }
+    if pw_ptr.is_null() || !vault::is_valid_password_len(pw_len) {
+        return TTOS_ERR_INVAL;
+    }
+    let pw = unsafe { slice::from_raw_parts(pw_ptr, pw_len) };
+
+    // Pre-check that all existing VAULT_ENC files fit sealing overhead
+    let mut ino_id: u64 = 1;
+    while ino_id <= MAX_INODES as u64 {
+        if let Ok(inode) = st.get_inode(ino_id) {
+            if inode.file_type != TTOS_FT_DIR && (inode.permissions & TTOS_PERM_VAULT_ENC) != 0 {
+                if inode.size_bytes as usize > vault::VAULT_PLAIN_MAX {
+                    return TTOS_ERR_TOOBIG;
+                }
+            }
+        }
+        ino_id += 1;
+    }
+
+    let mut new_key = [0u8; 32];
+    let mut salt = [0u8; 16];
+    let mut wrap_nonce = [0u8; 12];
+    fill_random(&mut new_key, b"vault_key");
+    fill_random(&mut salt, b"vault_salt");
+    fill_random(&mut wrap_nonce, &salt);
+
+    if let Err(e) = vault::encode_vault_header(
+        pw,
+        &salt,
+        &wrap_nonce,
+        &new_key,
+        vault::VAULT_KDF_ITERATIONS,
+        &mut st.data_buf.0,
+    ) {
+        zero_bytes(&mut new_key);
+        zero_bytes(&mut salt);
+        zero_bytes(&mut wrap_nonce);
+        zero_bytes(&mut st.data_buf.0);
+        return e;
+    }
+    zero_bytes(&mut salt);
+    zero_bytes(&mut wrap_nonce);
+
+    let ok = st.write_encrypted(BLOCK_JOURNAL, BufKind::Data);
+    zero_bytes(&mut st.data_buf.0);
+    if !ok {
+        zero_bytes(&mut new_key);
+        return TTOS_ERR_IO;
+    }
+
+    st.vault_key = new_key;
+    zero_bytes(&mut new_key);
+    st.vault_state = TTFS_VAULT_UNLOCKED;
+    st.vault_corrupt = false;
+    st.vault_loaded = true;
+    st.vault_last_access_ms = klog::uptime_ms();
+
+    // Seal all existing VAULT_ENC files (spec rev 7 §5.11)
+    let work = unsafe { VAULT_WORK_BUF.get_mut() };
+    let mut id: u64 = 1;
+    while id <= MAX_INODES as u64 {
+        if let Ok(mut inode) = st.get_inode(id) {
+            if inode.file_type != TTOS_FT_DIR && (inode.permissions & TTOS_PERM_VAULT_ENC) != 0 {
+                let raw_len = (inode.size_bytes as usize).min(TTOS_FILE_MAX);
+                let read_ok = if raw_len == 0 {
+                    Ok(0)
+                } else {
+                    st.read_raw_blocks(&inode, &mut work[..raw_len])
+                };
+                if let Ok(n) = read_ok {
+                    if !vault::has_seal_magic(&work[..n]) && n <= vault::VAULT_PLAIN_MAX {
+                        let mut fnonce = [0u8; 12];
+                        fill_random(&mut fnonce, &id.to_le_bytes());
+                        if let Ok(sealed_len) =
+                            vault::seal_inplace(work, n, &st.vault_key, &fnonce, id)
+                        {
+                            let _ = st.overwrite_raw_blocks(id, &mut inode, &work[..sealed_len]);
+                            zero_bytes(&mut work[..sealed_len]);
+                        } else {
+                            zero_bytes(&mut work[..n]);
+                        }
+                        zero_bytes(&mut fnonce);
+                    } else {
+                        zero_bytes(&mut work[..n]);
+                    }
+                }
+            }
+        }
+        id += 1;
+    }
+
+    klog::log_str("TTOS_VAULT setup");
+    TTOS_OK
+}
+
+#[no_mangle]
+pub extern "C" fn ttfs_rust_vault_unlock(pw_ptr: *const u8, pw_len: usize) -> i32 {
+    let st = unsafe { STATE.get_mut() };
+    if let Err(e) = st.check_ready() {
+        return e;
+    }
+    st.check_vault_autolock();
+    if st.vault_state == TTFS_VAULT_NONE {
+        return TTOS_ERR_NOENT;
+    }
+    let was_unlocked = st.vault_state == TTFS_VAULT_UNLOCKED;
+    if st.vault_corrupt {
+        return TTOS_ERR_IO;
+    }
+    if pw_ptr.is_null() && pw_len > 0 {
+        return TTOS_ERR_INVAL;
+    }
+    let pw = if pw_len == 0 {
+        &[][..]
+    } else {
+        unsafe { slice::from_raw_parts(pw_ptr, pw_len) }
+    };
+
+    if !st.read_encrypted(BLOCK_JOURNAL, BufKind::Data) {
+        return TTOS_ERR_IO;
+    }
+    let parsed = vault::parse_vault_header(&st.data_buf.0);
+    zero_bytes(&mut st.data_buf.0);
+
+    let (kdf_iterations, mut salt, mut wrap_nonce, mut wrapped_key, mut wrap_tag) = match parsed {
+        vault::VaultHeaderStatus::Valid {
+            kdf_iterations,
+            salt,
+            wrap_nonce,
+            wrapped_key,
+            wrap_tag,
+        } => (kdf_iterations, salt, wrap_nonce, wrapped_key, wrap_tag),
+        vault::VaultHeaderStatus::Empty => {
+            if !was_unlocked {
+                st.vault_state = TTFS_VAULT_NONE;
+            }
+            return TTOS_ERR_NOENT;
+        }
+        vault::VaultHeaderStatus::Corrupt => {
+            if !was_unlocked {
+                st.vault_corrupt = true;
+            }
+            return TTOS_ERR_IO;
+        }
+    };
+
+    let res = vault::unwrap_vault_key(
+        pw,
+        kdf_iterations,
+        &salt,
+        &wrap_nonce,
+        &wrapped_key,
+        &wrap_tag,
+    );
+    zero_bytes(&mut salt);
+    zero_bytes(&mut wrap_nonce);
+    zero_bytes(&mut wrapped_key);
+    zero_bytes(&mut wrap_tag);
+
+    match res {
+        Ok(mut key) => {
+            if was_unlocked {
+                // Spec rev 9 §5.11: verify password using the same KDF without changing state.
+                let ok = ct_eq(&key, &st.vault_key);
+                zero_bytes(&mut key);
+                if ok {
+                    TTOS_OK
+                } else {
+                    TTOS_ERR_IO
+                }
+            } else {
+                st.vault_key = key;
+                zero_bytes(&mut key);
+                st.vault_state = TTFS_VAULT_UNLOCKED;
+                st.vault_last_access_ms = klog::uptime_ms();
+                klog::log_str("TTOS_VAULT unlock=ok");
+                TTOS_OK
+            }
+        }
+        Err(_) => {
+            if !was_unlocked {
+                klog::log_str("TTOS_VAULT unlock=fail");
+            }
+            TTOS_ERR_PERM
+        }
+    }
+}
+
+#[no_mangle]
+pub extern "C" fn ttfs_rust_vault_lock() {
+    let st = unsafe { STATE.get_mut() };
+    if st.initialized && !st.corrupt && st.unlocked {
+        st.ensure_vault_loaded();
+    }
+    st.lock_vault_inner(true);
+}
+
+#[no_mangle]
+pub extern "C" fn ttfs_rust_vault_change_password(
+    old_ptr: *const u8,
+    old_len: usize,
+    new_ptr: *const u8,
+    new_len: usize,
+) -> i32 {
+    let st = unsafe { STATE.get_mut() };
+    if let Err(e) = st.check_ready() {
+        return e;
+    }
+    st.check_vault_autolock();
+    if st.vault_state == TTFS_VAULT_NONE {
+        return TTOS_ERR_NOENT;
+    }
+    if st.vault_corrupt {
+        return TTOS_ERR_IO;
+    }
+    if (old_ptr.is_null() && old_len > 0) || new_ptr.is_null() || !vault::is_valid_password_len(new_len) {
+        return TTOS_ERR_INVAL;
+    }
+
+    let old_pw = if old_len == 0 {
+        &[][..]
+    } else {
+        unsafe { slice::from_raw_parts(old_ptr, old_len) }
+    };
+    let new_pw = unsafe { slice::from_raw_parts(new_ptr, new_len) };
+
+    if !st.read_encrypted(BLOCK_JOURNAL, BufKind::Data) {
+        return TTOS_ERR_IO;
+    }
+    let parsed = vault::parse_vault_header(&st.data_buf.0);
+    zero_bytes(&mut st.data_buf.0);
+
+    let (kdf_iterations, old_salt, old_nonce, wrapped_key, wrap_tag) = match parsed {
+        vault::VaultHeaderStatus::Valid {
+            kdf_iterations,
+            salt,
+            wrap_nonce,
+            wrapped_key,
+            wrap_tag,
+        } => (kdf_iterations, salt, wrap_nonce, wrapped_key, wrap_tag),
+        vault::VaultHeaderStatus::Empty => {
+            st.vault_state = TTFS_VAULT_NONE;
+            return TTOS_ERR_NOENT;
+        }
+        vault::VaultHeaderStatus::Corrupt => {
+            st.vault_corrupt = true;
+            return TTOS_ERR_IO;
+        }
+    };
+
+    let mut key = match vault::unwrap_vault_key(
+        old_pw,
+        kdf_iterations,
+        &old_salt,
+        &old_nonce,
+        &wrapped_key,
+        &wrap_tag,
+    ) {
+        Ok(k) => k,
+        Err(_) => return TTOS_ERR_PERM,
+    };
+
+    if st.vault_state == TTFS_VAULT_UNLOCKED && !ct_eq(&key, &st.vault_key) {
+        zero_bytes(&mut key);
+        return TTOS_ERR_IO;
+    }
+
+    let mut new_salt = [0u8; 16];
+    let mut new_nonce = [0u8; 12];
+    fill_random(&mut new_salt, &old_salt);
+    fill_random(&mut new_nonce, &new_salt);
+    if ct_eq(&new_nonce, &old_nonce) {
+        fill_random(&mut new_nonce, b"vault_reseed");
+    }
+
+    if let Err(e) = vault::encode_vault_header(
+        new_pw,
+        &new_salt,
+        &new_nonce,
+        &key,
+        vault::VAULT_KDF_ITERATIONS,
+        &mut st.data_buf.0,
+    ) {
+        zero_bytes(&mut key);
+        zero_bytes(&mut new_salt);
+        zero_bytes(&mut new_nonce);
+        zero_bytes(&mut st.data_buf.0);
+        return e;
+    }
+    zero_bytes(&mut key);
+    zero_bytes(&mut new_salt);
+    zero_bytes(&mut new_nonce);
+
+    let ok = st.write_encrypted(BLOCK_JOURNAL, BufKind::Data);
+    zero_bytes(&mut st.data_buf.0);
+    if !ok {
+        return TTOS_ERR_IO;
+    }
+
+    TTOS_OK
+}
+
+/// Zero-trace wipe of all TTFS keys and static block buffers (spec rev 7 §8.11).
+pub fn wipe() {
+    let st = unsafe { STATE.get_mut() };
+    zero_bytes(&mut st.vmk);
+    zero_bytes(&mut st.vault_key);
+    zero_bytes(&mut st.sb_buf.0);
+    zero_bytes(&mut st.tag_buf.0);
+    zero_bytes(&mut st.bitmap_buf.0);
+    zero_bytes(&mut st.inode_buf.0);
+    zero_bytes(&mut st.data_buf.0);
+    zero_bytes(&mut st.io_tmp.0);
+    st.initialized = false;
+    st.corrupt = false;
+    st.unlocked = false;
+    st.vault_state = TTFS_VAULT_LOCKED;
+    st.vault_loaded = false;
+    st.vault_last_access_ms = 0;
+
+    let work = unsafe { VAULT_WORK_BUF.get_mut() };
+    zero_bytes(work);
 }

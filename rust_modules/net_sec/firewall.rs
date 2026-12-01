@@ -3,11 +3,12 @@
 // Outbound: insertion-ordered rules per app/pid/proto/port.
 
 use crate::abi::{
-    TtnetFwEvent, TtnetFwRule, TTNET_DIR_IN, TTNET_DIR_OUT, TTNET_FW_ALLOW, TTNET_FW_BLOCK,
-    TTNET_FW_EVENTS_MAX, TTNET_FW_RULES_MAX, TTNET_REASON_ICMP_IN, TTNET_REASON_IN_DEFAULT,
-    TTNET_REASON_IN_NOSOCK, TTNET_REASON_KILLSWITCH, TTNET_REASON_OUT_RULE, TTOS_ERR_BLOCKED,
-    TTOS_ERR_EXIST, TTOS_ERR_INVAL, TTOS_ERR_LIMIT, TTOS_ERR_NOENT, TTOS_NET_ICMP, TTOS_NET_TCP,
-    TTOS_NET_UDP, TTOS_OK,
+    zero_raw, TtnetFwEvent, TtnetFwRule, TTNET_DIR_IN, TTNET_DIR_OUT, TTNET_FW_ALLOW,
+    TTNET_FW_BLOCK, TTNET_FW_EVENTS_MAX, TTNET_FW_F_PERSIST, TTNET_FW_RULES_MAX,
+    TTNET_REASON_ICMP_IN, TTNET_REASON_IN_DEFAULT, TTNET_REASON_IN_NOSOCK,
+    TTNET_REASON_KILLSWITCH, TTNET_REASON_OUT_RULE, TTOS_ERR_BLOCKED, TTOS_ERR_EXIST,
+    TTOS_ERR_INVAL, TTOS_ERR_LIMIT, TTOS_ERR_NOENT, TTOS_NET_ICMP, TTOS_NET_TCP, TTOS_NET_UDP,
+    TTOS_OK,
 };
 use crate::net_sec::parse::{FrameKind, ParsedFrame, IP_PROTO_ICMP, IP_PROTO_TCP, IP_PROTO_UDP, TCP_FLAG_ACK, TCP_FLAG_SYN};
 
@@ -106,10 +107,52 @@ impl Firewall {
     }
 
     pub fn reset(&mut self) {
-        self.rules = [None; TTNET_FW_RULES_MAX];
+        let mut i = 0;
+        while i < TTNET_FW_RULES_MAX {
+            self.rules[i] = None;
+            i += 1;
+        }
         self.rule_count = 0;
         self.next_rule_id = 1;
-        self.events = [empty_event(); TTNET_FW_EVENTS_MAX];
+        let mut j = 0;
+        while j < TTNET_FW_EVENTS_MAX {
+            self.events[j] = empty_event();
+            j += 1;
+        }
+        self.event_head = 0;
+        self.event_count = 0;
+        self.in_blocked = 0;
+        self.out_blocked = 0;
+        self.last_block_ms = 0;
+        self.ks_event_logged = false;
+        self.last_fw_log_ms = 0;
+        self.has_fw_logged = false;
+    }
+
+    pub fn wipe(&mut self) {
+        let mut i = 0;
+        while i < TTNET_FW_RULES_MAX {
+            unsafe {
+                zero_raw(
+                    (&mut self.rules[i]) as *mut Option<TtnetFwRule> as *mut u8,
+                    core::mem::size_of::<Option<TtnetFwRule>>(),
+                );
+            }
+            self.rules[i] = None;
+            i += 1;
+        }
+        let mut j = 0;
+        while j < TTNET_FW_EVENTS_MAX {
+            unsafe {
+                zero_raw(
+                    (&mut self.events[j]) as *mut TtnetFwEvent as *mut u8,
+                    core::mem::size_of::<TtnetFwEvent>(),
+                );
+            }
+            j += 1;
+        }
+        self.rule_count = 0;
+        self.next_rule_id = 1;
         self.event_head = 0;
         self.event_count = 0;
         self.in_blocked = 0;
@@ -488,6 +531,9 @@ impl Firewall {
     }
 
     pub fn add_rule(&mut self, raw: &TtnetFwRule) -> i32 {
+        if (raw.flags & !TTNET_FW_F_PERSIST) != 0 {
+            return TTOS_ERR_INVAL;
+        }
         // Validate app name: NUL-terminated within 32 bytes, chars in [a-z0-9_-]
         let Some(app_len) = validate_app_name(&raw.app) else {
             return TTOS_ERR_INVAL;
@@ -518,7 +564,7 @@ impl Firewall {
             _ => return TTOS_ERR_INVAL,
         }
 
-        // Duplicate check
+        // Duplicate check (ignores flags per spec rev 7 §8.5)
         let mut i = 0;
         while i < self.rule_count {
             if let Some(ref existing) = self.rules[i] {
@@ -550,7 +596,7 @@ impl Firewall {
             dir: raw.dir,
             action: raw.action,
             proto: raw.proto,
-            _pad0: 0,
+            flags: raw.flags,
             port: raw.port,
             _pad1: 0,
             pid: raw.pid,
@@ -561,14 +607,15 @@ impl Firewall {
         id as i32
     }
 
-    pub fn remove_rule(&mut self, rule_id: u32) -> i32 {
+    pub fn remove_rule_ex(&mut self, rule_id: u32) -> (i32, bool) {
         if rule_id == 0 {
-            return TTOS_ERR_INVAL;
+            return (TTOS_ERR_INVAL, false);
         }
         let mut i = 0;
         while i < self.rule_count {
             if let Some(ref r) = self.rules[i] {
                 if r.id == rule_id {
+                    let was_persist = (r.flags & TTNET_FW_F_PERSIST) != 0;
                     // Preserve insertion order by shifting subsequent rules left
                     let mut j = i;
                     while j + 1 < self.rule_count {
@@ -577,12 +624,49 @@ impl Firewall {
                     }
                     self.rules[self.rule_count - 1] = None;
                     self.rule_count -= 1;
-                    return TTOS_OK;
+                    return (TTOS_OK, was_persist);
                 }
             }
             i += 1;
         }
-        TTOS_ERR_NOENT
+        (TTOS_ERR_NOENT, false)
+    }
+
+    pub fn remove_rule(&mut self, rule_id: u32) -> i32 {
+        self.remove_rule_ex(rule_id).0
+    }
+
+    pub fn count_persistent(&self) -> u32 {
+        let mut n = 0u32;
+        let mut i = 0;
+        while i < self.rule_count {
+            if let Some(ref r) = self.rules[i] {
+                if (r.flags & TTNET_FW_F_PERSIST) != 0 {
+                    n += 1;
+                }
+            }
+            i += 1;
+        }
+        n
+    }
+
+    pub fn list_persistent(&self, out: &mut [TtnetFwRule]) -> usize {
+        let mut n = 0usize;
+        let mut i = 0;
+        while i < self.rule_count && n < out.len() {
+            if let Some(mut r) = self.rules[i] {
+                if (r.flags & TTNET_FW_F_PERSIST) != 0 {
+                    r.id = 0;
+                    r.hits = 0;
+                    r.flags = TTNET_FW_F_PERSIST;
+                    r._pad1 = 0;
+                    out[n] = r;
+                    n += 1;
+                }
+            }
+            i += 1;
+        }
+        n
     }
 
     pub fn list_rules(&self, out: &mut [TtnetFwRule]) -> usize {
@@ -622,6 +706,32 @@ const fn empty_event() -> TtnetFwEvent {
         local_port: 0,
         pid: 0,
         app: [0; 32],
+    }
+}
+
+/// Pure rule validator matching `Firewall::add_rule` (used by `sandbox/db.rs` atomic load).
+pub fn validate_fw_rule(raw: &TtnetFwRule) -> bool {
+    if (raw.flags & !TTNET_FW_F_PERSIST) != 0 {
+        return false;
+    }
+    let Some(app_len) = validate_app_name(&raw.app) else {
+        return false;
+    };
+    match raw.dir {
+        TTNET_DIR_IN => {
+            raw.action == TTNET_FW_ALLOW
+                && (raw.proto == TTOS_NET_TCP as u8 || raw.proto == TTOS_NET_UDP as u8)
+                && raw.port != 0
+                && app_len > 0
+        }
+        TTNET_DIR_OUT => {
+            (raw.action == TTNET_FW_ALLOW || raw.action == TTNET_FW_BLOCK)
+                && (raw.proto == 0
+                    || raw.proto == TTOS_NET_TCP as u8
+                    || raw.proto == TTOS_NET_UDP as u8
+                    || raw.proto == TTOS_NET_ICMP as u8)
+        }
+        _ => false,
     }
 }
 

@@ -563,12 +563,26 @@ void Framebuffer::present_rect(int x, int y, int w, int h) {
     }
 
     uint8_t* dst_bytes = reinterpret_cast<uint8_t*>(hw_fb_->address);
+    const size_t copy_px = static_cast<size_t>(x1 - x0);
     if (standard_argb_) {
+        const size_t qwords = copy_px >> 1;
+        const size_t tail_dw = copy_px & 1U;
         for (int py = y0; py < y1; ++py) {
-            uint32_t* dst_row = reinterpret_cast<uint32_t*>(dst_bytes + static_cast<uint64_t>(py) * pitch_);
-            const uint32_t* src_row = &backbuffer_[py * MAX_WIDTH];
-            for (int px = x0; px < x1; ++px) {
-                dst_row[px] = src_row[px];
+            uint32_t* dst = reinterpret_cast<uint32_t*>(dst_bytes + static_cast<uint64_t>(py) * pitch_) + x0;
+            const uint32_t* src = &backbuffer_[py * MAX_WIDTH + x0];
+            if (qwords > 0) {
+                uint32_t* d = dst;
+                const uint32_t* s = src;
+                size_t c = qwords;
+                asm volatile("cld; rep movsq" : "+D"(d), "+S"(s), "+c"(c) :: "memory");
+                dst = d;
+                src = s;
+            }
+            if (tail_dw > 0) {
+                uint32_t* d = dst;
+                const uint32_t* s = src;
+                size_t c = tail_dw;
+                asm volatile("cld; rep movsd" : "+D"(d), "+S"(s), "+c"(c) :: "memory");
             }
         }
     } else {
@@ -588,6 +602,28 @@ void Framebuffer::present_rect(int x, int y, int w, int h) {
 
 void Framebuffer::present() {
     present_rect(0, 0, width_, height_);
+}
+
+void Framebuffer::wipe_all() {
+    // Zero-fill backbuffer with rep stosq (no SSE, E12).
+    {
+        void* dst = backbuffer_;
+        size_t qwords = sizeof(backbuffer_) / 8;
+        asm volatile("cld; rep stosq" : "+D"(dst), "+c"(qwords) : "a"(0ULL) : "memory");
+    }
+    if (ready_ && hw_fb_ && hw_fb_->address && height_ > 0 && pitch_ > 0) {
+        uint8_t* dst_bytes = reinterpret_cast<uint8_t*>(hw_fb_->address);
+        size_t total_bytes = static_cast<size_t>(height_) * static_cast<size_t>(pitch_);
+        void* dst = dst_bytes;
+        size_t qwords = total_bytes / 8;
+        if (qwords > 0) {
+            asm volatile("cld; rep stosq" : "+D"(dst), "+c"(qwords) : "a"(0ULL) : "memory");
+        }
+        size_t rem = total_bytes & 7U;
+        if (rem > 0) {
+            asm volatile("cld; rep stosb" : "+D"(dst), "+c"(rem) : "a"(0ULL) : "memory");
+        }
+    }
 }
 
 } // namespace ttos::drivers

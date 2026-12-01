@@ -63,6 +63,12 @@ impl BridgeParser {
         self.line_len = 0;
     }
 
+    pub fn wipe(&mut self) {
+        crate::abi::zero_bytes(&mut self.line_buf);
+        self.mode = RxMode::Line;
+        self.line_len = 0;
+    }
+
     /// Feeds one byte from COM2 into the parser. Returns `Some(FrameEvent)` when a
     /// complete header or payload byte is produced.
     pub fn feed_byte(&mut self, b: u8) -> Option<FrameEvent> {

@@ -1,0 +1,149 @@
+[TTOS][INFO] ============================================================
+[TTOS][INFO] TTOS 1.0 Kernel Booting
+[TTOS][INFO] ============================================================
+[TTOS][ OK ] TTOS_BUILD kind=dev version=1.0.0 spec=10
+[TTOS][ OK ] Limine base revision verified.
+[TTOS][INFO] Bootloader: Limine 8.7.0
+[TTOS][INFO] Kernel cmdline: mode=normal selftest=1 nettest=65204 testunlock=1 persist=2 poweroff=1 ip=10.0.2.16/24,10.0.2.2,10.0.2.3
+[TTOS][INFO] Boot Mode: NORMAL (Persistent TTFS) + selftest
+[TTOS][ OK ] GDT & 64-bit TSS initialized (Ring 0/3 + IST1).
+[TTOS][ OK ] IDT & 8259 PIC initialized (incl. syscall gate 0x80).
+[TTOS][ OK ] PMM initialized: 492 MiB usable, 492 MiB free (HHDM=0xffff800000000000)
+[TTOS][ OK ] VMM initialized: PML4=0x000000001ff87000, NX=enabled, SMEP=enabled, SMAP=enabled
+[TTOS][ OK ] Kernel Heap verified: 1023 KiB ready.
+[TTOS][ OK ] CPU: x87/SSE enabled for user mode (FXSAVE).
+[TTOS][ OK ] TTOS_CPU nx=1 smep=1 smap=1
+[TTOS][ OK ] RTC: 2026-11-30 21:48:56
+[TTOS][ OK ] TTOS_INITRD_OK files=82
+[TTOS][ OK ] TTOS_MODELS_OK files=6 models=1 bytes=1075200
+[TTOS][ OK ] TTOS_TTFS_OK mode=normal disk=1 unlocked=0
+[TTOS][ OK ] TTOS_SANDBOX_OK
+[TTOS][RUST] TTOS_CRYPTO_OK sha256=ok blake3=ok chacha20=ok
+[TTOS][ OK ] Linear Framebuffer initialized: 1280x800 @ 32 bpp (pitch=5120)
+[TTOS][ OK ] PIT Timer initialized at 1000 Hz, TSC 2919374 kHz.
+[TTOS][ OK ] PS/2 Keyboard initialized (Layout: DE-QWERTZ).
+[TTOS][ OK ] PS/2 Mouse & Graphical Cursor initialized.
+[TTOS][ OK ] TTOS_ACPI_OK rev=0 sci=9 pm1a_cnt=0x604 s5=0 reset=0
+[TTOS][INFO] PCI: 6 functions scanned.
+[TTOS][INFO] e1000: no device on PCI
+[TTOS][ OK ] TTOS_NET_OK nic=virtio mac=52:54:00:12:34:57 irq=11
+[TTOS][RUST] TTOS_NET_STATIC ip=10.0.2.16/24 gw=10.0.2.2 dns=10.0.2.3
+[TTOS][WARN] TTOS_COM2_NONE
+[TTOS][RUST] TTOS_AI_ROUTE route=local source=default local=idle
+[TTOS][ OK ] TTOS_TTFS_UNLOCK ok source=test
+[TTOS][RUST] TTOS_AI_ROUTE route=local source=db
+[TTOS][ OK ] TTOS_SBDB_LOAD ok grants=2 rules=1 netcfg=0
+[TTOS][RUST] TTOS_VAULT unlock=ok
+[TTOS][RUST] TTOS_VAULT lock
+[TTOS][ OK ] TTOS_VAULT_TEST phase=2 ok
+[TTOS][ OK ] TTOS_FPU_OK mode=fxsave
+[TTOS][ OK ] TTOS_SCHED_OK
+[TTOS][ OK ] TTOS_WM_OK windows=16 apps=7
+[TTOS][ OK ] TTOS_BOOT_OK
+[TTOS][RUST] TTOS_SBDB_APPLY app=selftest allow=0x24 deny=0x8 pid=1
+[TTOS][INFO] TTOS_PROC_SPAWN pid=1 name=selftest
+[TTOS][USER] [pid 1] [selftest] 1 getpid skip
+[TTOS][USER] [pid 1] [selftest] 2 uptime skip
+[TTOS][USER] [pid 1] [selftest] 3 sleep_ms skip
+[TTOS][USER] [pid 1] [selftest] 4 write_stdout skip
+[TTOS][USER] [pid 1] [selftest] 5 mmap_malloc skip
+[TTOS][USER] [pid 1] [selftest] 6 initrd_elf skip
+[TTOS][USER] [pid 1] [selftest] 7 deny_fs_system skip
+[TTOS][USER] [pid 1] [selftest] 8 deny_vault skip
+[TTOS][USER] [pid 1] [selftest] 9 deny_cap_net skip
+[TTOS][USER] [pid 1] [selftest] 10 ttfs_roundtrip skip
+[TTOS][USER] [pid 1] [selftest] 11 spawn_hello skip
+[TTOS][USER] [pid 1] [selftest] 12 preempt_kill_spin skip
+[TTOS][USER] [pid 1] [selftest] 13 fault_crash skip
+[TTOS][USER] [pid 1] [selftest] 14 user_window skip
+[TTOS][USER] [pid 1] [selftest] 15 sysinfo skip
+[TTOS][USER] [pid 1] [selftest] 16 fpu_basic skip
+[TTOS][USER] [pid 1] [selftest] 17 fpu_isolation skip
+[TTOS][USER] [pid 1] [selftest] 18 time skip
+[TTOS][USER] [pid 1] [selftest] 19 tt_ui skip
+[TTOS][USER] [pid 1] [selftest] 20 libm skip
+[TTOS][USER] [pid 1] [selftest] 21 python skip
+[TTOS][USER] [pid 1] [selftest] 22 stdio_file skip
+[TTOS][USER] [pid 1] [selftest] 23 js skip
+[TTOS][USER] [pid 1] [selftest] 24 ts skip
+[TTOS][USER] [pid 1] [selftest] 25 ts_strip skip
+[TTOS][USER] [pid 1] [selftest] 26 net_up skip
+[TTOS][USER] [pid 1] [selftest] 27 net_ping skip
+[TTOS][USER] [pid 1] [selftest] 28 net_tcp skip
+[TTOS][USER] [pid 1] [selftest] 29 net_udp skip
+[TTOS][USER] [pid 1] [selftest] 30 fw_inbound skip
+[TTOS][USER] [pid 1] [selftest] 31 py_socket skip
+[TTOS][USER] [pid 1] [selftest] 32 js_socket skip
+[TTOS][USER] [pid 1] [selftest] 33 ai_bridge skip
+[TTOS][USER] [pid 1] [selftest] 34 killswitch skip
+[TTOS][USER] [pid 1] [selftest] 35 clipboard skip
+[TTOS][RUST] TTOS_SBDB_APPLY app=nettest allow=0x80 deny=0x0 pid=2
+[TTOS][INFO] TTOS_PROC_SPAWN pid=2 name=nettest
+[TTOS][ OK ] TTOS_DESKTOP_READY ms=20
+[pid 2] [nettest] static ok
+[TTOS][INFO] TTOS_PROC_EXIT pid=2 code=0
+[TTOS][USER] [pid 1] [selftest] 36 net_static ok
+[TTOS][RUST] TTOS_SBDB_APPLY app=nettest allow=0x80 deny=0x0 pid=3
+[TTOS][INFO] TTOS_PROC_SPAWN pid=3 name=nettest
+[TTOS][USER] [pid 3] TTOS_NET_PROBE_IN port=7778
+[pid 3] [nettest] persist ok
+[TTOS][INFO] TTOS_PROC_EXIT pid=3 code=0
+[TTOS][USER] [pid 1] [selftest] 37 sbdb_persist ok
+[TTOS][USER] [pid 1] [selftest] 38 llm_cli skip
+[TTOS][USER] [pid 1] [selftest] 39 ai_local_stream skip
+[TTOS][USER] [pid 1] [ai-route] route=local source=db stealth=0 local=idle
+[TTOS][INFO] TTOS_PROC_SPAWN pid=4 name=llm
+[TTOS][INFO] TTOS_LLM_SERVICE start pid=4
+[TTOS][RUST] TTOS_LLM_READY model=stories260K
+[TTOS][RUST] TTOS_AI_LOCAL done id=1 pieces=60 bytes=164 ms=139
+[TTOS][USER] [pid 1] [ai-route] default=ok
+[TTOS][RUST] TTOS_FW_BLOCK dir=in proto=tcp dport=52867 src=10.0.2.2:65204 reason=no_socket
+[TTOS][RUST] TTOS_AI_LOCAL done id=2 pieces=256 bytes=536 ms=824
+[TTOS][USER] [pid 1] [ai-route] ask=ok bytes=536
+[TTOS][USER] [pid 1] [selftest] 40 ai_route ok
+[TTOS][USER] [pid 1] [selftest] 41 sys_m7b skip
+[TTOS][USER] [pid 1] [selftest] 42 tt_ui_ext skip
+[TTOS][USER] [pid 1] [selftest] 43 net_poll skip
+[TTOS][USER] [pid 1] [selftest] 44 net_raw skip
+[TTOS][USER] [pid 1] [selftest] 45 js_async skip
+[TTOS][USER] [pid 1] [selftest] 46 utf8_input skip
+[TTOS][USER] [pid 1] [selftest] 47 ring3_apps skip
+[TTOS][INFO] TTOS_VAULT_PROMPT_OPEN id=1 pid=1 app=selftest mode=access
+[TTOS][RUST] TTOS_VAULT unlock=ok
+[TTOS][INFO] TTOS_VAULT_PROMPT pid=1 app=selftest mode=access result=allow tries=1
+[TTOS][RUST] TTOS_VAULT lock
+[TTOS][INFO] TTOS_VAULT_LOCK by=1
+[TTOS][INFO] TTOS_VAULT_PROMPT_OPEN id=2 pid=1 app=selftest mode=unlock
+[TTOS][INFO] TTOS_VAULT_PROMPT pid=1 app=selftest mode=unlock result=deny tries=0
+[TTOS][USER] [pid 1] [selftest] 48 vault_popup ok
+[TTOS][USER] [pid 1] [selftest] 49 sys_m7c skip
+[TTOS][USER] [pid 1] [selftest] 50 tt_ui_editor skip
+[TTOS][USER] [pid 1] [selftest] 51 ui_ext skip
+[TTOS][USER] [pid 1] [selftest] 52 admin skip
+[TTOS][USER] [pid 1] [selftest] 53 tt_ai_stream skip
+[TTOS][USER] [pid 1] [selftest] 54 tt_code skip
+[TTOS][USER] [pid 1] [selftest] 55 tt_settings skip
+[TTOS][INFO] TTOS_VAULT_PROMPT_OPEN id=3 pid=1 app=selftest mode=vault_change
+[TTOS][RUST] TTOS_FW_BLOCK dir=in proto=tcp dport=7778 src=10.0.2.2:65212 reason=no_socket
+[TTOS][RUST] TTOS_FW_BLOCK dir=in proto=tcp dport=7778 src=10.0.2.2:65212 reason=no_socket
+[TTOS][INFO] TTOS_VAULT_PROMPT pid=1 app=selftest mode=vault_change result=allow tries=1
+[TTOS][INFO] TTOS_CONFIG vault_password by=1
+[TTOS][RUST] TTOS_VAULT lock
+[TTOS][INFO] TTOS_VAULT_LOCK by=1
+[TTOS][INFO] TTOS_VAULT_PROMPT_OPEN id=4 pid=1 app=selftest mode=unlock
+[TTOS][RUST] TTOS_FW_BLOCK dir=in proto=tcp dport=52867 src=10.0.2.2:65204 reason=no_socket
+[TTOS][RUST] TTOS_VAULT unlock=ok
+[TTOS][INFO] TTOS_VAULT_PROMPT pid=1 app=selftest mode=unlock result=allow tries=1
+[TTOS][RUST] TTOS_VAULT lock
+[TTOS][INFO] TTOS_VAULT_LOCK by=1
+[TTOS][USER] [pid 1] [selftest] 56 vault_passwd ok
+[TTOS][INFO] TTOS_PROC_EXIT pid=1 code=0
+[TTOS][ OK ] TTOS_USER_OK
+[TTOS][INFO] Selftest finished (exit code 0).
+[TTOS][ OK ] TTOS_SHUTDOWN action=poweroff reason=selftest mode=normal
+[TTOS][INFO] TTOS_WM_PERF frames=68 fps=10 avg_us=5083 max_us=12388
+[TTOS][INFO] TTOS_PROC_EXIT pid=4 code=-9
+[TTOS][RUST] TTOS_NET_KILLSWITCH on=1 by=0
+[TTOS][RUST] TTOS_RUST_WIPE ok
+[TTOS][ OK ] TTOS_ZERO_TRACE ok free_frames=125429 heap_free=1046800 ramdisk=0
+[TTOS][ OK ] TTOS_POWEROFF method=acpi slp_typ=0

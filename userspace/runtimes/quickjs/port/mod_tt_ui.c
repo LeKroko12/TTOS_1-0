@@ -64,6 +64,13 @@ typedef struct QjsWidgetNode {
     JSValue               widget_val;
 } QjsWidgetNode;
 
+typedef struct QjsOneShotCb {
+    struct QjsOneShotCb* next;
+    QjsWindow*           pw;
+    JSContext*           ctx;
+    JSValue              cb;
+} QjsOneShotCb;
+
 struct QjsWindow {
     JSContext*        ctx;
     ttui_window_t*    win;
@@ -73,8 +80,10 @@ struct QjsWindow {
 
     JSValue           on_key_cb;
     JSValue           on_close_cb;
+    JSValue           on_resize_cb;
     QjsWidgetNode*    widgets;
     QjsTimerEntry*    timers;
+    QjsOneShotCb*     pending_cbs;
 };
 
 typedef struct QjsWidget {
@@ -84,6 +93,8 @@ typedef struct QjsWidget {
     ttui_id_t  id;
     int        kind;
     JSValue    callback;
+    JSValue    callback2;
+    JSValue    callback3;
 } QjsWidget;
 
 static QjsWindow* g_open_windows = NULL;
@@ -484,9 +495,26 @@ static void cb_window_key(ttui_window_t* win, const ttos_event_t* ev, void* user
         return;
     }
     JSValue ch_val;
-    if (ev->ch >= 0x20u && ev->ch <= 0x7Eu) {
-        char ch_buf[1] = { (char)ev->ch };
-        ch_val = JS_NewStringLen(pw->ctx, ch_buf, 1);
+    if (ev->ch != 0u && ev->ch <= 0x10FFFFu && !(ev->ch >= 0xD800u && ev->ch <= 0xDFFFu)) {
+        char ch_buf[4];
+        size_t n = 0;
+        uint32_t cp = ev->ch;
+        if (cp < 0x80u) {
+            ch_buf[n++] = (char)cp;
+        } else if (cp < 0x800u) {
+            ch_buf[n++] = (char)(0xC0u | (cp >> 6));
+            ch_buf[n++] = (char)(0x80u | (cp & 0x3Fu));
+        } else if (cp < 0x10000u) {
+            ch_buf[n++] = (char)(0xE0u | (cp >> 12));
+            ch_buf[n++] = (char)(0x80u | ((cp >> 6) & 0x3Fu));
+            ch_buf[n++] = (char)(0x80u | (cp & 0x3Fu));
+        } else {
+            ch_buf[n++] = (char)(0xF0u | (cp >> 18));
+            ch_buf[n++] = (char)(0x80u | ((cp >> 12) & 0x3Fu));
+            ch_buf[n++] = (char)(0x80u | ((cp >> 6) & 0x3Fu));
+            ch_buf[n++] = (char)(0x80u | (cp & 0x3Fu));
+        }
+        ch_val = JS_NewStringLen(pw->ctx, ch_buf, n);
     } else {
         ch_val = JS_NewStringLen(pw->ctx, "", 0);
     }
@@ -544,6 +572,160 @@ static void cb_timer(ttui_window_t* win, int64_t timer_id, void* user) {
     invoke_js_callback(ctx, pt->callback, 0, NULL);
 }
 
+static void cb_window_resize(ttui_window_t* win, int32_t w, int32_t h, void* user) {
+    (void)win;
+    QjsWindow* pw = (QjsWindow*)user;
+    if (!pw || JS_IsUndefined(pw->on_resize_cb)) {
+        return;
+    }
+    JSValue args[2] = {
+        JS_NewInt32(pw->ctx, w),
+        JS_NewInt32(pw->ctx, h),
+    };
+    invoke_js_callback(pw->ctx, pw->on_resize_cb, 2, args);
+    JS_FreeValue(pw->ctx, args[0]);
+    JS_FreeValue(pw->ctx, args[1]);
+}
+
+static void cb_list_select(ttui_window_t* win, ttui_id_t id, int32_t row, void* user) {
+    (void)win;
+    (void)id;
+    QjsWidget* w = (QjsWidget*)user;
+    if (!w || JS_IsUndefined(w->callback)) return;
+    JSValue arg = JS_NewInt32(w->ctx, row);
+    invoke_js_callback(w->ctx, w->callback, 1, &arg);
+    JS_FreeValue(w->ctx, arg);
+}
+
+static void cb_list_activate(ttui_window_t* win, ttui_id_t id, int32_t row, void* user) {
+    (void)win;
+    (void)id;
+    QjsWidget* w = (QjsWidget*)user;
+    if (!w || JS_IsUndefined(w->callback2)) return;
+    JSValue arg = JS_NewInt32(w->ctx, row);
+    invoke_js_callback(w->ctx, w->callback2, 1, &arg);
+    JS_FreeValue(w->ctx, arg);
+}
+
+static void cb_list_context(ttui_window_t* win, ttui_id_t id, int32_t row, void* user) {
+    (void)win;
+    (void)id;
+    QjsWidget* w = (QjsWidget*)user;
+    if (!w || JS_IsUndefined(w->callback3)) return;
+    JSValue arg = JS_NewInt32(w->ctx, row);
+    invoke_js_callback(w->ctx, w->callback3, 1, &arg);
+    JS_FreeValue(w->ctx, arg);
+}
+
+static void cb_tabs_change(ttui_window_t* win, ttui_id_t id, void* user) {
+    QjsWidget* w = (QjsWidget*)user;
+    if (!w || JS_IsUndefined(w->callback)) return;
+    int64_t val = ttui_get_value(win, id);
+    JSValue arg = JS_NewInt64(w->ctx, val >= 0 ? val : 0);
+    invoke_js_callback(w->ctx, w->callback, 1, &arg);
+    JS_FreeValue(w->ctx, arg);
+}
+
+static void cb_editor_change(ttui_window_t* win, ttui_id_t id, void* user) {
+    (void)win;
+    (void)id;
+    QjsWidget* w = (QjsWidget*)user;
+    if (!w || JS_IsUndefined(w->callback)) return;
+    invoke_js_callback(w->ctx, w->callback, 0, NULL);
+}
+
+static void cb_menu_btn_pick(ttui_window_t* win, int32_t item, void* user) {
+    (void)win;
+    QjsWidget* w = (QjsWidget*)user;
+    if (!w || JS_IsUndefined(w->callback)) return;
+    JSValue arg = JS_NewInt32(w->ctx, item);
+    invoke_js_callback(w->ctx, w->callback, 1, &arg);
+    JS_FreeValue(w->ctx, arg);
+}
+
+static QjsOneShotCb* oneshot_alloc(JSContext* ctx, QjsWindow* pw, JSValue cb_owned) {
+    QjsOneShotCb* oc = (QjsOneShotCb*)js_mallocz(ctx, sizeof(QjsOneShotCb));
+    if (!oc) {
+        JS_FreeValue(ctx, cb_owned);
+        return NULL;
+    }
+    oc->pw   = pw;
+    oc->ctx  = ctx;
+    oc->cb   = cb_owned;
+    oc->next = pw->pending_cbs;
+    pw->pending_cbs = oc;
+    return oc;
+}
+
+static void oneshot_unlink(QjsOneShotCb* oc) {
+    if (!oc || !oc->pw) return;
+    QjsOneShotCb** pp = &oc->pw->pending_cbs;
+    while (*pp) {
+        if (*pp == oc) {
+            *pp = oc->next;
+            break;
+        }
+        pp = &(*pp)->next;
+    }
+    oc->next = NULL;
+    oc->pw = NULL;
+}
+
+static void cb_oneshot_menu(ttui_window_t* win, int32_t item, void* user) {
+    (void)win;
+    QjsOneShotCb* oc = (QjsOneShotCb*)user;
+    if (!oc) return;
+    JSContext* ctx = oc->ctx;
+    JSValue cb = oc->cb;
+    oc->cb = JS_UNDEFINED;
+    oneshot_unlink(oc);
+    js_free(ctx, oc);
+    if (!JS_IsUndefined(cb)) {
+        JSValue arg = JS_NewInt32(ctx, item);
+        invoke_js_callback(ctx, cb, 1, &arg);
+        JS_FreeValue(ctx, arg);
+        JS_FreeValue(ctx, cb);
+    }
+}
+
+static void cb_oneshot_text(ttui_window_t* win, const char* text_or_null, void* user) {
+    (void)win;
+    QjsOneShotCb* oc = (QjsOneShotCb*)user;
+    if (!oc) return;
+    JSContext* ctx = oc->ctx;
+    JSValue cb = oc->cb;
+    oc->cb = JS_UNDEFINED;
+    oneshot_unlink(oc);
+    js_free(ctx, oc);
+    if (!JS_IsUndefined(cb)) {
+        JSValue arg = text_or_null ? JS_NewString(ctx, text_or_null) : JS_NULL;
+        if (!JS_IsException(arg)) {
+            invoke_js_callback(ctx, cb, 1, &arg);
+            JS_FreeValue(ctx, arg);
+        } else {
+            qjs_report_exception(ctx);
+        }
+        JS_FreeValue(ctx, cb);
+    }
+}
+
+static void cb_oneshot_choice(ttui_window_t* win, int32_t button, void* user) {
+    (void)win;
+    QjsOneShotCb* oc = (QjsOneShotCb*)user;
+    if (!oc) return;
+    JSContext* ctx = oc->ctx;
+    JSValue cb = oc->cb;
+    oc->cb = JS_UNDEFINED;
+    oneshot_unlink(oc);
+    js_free(ctx, oc);
+    if (!JS_IsUndefined(cb)) {
+        JSValue arg = JS_NewInt32(ctx, button);
+        invoke_js_callback(ctx, cb, 1, &arg);
+        JS_FreeValue(ctx, arg);
+        JS_FreeValue(ctx, cb);
+    }
+}
+
 /* ---- Finalizers & GC mark functions --------------------------------------- */
 
 static void js_window_finalizer(JSRuntime* rt, JSValue val) {
@@ -577,6 +759,16 @@ static void js_window_finalizer(JSRuntime* rt, JSValue val) {
 
     JS_FreeValueRT(rt, pw->on_key_cb);
     JS_FreeValueRT(rt, pw->on_close_cb);
+    JS_FreeValueRT(rt, pw->on_resize_cb);
+
+    QjsOneShotCb* oc = pw->pending_cbs;
+    pw->pending_cbs = NULL;
+    while (oc) {
+        QjsOneShotCb* next = oc->next;
+        JS_FreeValueRT(rt, oc->cb);
+        js_free_rt(rt, oc);
+        oc = next;
+    }
 
     if (pw->win) {
         ttui_window_destroy(pw->win);
@@ -592,11 +784,15 @@ static void js_window_gc_mark(JSRuntime* rt, JSValueConst val, JS_MarkFunc* mark
     }
     JS_MarkValue(rt, pw->on_key_cb, mark_func);
     JS_MarkValue(rt, pw->on_close_cb, mark_func);
+    JS_MarkValue(rt, pw->on_resize_cb, mark_func);
     for (QjsWidgetNode* wn = pw->widgets; wn != NULL; wn = wn->next) {
         JS_MarkValue(rt, wn->widget_val, mark_func);
     }
     for (QjsTimerEntry* tm = pw->timers; tm != NULL; tm = tm->next) {
         JS_MarkValue(rt, tm->callback, mark_func);
+    }
+    for (QjsOneShotCb* oc = pw->pending_cbs; oc != NULL; oc = oc->next) {
+        JS_MarkValue(rt, oc->cb, mark_func);
     }
 }
 
@@ -606,6 +802,8 @@ static void js_widget_finalizer_common(JSRuntime* rt, QjsWidget* w) {
     }
     JS_FreeValueRT(rt, w->window_val);
     JS_FreeValueRT(rt, w->callback);
+    JS_FreeValueRT(rt, w->callback2);
+    JS_FreeValueRT(rt, w->callback3);
     js_free_rt(rt, w);
 }
 
@@ -623,6 +821,8 @@ static void js_widget_gc_mark_common(JSRuntime* rt, QjsWidget* w, JS_MarkFunc* m
     }
     JS_MarkValue(rt, w->window_val, mark_func);
     JS_MarkValue(rt, w->callback, mark_func);
+    JS_MarkValue(rt, w->callback2, mark_func);
+    JS_MarkValue(rt, w->callback3, mark_func);
 }
 
 static void js_widget_gc_mark(JSRuntime* rt, JSValueConst val, JS_MarkFunc* mark_func) {
@@ -690,7 +890,9 @@ static JSValue js_widget_get_text(JSContext* ctx, JSValueConst this_val,
     if (!win) {
         return JS_EXCEPTION;
     }
-    size_t cap = (w->kind == TTUI_TEXTBOX) ? (TTUI_TEXTBOX_MAX + 1u) : (TTUI_TEXT_MAX + 1u);
+    size_t cap = (w->kind == TTUI_EDITOR)  ? (TTUI_EDITOR_MAX + 1u) :
+                 (w->kind == TTUI_TEXTBOX) ? (TTUI_TEXTBOX_MAX + 1u) :
+                                             (TTUI_TEXT_MAX + 1u);
     char*  buf = (char*)js_malloc(ctx, cap);
     if (!buf) {
         return JS_EXCEPTION;
@@ -746,7 +948,8 @@ static JSValue js_widget_clear(JSContext* ctx, JSValueConst this_val,
     if (!win) {
         return JS_EXCEPTION;
     }
-    int64_t rc = ttui_set_text(win, w->id, "");
+    int64_t rc = (w->kind == TTUI_LIST) ? ttui_list_clear(win, w->id)
+                                        : ttui_set_text(win, w->id, "");
     if (rc < 0) {
         return qjs_throw_oserror(ctx, rc);
     }
@@ -891,18 +1094,650 @@ static JSValue js_widget_focus(JSContext* ctx, JSValueConst this_val,
     return JS_UNDEFINED;
 }
 
+static JSValue js_widget_copy(JSContext* ctx, JSValueConst this_val,
+                              int argc, JSValueConst* argv) {
+    (void)argc;
+    (void)argv;
+    QjsWidget* w = get_widget_obj(ctx, this_val);
+    if (!w) {
+        return JS_EXCEPTION;
+    }
+    ttui_window_t* win = require_widget_win(ctx, w);
+    if (!win) {
+        return JS_EXCEPTION;
+    }
+    int64_t rc = ttui_copy(win, w->id);
+    if (rc < 0) {
+        return qjs_throw_oserror(ctx, rc);
+    }
+    return JS_UNDEFINED;
+}
+
+static JSValue js_widget_cut(JSContext* ctx, JSValueConst this_val,
+                             int argc, JSValueConst* argv) {
+    (void)argc;
+    (void)argv;
+    QjsWidget* w = get_widget_obj(ctx, this_val);
+    if (!w) {
+        return JS_EXCEPTION;
+    }
+    ttui_window_t* win = require_widget_win(ctx, w);
+    if (!win) {
+        return JS_EXCEPTION;
+    }
+    int64_t rc = ttui_cut(win, w->id);
+    if (rc < 0) {
+        return qjs_throw_oserror(ctx, rc);
+    }
+    return JS_UNDEFINED;
+}
+
+static JSValue js_widget_paste(JSContext* ctx, JSValueConst this_val,
+                               int argc, JSValueConst* argv) {
+    (void)argc;
+    (void)argv;
+    QjsWidget* w = get_widget_obj(ctx, this_val);
+    if (!w) {
+        return JS_EXCEPTION;
+    }
+    ttui_window_t* win = require_widget_win(ctx, w);
+    if (!win) {
+        return JS_EXCEPTION;
+    }
+    int64_t rc = ttui_paste(win, w->id);
+    if (rc < 0) {
+        return qjs_throw_oserror(ctx, rc);
+    }
+    return JS_NewInt64(ctx, rc);
+}
+
+/* ---- UTF-8 byte <-> codepoint conversion for selection (§7.31) ------------ */
+
+static size_t utf8_byte_to_cp(const char* s, size_t len, size_t byte_off) {
+    if (byte_off > len) byte_off = len;
+    size_t cp = 0;
+    for (size_t i = 0; i < byte_off; ++i) {
+        if (((uint8_t)s[i] & 0xC0u) != 0x80u) {
+            cp++;
+        }
+    }
+    return cp;
+}
+
+static size_t utf8_cp_to_byte(const char* s, size_t len, int64_t cp_idx) {
+    if (cp_idx <= 0) return 0;
+    size_t cp = 0;
+    size_t i = 0;
+    while (i < len && (int64_t)cp < cp_idx) {
+        uint8_t b = (uint8_t)s[i];
+        size_t step = 1;
+        if ((b & 0x80u) == 0u) step = 1;
+        else if ((b & 0xE0u) == 0xC0u) step = 2;
+        else if ((b & 0xF0u) == 0xE0u) step = 3;
+        else if ((b & 0xF8u) == 0xF0u) step = 4;
+        if (i + step > len) step = len - i;
+        i += step;
+        cp++;
+    }
+    return i;
+}
+
+static char* alloc_widget_text(JSContext* ctx, ttui_window_t* win, const QjsWidget* w, size_t* out_len) {
+    size_t cap = (w->kind == TTUI_EDITOR)  ? (TTUI_EDITOR_MAX + 1u) :
+                 (w->kind == TTUI_TEXTBOX) ? (TTUI_TEXTBOX_MAX + 1u) :
+                                             (TTUI_TEXT_MAX + 1u);
+    char* buf = (char*)js_malloc(ctx, cap);
+    if (!buf) return NULL;
+    int64_t len = ttui_get_text(win, w->id, buf, cap);
+    if (len < 0) {
+        js_free(ctx, buf);
+        qjs_throw_oserror(ctx, len);
+        return NULL;
+    }
+    size_t actual = (size_t)len;
+    if (actual >= cap) actual = cap - 1u;
+    buf[actual] = '\0';
+    *out_len = actual;
+    return buf;
+}
+
+/* ---- Rev 10 Widget methods (§7.31) ---------------------------------------- */
+
+static JSValue js_widget_set_rect(JSContext* ctx, JSValueConst this_val,
+                                  int argc, JSValueConst* argv) {
+    QjsWidget* w = get_widget_obj(ctx, this_val);
+    if (!w) return JS_EXCEPTION;
+    ttui_window_t* win = require_widget_win(ctx, w);
+    if (!win) return JS_EXCEPTION;
+    if (argc < 4) return JS_ThrowTypeError(ctx, "set_rect erwartet (x, y, w, h)");
+    int32_t x = 0, y = 0, rw = 0, rh = 0;
+    if (JS_ToInt32(ctx, &x, argv[0]) < 0 || JS_ToInt32(ctx, &y, argv[1]) < 0 ||
+        JS_ToInt32(ctx, &rw, argv[2]) < 0 || JS_ToInt32(ctx, &rh, argv[3]) < 0) {
+        return JS_EXCEPTION;
+    }
+    int64_t rc = ttui_set_rect(win, w->id, x, y, rw, rh);
+    if (rc < 0) return qjs_throw_oserror(ctx, rc);
+    return JS_UNDEFINED;
+}
+
+static JSValue js_widget_set_anchor(JSContext* ctx, JSValueConst this_val,
+                                    int argc, JSValueConst* argv) {
+    QjsWidget* w = get_widget_obj(ctx, this_val);
+    if (!w) return JS_EXCEPTION;
+    ttui_window_t* win = require_widget_win(ctx, w);
+    if (!win) return JS_EXCEPTION;
+    if (argc < 1) return JS_ThrowTypeError(ctx, "fehlendes Argument anchors");
+    int32_t anchors = 0;
+    if (JS_ToInt32(ctx, &anchors, argv[0]) < 0) return JS_EXCEPTION;
+    int64_t rc = ttui_set_anchor(win, w->id, (uint32_t)anchors);
+    if (rc < 0) return qjs_throw_oserror(ctx, rc);
+    return JS_UNDEFINED;
+}
+
+static JSValue js_widget_set_parent(JSContext* ctx, JSValueConst this_val,
+                                    int argc, JSValueConst* argv) {
+    QjsWidget* w = get_widget_obj(ctx, this_val);
+    if (!w) return JS_EXCEPTION;
+    ttui_window_t* win = require_widget_win(ctx, w);
+    if (!win) return JS_EXCEPTION;
+    if (argc < 1) return JS_ThrowTypeError(ctx, "fehlendes Argument parent");
+    ttui_id_t pid = 0;
+    if (!JS_IsNull(argv[0]) && !JS_IsUndefined(argv[0])) {
+        if (JS_IsNumber(argv[0])) {
+            int32_t n = 0;
+            if (JS_ToInt32(ctx, &n, argv[0]) < 0) return JS_EXCEPTION;
+            pid = (ttui_id_t)n;
+        } else {
+            QjsWidget* pw = get_widget_obj(ctx, argv[0]);
+            if (!pw) return JS_EXCEPTION;
+            pid = pw->id;
+        }
+    }
+    int32_t page = 0;
+    if (argc >= 2 && !JS_IsUndefined(argv[1])) {
+        if (JS_ToInt32(ctx, &page, argv[1]) < 0) return JS_EXCEPTION;
+    }
+    int64_t rc = ttui_set_parent(win, w->id, pid, page);
+    if (rc < 0) return qjs_throw_oserror(ctx, rc);
+    return JS_UNDEFINED;
+}
+
+static JSValue js_widget_get_selection(JSContext* ctx, JSValueConst this_val,
+                                       int argc, JSValueConst* argv) {
+    (void)argc; (void)argv;
+    QjsWidget* w = get_widget_obj(ctx, this_val);
+    if (!w) return JS_EXCEPTION;
+    ttui_window_t* win = require_widget_win(ctx, w);
+    if (!win) return JS_EXCEPTION;
+    size_t bs = 0, be = 0;
+    int64_t rc = ttui_get_selection(win, w->id, &bs, &be);
+    if (rc < 0) return qjs_throw_oserror(ctx, rc);
+    size_t tlen = 0;
+    char* buf = alloc_widget_text(ctx, win, w, &tlen);
+    if (!buf) return JS_EXCEPTION;
+    size_t cs = utf8_byte_to_cp(buf, tlen, bs);
+    size_t ce = utf8_byte_to_cp(buf, tlen, be);
+    js_free(ctx, buf);
+    JSValue arr = JS_NewArray(ctx);
+    if (JS_IsException(arr)) return JS_EXCEPTION;
+    JS_SetPropertyUint32(ctx, arr, 0, JS_NewUint32(ctx, (uint32_t)cs));
+    JS_SetPropertyUint32(ctx, arr, 1, JS_NewUint32(ctx, (uint32_t)ce));
+    return arr;
+}
+
+static JSValue js_widget_set_selection(JSContext* ctx, JSValueConst this_val,
+                                       int argc, JSValueConst* argv) {
+    QjsWidget* w = get_widget_obj(ctx, this_val);
+    if (!w) return JS_EXCEPTION;
+    ttui_window_t* win = require_widget_win(ctx, w);
+    if (!win) return JS_EXCEPTION;
+    if (argc < 2) return JS_ThrowTypeError(ctx, "set_selection erwartet (start, end)");
+    int64_t cs = 0, ce = 0;
+    if (JS_ToInt64(ctx, &cs, argv[0]) < 0 || JS_ToInt64(ctx, &ce, argv[1]) < 0) {
+        return JS_EXCEPTION;
+    }
+    if (w->kind != TTUI_INPUT && w->kind != TTUI_TEXTBOX && w->kind != TTUI_EDITOR) {
+        return qjs_throw_oserror(ctx, TTOS_ERR_INVAL);
+    }
+    size_t tlen = 0;
+    char* buf = alloc_widget_text(ctx, win, w, &tlen);
+    if (!buf) return JS_EXCEPTION;
+    size_t bs = utf8_cp_to_byte(buf, tlen, cs);
+    size_t be = utf8_cp_to_byte(buf, tlen, ce);
+    js_free(ctx, buf);
+    int64_t rc = ttui_set_selection(win, w->id, bs, be);
+    if (rc < 0) return qjs_throw_oserror(ctx, rc);
+    return JS_UNDEFINED;
+}
+
+/* ---- List methods (§7.31) ------------------------------------------------- */
+
+static JSValue js_widget_add_row(JSContext* ctx, JSValueConst this_val,
+                                 int argc, JSValueConst* argv) {
+    QjsWidget* w = get_widget_obj(ctx, this_val);
+    if (!w) return JS_EXCEPTION;
+    ttui_window_t* win = require_widget_win(ctx, w);
+    if (!win) return JS_EXCEPTION;
+    if (argc < 1) return JS_ThrowTypeError(ctx, "fehlendes Argument cells");
+    if (JS_IsArray(ctx, argv[0]) <= 0) {
+        return JS_ThrowTypeError(ctx, "cells muss ein Array sein");
+    }
+    int64_t data = 0;
+    if (argc >= 2 && !JS_IsUndefined(argv[1])) {
+        if (JS_ToInt64(ctx, &data, argv[1]) < 0) return JS_EXCEPTION;
+    }
+    JSValue len_v = JS_GetPropertyStr(ctx, argv[0], "length");
+    uint32_t cnt = 0;
+    if (JS_ToUint32(ctx, &cnt, len_v) < 0) {
+        JS_FreeValue(ctx, len_v);
+        return JS_EXCEPTION;
+    }
+    JS_FreeValue(ctx, len_v);
+    if (cnt > TTUI_LIST_MAX_COLS) cnt = TTUI_LIST_MAX_COLS;
+
+    const char* strs[TTUI_LIST_MAX_COLS];
+    for (uint32_t i = 0; i < TTUI_LIST_MAX_COLS; ++i) strs[i] = "";
+    const char* owned[TTUI_LIST_MAX_COLS];
+    for (uint32_t i = 0; i < TTUI_LIST_MAX_COLS; ++i) owned[i] = NULL;
+
+    for (uint32_t i = 0; i < cnt; ++i) {
+        JSValue elem = JS_GetPropertyUint32(ctx, argv[0], i);
+        if (JS_IsException(elem)) {
+            for (uint32_t j = 0; j < i; ++j) if (owned[j]) JS_FreeCString(ctx, owned[j]);
+            return JS_EXCEPTION;
+        }
+        const char* cs = JS_ToCString(ctx, elem);
+        JS_FreeValue(ctx, elem);
+        if (!cs) {
+            for (uint32_t j = 0; j < i; ++j) if (owned[j]) JS_FreeCString(ctx, owned[j]);
+            return JS_EXCEPTION;
+        }
+        owned[i] = cs;
+        strs[i] = cs;
+    }
+    int64_t row = ttui_list_add_row(win, w->id, strs, data);
+    for (uint32_t i = 0; i < cnt; ++i) {
+        if (owned[i]) JS_FreeCString(ctx, owned[i]);
+    }
+    if (row < 0) return qjs_throw_oserror(ctx, row);
+    return JS_NewInt64(ctx, row);
+}
+
+static JSValue js_widget_set_cell(JSContext* ctx, JSValueConst this_val,
+                                  int argc, JSValueConst* argv) {
+    QjsWidget* w = get_widget_obj(ctx, this_val);
+    if (!w) return JS_EXCEPTION;
+    ttui_window_t* win = require_widget_win(ctx, w);
+    if (!win) return JS_EXCEPTION;
+    if (argc < 3) return JS_ThrowTypeError(ctx, "set_cell erwartet (row, col, text)");
+    int32_t row = 0, col = 0;
+    if (JS_ToInt32(ctx, &row, argv[0]) < 0 || JS_ToInt32(ctx, &col, argv[1]) < 0) {
+        return JS_EXCEPTION;
+    }
+    const char* text = JS_ToCString(ctx, argv[2]);
+    if (!text) return JS_EXCEPTION;
+    int64_t rc = ttui_list_set_cell(win, w->id, row, col, text);
+    JS_FreeCString(ctx, text);
+    if (rc < 0) return qjs_throw_oserror(ctx, rc);
+    return JS_UNDEFINED;
+}
+
+static JSValue js_widget_get_cell(JSContext* ctx, JSValueConst this_val,
+                                  int argc, JSValueConst* argv) {
+    QjsWidget* w = get_widget_obj(ctx, this_val);
+    if (!w) return JS_EXCEPTION;
+    ttui_window_t* win = require_widget_win(ctx, w);
+    if (!win) return JS_EXCEPTION;
+    if (argc < 2) return JS_ThrowTypeError(ctx, "get_cell erwartet (row, col)");
+    int32_t row = 0, col = 0;
+    if (JS_ToInt32(ctx, &row, argv[0]) < 0 || JS_ToInt32(ctx, &col, argv[1]) < 0) {
+        return JS_EXCEPTION;
+    }
+    char buf[TTUI_CELL_MAX + 1];
+    int64_t len = ttui_list_get_cell(win, w->id, row, col, buf, sizeof(buf));
+    if (len < 0) return qjs_throw_oserror(ctx, len);
+    size_t actual = ((size_t)len < sizeof(buf)) ? (size_t)len : (sizeof(buf) - 1u);
+    return JS_NewStringLen(ctx, buf, actual);
+}
+
+static JSValue js_widget_get_data(JSContext* ctx, JSValueConst this_val,
+                                  int argc, JSValueConst* argv) {
+    QjsWidget* w = get_widget_obj(ctx, this_val);
+    if (!w) return JS_EXCEPTION;
+    ttui_window_t* win = require_widget_win(ctx, w);
+    if (!win) return JS_EXCEPTION;
+    if (argc < 1) return JS_ThrowTypeError(ctx, "fehlendes Argument row");
+    int32_t row = 0;
+    if (JS_ToInt32(ctx, &row, argv[0]) < 0) return JS_EXCEPTION;
+    int64_t out = 0;
+    int64_t rc = ttui_list_get_data(win, w->id, row, &out);
+    if (rc < 0) return qjs_throw_oserror(ctx, rc);
+    return JS_NewInt64(ctx, out);
+}
+
+static JSValue js_widget_remove_row(JSContext* ctx, JSValueConst this_val,
+                                    int argc, JSValueConst* argv) {
+    QjsWidget* w = get_widget_obj(ctx, this_val);
+    if (!w) return JS_EXCEPTION;
+    ttui_window_t* win = require_widget_win(ctx, w);
+    if (!win) return JS_EXCEPTION;
+    if (argc < 1) return JS_ThrowTypeError(ctx, "fehlendes Argument row");
+    int32_t row = 0;
+    if (JS_ToInt32(ctx, &row, argv[0]) < 0) return JS_EXCEPTION;
+    int64_t rc = ttui_list_remove_row(win, w->id, row);
+    if (rc < 0) return qjs_throw_oserror(ctx, rc);
+    return JS_UNDEFINED;
+}
+
+static JSValue js_widget_count(JSContext* ctx, JSValueConst this_val,
+                               int argc, JSValueConst* argv) {
+    (void)argc; (void)argv;
+    QjsWidget* w = get_widget_obj(ctx, this_val);
+    if (!w) return JS_EXCEPTION;
+    ttui_window_t* win = require_widget_win(ctx, w);
+    if (!win) return JS_EXCEPTION;
+    int64_t c = ttui_list_count(win, w->id);
+    if (c < 0) return qjs_throw_oserror(ctx, c);
+    return JS_NewInt64(ctx, c);
+}
+
+static JSValue js_widget_selected(JSContext* ctx, JSValueConst this_val,
+                                  int argc, JSValueConst* argv) {
+    (void)argc; (void)argv;
+    QjsWidget* w = get_widget_obj(ctx, this_val);
+    if (!w) return JS_EXCEPTION;
+    ttui_window_t* win = require_widget_win(ctx, w);
+    if (!win) return JS_EXCEPTION;
+    int64_t r = ttui_list_selected(win, w->id);
+    if (r == TTOS_ERR_NOENT) return JS_NewInt32(ctx, -1);
+    if (r < 0) return qjs_throw_oserror(ctx, r);
+    return JS_NewInt64(ctx, r);
+}
+
+static JSValue js_widget_select(JSContext* ctx, JSValueConst this_val,
+                                int argc, JSValueConst* argv) {
+    QjsWidget* w = get_widget_obj(ctx, this_val);
+    if (!w) return JS_EXCEPTION;
+    ttui_window_t* win = require_widget_win(ctx, w);
+    if (!win) return JS_EXCEPTION;
+    if (argc < 1) return JS_ThrowTypeError(ctx, "fehlendes Argument row");
+    int32_t row = -1;
+    if (JS_ToInt32(ctx, &row, argv[0]) < 0) return JS_EXCEPTION;
+    int64_t rc = ttui_list_select(win, w->id, row);
+    if (rc < 0) return qjs_throw_oserror(ctx, rc);
+    return JS_UNDEFINED;
+}
+
+static JSValue js_widget_sort(JSContext* ctx, JSValueConst this_val,
+                              int argc, JSValueConst* argv) {
+    QjsWidget* w = get_widget_obj(ctx, this_val);
+    if (!w) return JS_EXCEPTION;
+    ttui_window_t* win = require_widget_win(ctx, w);
+    if (!win) return JS_EXCEPTION;
+    if (argc < 1) return JS_ThrowTypeError(ctx, "fehlendes Argument col");
+    int32_t col = 0;
+    if (JS_ToInt32(ctx, &col, argv[0]) < 0) return JS_EXCEPTION;
+    bool asc = true;
+    if (argc >= 2 && !JS_IsUndefined(argv[1])) {
+        asc = JS_ToBool(ctx, argv[1]) != 0;
+    }
+    int64_t rc = ttui_list_sort(win, w->id, col, asc);
+    if (rc < 0) return qjs_throw_oserror(ctx, rc);
+    return JS_UNDEFINED;
+}
+
+static JSValue js_widget_on_select(JSContext* ctx, JSValueConst this_val,
+                                   int argc, JSValueConst* argv) {
+    QjsWidget* w = get_widget_obj(ctx, this_val);
+    if (!w) return JS_EXCEPTION;
+    ttui_window_t* win = require_widget_win(ctx, w);
+    if (!win) return JS_EXCEPTION;
+    if (w->kind != TTUI_LIST) return qjs_throw_oserror(ctx, TTOS_ERR_INVAL);
+    if (argc < 1) return JS_ThrowTypeError(ctx, "fehlendes Argument fn");
+    JSValue cb = JS_UNDEFINED;
+    if (arg_to_opt_callback(ctx, argv[0], &cb) < 0) return JS_EXCEPTION;
+    JS_FreeValue(ctx, w->callback);
+    w->callback = cb;
+    return JS_UNDEFINED;
+}
+
+static JSValue js_widget_on_activate(JSContext* ctx, JSValueConst this_val,
+                                     int argc, JSValueConst* argv) {
+    QjsWidget* w = get_widget_obj(ctx, this_val);
+    if (!w) return JS_EXCEPTION;
+    ttui_window_t* win = require_widget_win(ctx, w);
+    if (!win) return JS_EXCEPTION;
+    if (w->kind != TTUI_LIST) return qjs_throw_oserror(ctx, TTOS_ERR_INVAL);
+    if (argc < 1) return JS_ThrowTypeError(ctx, "fehlendes Argument fn");
+    JSValue cb = JS_UNDEFINED;
+    if (arg_to_opt_callback(ctx, argv[0], &cb) < 0) return JS_EXCEPTION;
+    JS_FreeValue(ctx, w->callback2);
+    w->callback2 = cb;
+    return JS_UNDEFINED;
+}
+
+static JSValue js_widget_on_context(JSContext* ctx, JSValueConst this_val,
+                                    int argc, JSValueConst* argv) {
+    QjsWidget* w = get_widget_obj(ctx, this_val);
+    if (!w) return JS_EXCEPTION;
+    ttui_window_t* win = require_widget_win(ctx, w);
+    if (!win) return JS_EXCEPTION;
+    if (w->kind != TTUI_LIST) return qjs_throw_oserror(ctx, TTOS_ERR_INVAL);
+    if (argc < 1) return JS_ThrowTypeError(ctx, "fehlendes Argument fn");
+    JSValue cb = JS_UNDEFINED;
+    if (arg_to_opt_callback(ctx, argv[0], &cb) < 0) return JS_EXCEPTION;
+    int64_t rc = ttui_list_on_context(win, w->id, JS_IsUndefined(cb) ? NULL : cb_list_context, w);
+    if (rc < 0) {
+        JS_FreeValue(ctx, cb);
+        return qjs_throw_oserror(ctx, rc);
+    }
+    JS_FreeValue(ctx, w->callback3);
+    w->callback3 = cb;
+    return JS_UNDEFINED;
+}
+
+/* ---- Scroll methods (§7.31) ----------------------------------------------- */
+
+static JSValue js_widget_set_content(JSContext* ctx, JSValueConst this_val,
+                                     int argc, JSValueConst* argv) {
+    QjsWidget* w = get_widget_obj(ctx, this_val);
+    if (!w) return JS_EXCEPTION;
+    ttui_window_t* win = require_widget_win(ctx, w);
+    if (!win) return JS_EXCEPTION;
+    if (argc < 1) return JS_ThrowTypeError(ctx, "fehlendes Argument height");
+    int32_t h = 0;
+    if (JS_ToInt32(ctx, &h, argv[0]) < 0) return JS_EXCEPTION;
+    int64_t rc = ttui_scroll_set_content(win, w->id, h);
+    if (rc < 0) return qjs_throw_oserror(ctx, rc);
+    return JS_UNDEFINED;
+}
+
+static JSValue js_widget_scroll_to(JSContext* ctx, JSValueConst this_val,
+                                   int argc, JSValueConst* argv) {
+    QjsWidget* w = get_widget_obj(ctx, this_val);
+    if (!w) return JS_EXCEPTION;
+    ttui_window_t* win = require_widget_win(ctx, w);
+    if (!win) return JS_EXCEPTION;
+    if (argc < 1) return JS_ThrowTypeError(ctx, "fehlendes Argument offset");
+    int32_t off = 0;
+    if (JS_ToInt32(ctx, &off, argv[0]) < 0) return JS_EXCEPTION;
+    int64_t rc = ttui_scroll_to(win, w->id, off);
+    if (rc < 0) return qjs_throw_oserror(ctx, rc);
+    return JS_UNDEFINED;
+}
+
+/* ---- Editor methods (§7.31) ----------------------------------------------- */
+
+static JSValue js_widget_insert(JSContext* ctx, JSValueConst this_val,
+                                int argc, JSValueConst* argv) {
+    QjsWidget* w = get_widget_obj(ctx, this_val);
+    if (!w) return JS_EXCEPTION;
+    ttui_window_t* win = require_widget_win(ctx, w);
+    if (!win) return JS_EXCEPTION;
+    if (argc < 1) return JS_ThrowTypeError(ctx, "fehlendes Argument text");
+    size_t len = 0;
+    const char* s = JS_ToCStringLen(ctx, &len, argv[0]);
+    if (!s) return JS_EXCEPTION;
+    int64_t rc = ttui_editor_insert(win, w->id, s, len);
+    JS_FreeCString(ctx, s);
+    if (rc < 0) return qjs_throw_oserror(ctx, rc);
+    return JS_UNDEFINED;
+}
+
+static JSValue js_widget_cursor(JSContext* ctx, JSValueConst this_val,
+                                int argc, JSValueConst* argv) {
+    (void)argc; (void)argv;
+    QjsWidget* w = get_widget_obj(ctx, this_val);
+    if (!w) return JS_EXCEPTION;
+    ttui_window_t* win = require_widget_win(ctx, w);
+    if (!win) return JS_EXCEPTION;
+    int32_t line = 0, col = 0;
+    int64_t rc = ttui_editor_get_cursor(win, w->id, &line, &col);
+    if (rc < 0) return qjs_throw_oserror(ctx, rc);
+    JSValue arr = JS_NewArray(ctx);
+    if (JS_IsException(arr)) return JS_EXCEPTION;
+    JS_SetPropertyUint32(ctx, arr, 0, JS_NewInt32(ctx, line));
+    JS_SetPropertyUint32(ctx, arr, 1, JS_NewInt32(ctx, col));
+    return arr;
+}
+
+static JSValue js_widget_set_cursor(JSContext* ctx, JSValueConst this_val,
+                                    int argc, JSValueConst* argv) {
+    QjsWidget* w = get_widget_obj(ctx, this_val);
+    if (!w) return JS_EXCEPTION;
+    ttui_window_t* win = require_widget_win(ctx, w);
+    if (!win) return JS_EXCEPTION;
+    if (argc < 2) return JS_ThrowTypeError(ctx, "set_cursor erwartet (line, col)");
+    int32_t line = 0, col = 0;
+    if (JS_ToInt32(ctx, &line, argv[0]) < 0 || JS_ToInt32(ctx, &col, argv[1]) < 0) {
+        return JS_EXCEPTION;
+    }
+    int64_t rc = ttui_editor_set_cursor(win, w->id, line, col);
+    if (rc < 0) return qjs_throw_oserror(ctx, rc);
+    return JS_UNDEFINED;
+}
+
+static JSValue js_widget_line_count(JSContext* ctx, JSValueConst this_val,
+                                    int argc, JSValueConst* argv) {
+    (void)argc; (void)argv;
+    QjsWidget* w = get_widget_obj(ctx, this_val);
+    if (!w) return JS_EXCEPTION;
+    ttui_window_t* win = require_widget_win(ctx, w);
+    if (!win) return JS_EXCEPTION;
+    int64_t c = ttui_editor_line_count(win, w->id);
+    if (c < 0) return qjs_throw_oserror(ctx, c);
+    return JS_NewInt64(ctx, c);
+}
+
+static JSValue js_widget_set_language(JSContext* ctx, JSValueConst this_val,
+                                      int argc, JSValueConst* argv) {
+    QjsWidget* w = get_widget_obj(ctx, this_val);
+    if (!w) return JS_EXCEPTION;
+    ttui_window_t* win = require_widget_win(ctx, w);
+    if (!win) return JS_EXCEPTION;
+    if (argc < 1) return JS_ThrowTypeError(ctx, "fehlendes Argument lang");
+    int32_t lang = 0;
+    if (JS_ToInt32(ctx, &lang, argv[0]) < 0) return JS_EXCEPTION;
+    int64_t rc = ttui_editor_set_language(win, w->id, (uint32_t)lang);
+    if (rc < 0) return qjs_throw_oserror(ctx, rc);
+    return JS_UNDEFINED;
+}
+
+static JSValue js_widget_set_flags(JSContext* ctx, JSValueConst this_val,
+                                   int argc, JSValueConst* argv) {
+    QjsWidget* w = get_widget_obj(ctx, this_val);
+    if (!w) return JS_EXCEPTION;
+    ttui_window_t* win = require_widget_win(ctx, w);
+    if (!win) return JS_EXCEPTION;
+    if (argc < 1) return JS_ThrowTypeError(ctx, "fehlendes Argument flags");
+    int32_t flags = 0;
+    if (JS_ToInt32(ctx, &flags, argv[0]) < 0) return JS_EXCEPTION;
+    int64_t rc = ttui_editor_set_flags(win, w->id, (uint32_t)flags);
+    if (rc < 0) return qjs_throw_oserror(ctx, rc);
+    return JS_UNDEFINED;
+}
+
+static JSValue js_widget_modified(JSContext* ctx, JSValueConst this_val,
+                                  int argc, JSValueConst* argv) {
+    (void)argc; (void)argv;
+    QjsWidget* w = get_widget_obj(ctx, this_val);
+    if (!w) return JS_EXCEPTION;
+    ttui_window_t* win = require_widget_win(ctx, w);
+    if (!win) return JS_EXCEPTION;
+    int64_t m = ttui_editor_modified(win, w->id);
+    if (m < 0) return qjs_throw_oserror(ctx, m);
+    return JS_NewBool(ctx, m != 0);
+}
+
+static JSValue js_widget_set_modified(JSContext* ctx, JSValueConst this_val,
+                                      int argc, JSValueConst* argv) {
+    QjsWidget* w = get_widget_obj(ctx, this_val);
+    if (!w) return JS_EXCEPTION;
+    ttui_window_t* win = require_widget_win(ctx, w);
+    if (!win) return JS_EXCEPTION;
+    if (argc < 1) return JS_ThrowTypeError(ctx, "fehlendes Argument modified");
+    bool m = JS_ToBool(ctx, argv[0]) != 0;
+    int64_t rc = ttui_editor_set_modified(win, w->id, m);
+    if (rc < 0) return qjs_throw_oserror(ctx, rc);
+    return JS_UNDEFINED;
+}
+
+static JSValue js_widget_scroll_to_end(JSContext* ctx, JSValueConst this_val,
+                                       int argc, JSValueConst* argv) {
+    (void)argc; (void)argv;
+    QjsWidget* w = get_widget_obj(ctx, this_val);
+    if (!w) return JS_EXCEPTION;
+    ttui_window_t* win = require_widget_win(ctx, w);
+    if (!win) return JS_EXCEPTION;
+    int64_t rc = ttui_editor_scroll_to_end(win, w->id);
+    if (rc < 0) return qjs_throw_oserror(ctx, rc);
+    return JS_UNDEFINED;
+}
+
 static const JSCFunctionListEntry g_widget_proto_funcs[] = {
-    JS_CFUNC_DEF("set_text",  1, js_widget_set_text),
-    JS_CFUNC_DEF("get_text",  0, js_widget_get_text),
-    JS_CFUNC_DEF("append",    1, js_widget_append),
-    JS_CFUNC_DEF("clear",     0, js_widget_clear),
-    JS_CFUNC_DEF("set_value", 1, js_widget_set_value),
-    JS_CFUNC_DEF("get_value", 0, js_widget_get_value),
-    JS_CFUNC_DEF("show",      0, js_widget_show),
-    JS_CFUNC_DEF("hide",      0, js_widget_hide),
-    JS_CFUNC_DEF("enable",    0, js_widget_enable),
-    JS_CFUNC_DEF("disable",   0, js_widget_disable),
-    JS_CFUNC_DEF("focus",     0, js_widget_focus),
+    JS_CFUNC_DEF("set_text",      1, js_widget_set_text),
+    JS_CFUNC_DEF("get_text",      0, js_widget_get_text),
+    JS_CFUNC_DEF("append",        1, js_widget_append),
+    JS_CFUNC_DEF("clear",         0, js_widget_clear),
+    JS_CFUNC_DEF("set_value",     1, js_widget_set_value),
+    JS_CFUNC_DEF("get_value",     0, js_widget_get_value),
+    JS_CFUNC_DEF("show",          0, js_widget_show),
+    JS_CFUNC_DEF("hide",          0, js_widget_hide),
+    JS_CFUNC_DEF("enable",        0, js_widget_enable),
+    JS_CFUNC_DEF("disable",       0, js_widget_disable),
+    JS_CFUNC_DEF("focus",         0, js_widget_focus),
+    JS_CFUNC_DEF("copy",          0, js_widget_copy),
+    JS_CFUNC_DEF("cut",           0, js_widget_cut),
+    JS_CFUNC_DEF("paste",         0, js_widget_paste),
+    /* Rev 10 (§7.31) */
+    JS_CFUNC_DEF("set_rect",      4, js_widget_set_rect),
+    JS_CFUNC_DEF("set_anchor",    1, js_widget_set_anchor),
+    JS_CFUNC_DEF("set_parent",    2, js_widget_set_parent),
+    JS_CFUNC_DEF("get_selection", 0, js_widget_get_selection),
+    JS_CFUNC_DEF("set_selection", 2, js_widget_set_selection),
+    JS_CFUNC_DEF("add_row",       2, js_widget_add_row),
+    JS_CFUNC_DEF("set_cell",      3, js_widget_set_cell),
+    JS_CFUNC_DEF("get_cell",      2, js_widget_get_cell),
+    JS_CFUNC_DEF("get_data",      1, js_widget_get_data),
+    JS_CFUNC_DEF("remove_row",    1, js_widget_remove_row),
+    JS_CFUNC_DEF("count",         0, js_widget_count),
+    JS_CFUNC_DEF("selected",      0, js_widget_selected),
+    JS_CFUNC_DEF("select",        1, js_widget_select),
+    JS_CFUNC_DEF("sort",          2, js_widget_sort),
+    JS_CFUNC_DEF("on_select",     1, js_widget_on_select),
+    JS_CFUNC_DEF("on_activate",   1, js_widget_on_activate),
+    JS_CFUNC_DEF("on_context",    1, js_widget_on_context),
+    JS_CFUNC_DEF("set_content",   1, js_widget_set_content),
+    JS_CFUNC_DEF("scroll_to",     1, js_widget_scroll_to),
+    JS_CFUNC_DEF("insert",        1, js_widget_insert),
+    JS_CFUNC_DEF("cursor",        0, js_widget_cursor),
+    JS_CFUNC_DEF("set_cursor",    2, js_widget_set_cursor),
+    JS_CFUNC_DEF("line_count",    0, js_widget_line_count),
+    JS_CFUNC_DEF("set_language",  1, js_widget_set_language),
+    JS_CFUNC_DEF("set_flags",     1, js_widget_set_flags),
+    JS_CFUNC_DEF("modified",      0, js_widget_modified),
+    JS_CFUNC_DEF("set_modified",  1, js_widget_set_modified),
+    JS_CFUNC_DEF("scroll_to_end", 0, js_widget_scroll_to_end),
 };
 
 /* ---- Canvas methods (extends Widget) -------------------------------------- */
@@ -1127,6 +1962,8 @@ static JSValue create_js_widget(JSContext* ctx, JSValueConst win_val, QjsWindow*
     w->id         = 0;
     w->kind       = kind;
     w->callback   = cb_owned;
+    w->callback2  = JS_UNDEFINED;
+    w->callback3  = JS_UNDEFINED;
     JS_SetOpaque(obj, w);
     if (out_w) {
         *out_w = w;
@@ -1570,6 +2407,485 @@ static JSValue js_win_on_close(JSContext* ctx, JSValueConst this_val,
     return JS_UNDEFINED;
 }
 
+/* ---- Rev 10 Window methods (§7.31) ---------------------------------------- */
+
+static int read_str_array(JSContext* ctx, JSValueConst arr, int32_t max_items,
+                          const char** out_strs, int32_t* out_count) {
+    if (JS_IsArray(ctx, arr) <= 0) {
+        JS_ThrowTypeError(ctx, "Array erwartet");
+        return -1;
+    }
+    JSValue len_v = JS_GetPropertyStr(ctx, arr, "length");
+    uint32_t cnt = 0;
+    if (JS_ToUint32(ctx, &cnt, len_v) < 0) {
+        JS_FreeValue(ctx, len_v);
+        return -1;
+    }
+    JS_FreeValue(ctx, len_v);
+    if ((int32_t)cnt > max_items) {
+        qjs_throw_oserror(ctx, TTOS_ERR_INVAL);
+        return -1;
+    }
+    for (uint32_t i = 0; i < cnt; ++i) {
+        JSValue elem = JS_GetPropertyUint32(ctx, arr, i);
+        if (JS_IsException(elem)) {
+            for (uint32_t j = 0; j < i; ++j) JS_FreeCString(ctx, out_strs[j]);
+            return -1;
+        }
+        const char* s = JS_ToCString(ctx, elem);
+        JS_FreeValue(ctx, elem);
+        if (!s) {
+            for (uint32_t j = 0; j < i; ++j) JS_FreeCString(ctx, out_strs[j]);
+            return -1;
+        }
+        out_strs[i] = s;
+    }
+    *out_count = (int32_t)cnt;
+    return 0;
+}
+
+static void free_str_array(JSContext* ctx, const char** strs, int32_t count) {
+    for (int32_t i = 0; i < count; ++i) {
+        JS_FreeCString(ctx, strs[i]);
+    }
+}
+
+static JSValue js_win_on_resize(JSContext* ctx, JSValueConst this_val,
+                                int argc, JSValueConst* argv) {
+    QjsWindow*     pw  = NULL;
+    ttui_window_t* win = require_window(ctx, this_val, &pw);
+    if (!win) return JS_EXCEPTION;
+    if (argc < 1) return JS_ThrowTypeError(ctx, "fehlendes Argument cb");
+    JSValue new_cb = JS_UNDEFINED;
+    if (arg_to_opt_callback(ctx, argv[0], &new_cb) < 0) return JS_EXCEPTION;
+    int64_t rc = ttui_on_resize(win, JS_IsUndefined(new_cb) ? NULL : cb_window_resize, pw);
+    if (rc < 0) {
+        JS_FreeValue(ctx, new_cb);
+        return qjs_throw_oserror(ctx, rc);
+    }
+    JS_FreeValue(ctx, pw->on_resize_cb);
+    pw->on_resize_cb = new_cb;
+    return JS_UNDEFINED;
+}
+
+static JSValue js_win_add_list(JSContext* ctx, JSValueConst this_val,
+                               int argc, JSValueConst* argv) {
+    QjsWindow*     pw  = NULL;
+    ttui_window_t* win = require_window(ctx, this_val, &pw);
+    if (!win) return JS_EXCEPTION;
+    if (argc < 4) return JS_ThrowTypeError(ctx, "add_list erwartet (x, y, w, h, columns?)");
+    int32_t x = 0, y = 0, wpx = 0, hpx = 0;
+    if (JS_ToInt32(ctx, &x, argv[0]) < 0 || JS_ToInt32(ctx, &y, argv[1]) < 0 ||
+        JS_ToInt32(ctx, &wpx, argv[2]) < 0 || JS_ToInt32(ctx, &hpx, argv[3]) < 0) {
+        return JS_EXCEPTION;
+    }
+
+    QjsWidget* w = NULL;
+    JSValue obj = create_js_widget(ctx, this_val, pw, g_widget_class_id,
+                                   TTUI_LIST, JS_UNDEFINED, &w);
+    if (JS_IsException(obj)) return JS_EXCEPTION;
+
+    ttui_id_t id = ttui_add_list(win, x, y, wpx, hpx, cb_list_select, cb_list_activate, w);
+    if (id < 0) {
+        JS_FreeValue(ctx, obj);
+        return qjs_throw_oserror(ctx, id);
+    }
+    w->id = id;
+
+    if (argc >= 5 && !JS_IsUndefined(argv[4]) && !JS_IsNull(argv[4])) {
+        if (JS_IsArray(ctx, argv[4]) <= 0) {
+            JS_FreeValue(ctx, obj);
+            return JS_ThrowTypeError(ctx, "columns muss ein Array sein");
+        }
+        JSValue len_v = JS_GetPropertyStr(ctx, argv[4], "length");
+        uint32_t cnt = 0;
+        if (JS_ToUint32(ctx, &cnt, len_v) < 0) {
+            JS_FreeValue(ctx, len_v);
+            JS_FreeValue(ctx, obj);
+            return JS_EXCEPTION;
+        }
+        JS_FreeValue(ctx, len_v);
+        if (cnt > TTUI_LIST_MAX_COLS) {
+            JS_FreeValue(ctx, obj);
+            return qjs_throw_oserror(ctx, TTOS_ERR_INVAL);
+        }
+        if (cnt > 0) {
+            const char* titles[TTUI_LIST_MAX_COLS];
+            int32_t     widths[TTUI_LIST_MAX_COLS];
+            for (uint32_t i = 0; i < cnt; ++i) {
+                JSValue pair = JS_GetPropertyUint32(ctx, argv[4], i);
+                if (JS_IsException(pair) || JS_IsArray(ctx, pair) <= 0) {
+                    JS_FreeValue(ctx, pair);
+                    for (uint32_t j = 0; j < i; ++j) JS_FreeCString(ctx, titles[j]);
+                    JS_FreeValue(ctx, obj);
+                    return JS_ThrowTypeError(ctx, "Spalte muss [titel, breite] sein");
+                }
+                JSValue tv = JS_GetPropertyUint32(ctx, pair, 0);
+                JSValue wv = JS_GetPropertyUint32(ctx, pair, 1);
+                JS_FreeValue(ctx, pair);
+                const char* ts = JS_ToCString(ctx, tv);
+                int32_t cw = 0;
+                int werr = JS_ToInt32(ctx, &cw, wv);
+                JS_FreeValue(ctx, tv);
+                JS_FreeValue(ctx, wv);
+                if (!ts || werr < 0) {
+                    if (ts) JS_FreeCString(ctx, ts);
+                    for (uint32_t j = 0; j < i; ++j) JS_FreeCString(ctx, titles[j]);
+                    JS_FreeValue(ctx, obj);
+                    return JS_EXCEPTION;
+                }
+                titles[i] = ts;
+                widths[i] = cw;
+            }
+            int64_t rc = ttui_list_set_columns(win, id, titles, widths, (int32_t)cnt);
+            for (uint32_t i = 0; i < cnt; ++i) JS_FreeCString(ctx, titles[i]);
+            if (rc < 0) {
+                JS_FreeValue(ctx, obj);
+                return qjs_throw_oserror(ctx, rc);
+            }
+        }
+    }
+
+    if (window_attach_widget(ctx, pw, obj) < 0) {
+        JS_FreeValue(ctx, obj);
+        return JS_EXCEPTION;
+    }
+    return obj;
+}
+
+static JSValue js_win_add_tabs(JSContext* ctx, JSValueConst this_val,
+                               int argc, JSValueConst* argv) {
+    QjsWindow*     pw  = NULL;
+    ttui_window_t* win = require_window(ctx, this_val, &pw);
+    if (!win) return JS_EXCEPTION;
+    if (argc < 5) return JS_ThrowTypeError(ctx, "add_tabs erwartet (x, y, w, h, labels, on_change?)");
+    int32_t x = 0, y = 0, wpx = 0, hpx = 0;
+    if (JS_ToInt32(ctx, &x, argv[0]) < 0 || JS_ToInt32(ctx, &y, argv[1]) < 0 ||
+        JS_ToInt32(ctx, &wpx, argv[2]) < 0 || JS_ToInt32(ctx, &hpx, argv[3]) < 0) {
+        return JS_EXCEPTION;
+    }
+    const char* labels[TTUI_TABS_MAX];
+    int32_t count = 0;
+    if (read_str_array(ctx, argv[4], TTUI_TABS_MAX, labels, &count) < 0) {
+        return JS_EXCEPTION;
+    }
+    JSValue cb = JS_UNDEFINED;
+    if (argc >= 6 && arg_to_opt_callback(ctx, argv[5], &cb) < 0) {
+        free_str_array(ctx, labels, count);
+        return JS_EXCEPTION;
+    }
+
+    QjsWidget* w = NULL;
+    JSValue obj = create_js_widget(ctx, this_val, pw, g_widget_class_id,
+                                   TTUI_TABS, cb, &w);
+    if (JS_IsException(obj)) {
+        free_str_array(ctx, labels, count);
+        return JS_EXCEPTION;
+    }
+    ttui_id_t id = ttui_add_tabs(win, x, y, wpx, hpx, labels, count,
+                                 JS_IsUndefined(w->callback) ? NULL : cb_tabs_change, w);
+    free_str_array(ctx, labels, count);
+    if (id < 0) {
+        JS_FreeValue(ctx, obj);
+        return qjs_throw_oserror(ctx, id);
+    }
+    w->id = id;
+    if (window_attach_widget(ctx, pw, obj) < 0) {
+        JS_FreeValue(ctx, obj);
+        return JS_EXCEPTION;
+    }
+    return obj;
+}
+
+static JSValue js_win_add_scroll(JSContext* ctx, JSValueConst this_val,
+                                 int argc, JSValueConst* argv) {
+    QjsWindow*     pw  = NULL;
+    ttui_window_t* win = require_window(ctx, this_val, &pw);
+    if (!win) return JS_EXCEPTION;
+    if (argc < 4) return JS_ThrowTypeError(ctx, "add_scroll erwartet (x, y, w, h)");
+    int32_t x = 0, y = 0, wpx = 0, hpx = 0;
+    if (JS_ToInt32(ctx, &x, argv[0]) < 0 || JS_ToInt32(ctx, &y, argv[1]) < 0 ||
+        JS_ToInt32(ctx, &wpx, argv[2]) < 0 || JS_ToInt32(ctx, &hpx, argv[3]) < 0) {
+        return JS_EXCEPTION;
+    }
+    ttui_id_t id = ttui_add_scroll(win, x, y, wpx, hpx);
+    if (id < 0) return qjs_throw_oserror(ctx, id);
+    QjsWidget* w = NULL;
+    JSValue obj = create_js_widget(ctx, this_val, pw, g_widget_class_id,
+                                   TTUI_SCROLL, JS_UNDEFINED, &w);
+    if (JS_IsException(obj)) return JS_EXCEPTION;
+    w->id = id;
+    if (window_attach_widget(ctx, pw, obj) < 0) {
+        JS_FreeValue(ctx, obj);
+        return JS_EXCEPTION;
+    }
+    return obj;
+}
+
+static JSValue js_win_add_menu_button(JSContext* ctx, JSValueConst this_val,
+                                      int argc, JSValueConst* argv) {
+    QjsWindow*     pw  = NULL;
+    ttui_window_t* win = require_window(ctx, this_val, &pw);
+    if (!win) return JS_EXCEPTION;
+    if (argc < 6) return JS_ThrowTypeError(ctx, "add_menu_button erwartet (text, x, y, w, items, on_pick)");
+    const char* text = JS_ToCString(ctx, argv[0]);
+    if (!text) return JS_EXCEPTION;
+    int32_t x = 0, y = 0, wpx = 0;
+    if (JS_ToInt32(ctx, &x, argv[1]) < 0 || JS_ToInt32(ctx, &y, argv[2]) < 0 ||
+        JS_ToInt32(ctx, &wpx, argv[3]) < 0) {
+        JS_FreeCString(ctx, text);
+        return JS_EXCEPTION;
+    }
+    const char* items[TTUI_MENU_MAX_ITEMS];
+    int32_t count = 0;
+    if (read_str_array(ctx, argv[4], TTUI_MENU_MAX_ITEMS, items, &count) < 0) {
+        JS_FreeCString(ctx, text);
+        return JS_EXCEPTION;
+    }
+    JSValue cb = JS_UNDEFINED;
+    if (arg_to_opt_callback(ctx, argv[5], &cb) < 0) {
+        free_str_array(ctx, items, count);
+        JS_FreeCString(ctx, text);
+        return JS_EXCEPTION;
+    }
+    QjsWidget* w = NULL;
+    JSValue obj = create_js_widget(ctx, this_val, pw, g_widget_class_id,
+                                   TTUI_MENU_BUTTON, cb, &w);
+    if (JS_IsException(obj)) {
+        free_str_array(ctx, items, count);
+        JS_FreeCString(ctx, text);
+        return JS_EXCEPTION;
+    }
+    ttui_id_t id = ttui_add_menu_button(win, text, x, y, wpx, items, count,
+                                        JS_IsUndefined(w->callback) ? NULL : cb_menu_btn_pick, w);
+    free_str_array(ctx, items, count);
+    JS_FreeCString(ctx, text);
+    if (id < 0) {
+        JS_FreeValue(ctx, obj);
+        return qjs_throw_oserror(ctx, id);
+    }
+    w->id = id;
+    if (window_attach_widget(ctx, pw, obj) < 0) {
+        JS_FreeValue(ctx, obj);
+        return JS_EXCEPTION;
+    }
+    return obj;
+}
+
+static JSValue js_win_add_editor(JSContext* ctx, JSValueConst this_val,
+                                 int argc, JSValueConst* argv) {
+    QjsWindow*     pw  = NULL;
+    ttui_window_t* win = require_window(ctx, this_val, &pw);
+    if (!win) return JS_EXCEPTION;
+    if (argc < 4) return JS_ThrowTypeError(ctx, "add_editor erwartet (x, y, w, h, flags?, on_change?)");
+    int32_t x = 0, y = 0, wpx = 0, hpx = 0, flags = 0;
+    if (JS_ToInt32(ctx, &x, argv[0]) < 0 || JS_ToInt32(ctx, &y, argv[1]) < 0 ||
+        JS_ToInt32(ctx, &wpx, argv[2]) < 0 || JS_ToInt32(ctx, &hpx, argv[3]) < 0) {
+        return JS_EXCEPTION;
+    }
+    if (argc >= 5 && !JS_IsUndefined(argv[4])) {
+        if (JS_ToInt32(ctx, &flags, argv[4]) < 0) return JS_EXCEPTION;
+    }
+    JSValue cb = JS_UNDEFINED;
+    if (argc >= 6 && arg_to_opt_callback(ctx, argv[5], &cb) < 0) {
+        return JS_EXCEPTION;
+    }
+    QjsWidget* w = NULL;
+    JSValue obj = create_js_widget(ctx, this_val, pw, g_widget_class_id,
+                                   TTUI_EDITOR, cb, &w);
+    if (JS_IsException(obj)) return JS_EXCEPTION;
+
+    ttui_id_t id = ttui_add_editor(win, x, y, wpx, hpx, (uint32_t)flags,
+                                   JS_IsUndefined(w->callback) ? NULL : cb_editor_change, w);
+    if (id < 0) {
+        JS_FreeValue(ctx, obj);
+        return qjs_throw_oserror(ctx, id);
+    }
+    w->id = id;
+    if (window_attach_widget(ctx, pw, obj) < 0) {
+        JS_FreeValue(ctx, obj);
+        return JS_EXCEPTION;
+    }
+    return obj;
+}
+
+static JSValue js_win_popup_menu(JSContext* ctx, JSValueConst this_val,
+                                 int argc, JSValueConst* argv) {
+    QjsWindow*     pw  = NULL;
+    ttui_window_t* win = require_window(ctx, this_val, &pw);
+    if (!win) return JS_EXCEPTION;
+    if (argc < 4) return JS_ThrowTypeError(ctx, "popup_menu erwartet (x, y, items, on_pick)");
+    int32_t x = 0, y = 0;
+    if (JS_ToInt32(ctx, &x, argv[0]) < 0 || JS_ToInt32(ctx, &y, argv[1]) < 0) {
+        return JS_EXCEPTION;
+    }
+    const char* items[TTUI_MENU_MAX_ITEMS];
+    int32_t count = 0;
+    if (read_str_array(ctx, argv[2], TTUI_MENU_MAX_ITEMS, items, &count) < 0) {
+        return JS_EXCEPTION;
+    }
+    JSValue cb = JS_UNDEFINED;
+    if (arg_to_opt_callback(ctx, argv[3], &cb) < 0) {
+        free_str_array(ctx, items, count);
+        return JS_EXCEPTION;
+    }
+    QjsOneShotCb* oc = oneshot_alloc(ctx, pw, cb);
+    if (!oc) {
+        free_str_array(ctx, items, count);
+        return JS_EXCEPTION;
+    }
+    int64_t rc = ttui_popup_menu(win, x, y, items, count, cb_oneshot_menu, oc);
+    free_str_array(ctx, items, count);
+    if (rc < 0) {
+        oneshot_unlink(oc);
+        JS_FreeValue(ctx, oc->cb);
+        js_free(ctx, oc);
+        return qjs_throw_oserror(ctx, rc);
+    }
+    return JS_UNDEFINED;
+}
+
+static JSValue js_win_file_dialog(JSContext* ctx, JSValueConst this_val,
+                                  int argc, JSValueConst* argv) {
+    QjsWindow*     pw  = NULL;
+    ttui_window_t* win = require_window(ctx, this_val, &pw);
+    if (!win) return JS_EXCEPTION;
+    if (argc < 5) return JS_ThrowTypeError(ctx, "file_dialog erwartet (mode, title, start_dir, extensions, on_done)");
+    int32_t mode = 0;
+    if (JS_ToInt32(ctx, &mode, argv[0]) < 0) return JS_EXCEPTION;
+    const char* title = JS_IsNull(argv[1]) || JS_IsUndefined(argv[1]) ? NULL : JS_ToCString(ctx, argv[1]);
+    if (!title && !JS_IsNull(argv[1]) && !JS_IsUndefined(argv[1])) return JS_EXCEPTION;
+    const char* start_dir = JS_IsNull(argv[2]) || JS_IsUndefined(argv[2]) ? NULL : JS_ToCString(ctx, argv[2]);
+    if (!start_dir && !JS_IsNull(argv[2]) && !JS_IsUndefined(argv[2])) {
+        if (title) JS_FreeCString(ctx, title);
+        return JS_EXCEPTION;
+    }
+    const char* exts = JS_IsNull(argv[3]) || JS_IsUndefined(argv[3]) ? NULL : JS_ToCString(ctx, argv[3]);
+    if (!exts && !JS_IsNull(argv[3]) && !JS_IsUndefined(argv[3])) {
+        if (title) JS_FreeCString(ctx, title);
+        if (start_dir) JS_FreeCString(ctx, start_dir);
+        return JS_EXCEPTION;
+    }
+    JSValue cb = JS_UNDEFINED;
+    if (arg_to_opt_callback(ctx, argv[4], &cb) < 0) {
+        if (title) JS_FreeCString(ctx, title);
+        if (start_dir) JS_FreeCString(ctx, start_dir);
+        if (exts) JS_FreeCString(ctx, exts);
+        return JS_EXCEPTION;
+    }
+    QjsOneShotCb* oc = oneshot_alloc(ctx, pw, cb);
+    if (!oc) {
+        if (title) JS_FreeCString(ctx, title);
+        if (start_dir) JS_FreeCString(ctx, start_dir);
+        if (exts) JS_FreeCString(ctx, exts);
+        return JS_EXCEPTION;
+    }
+    int64_t rc = ttui_file_dialog(win, (int)mode, title, start_dir, exts, cb_oneshot_text, oc);
+    if (title) JS_FreeCString(ctx, title);
+    if (start_dir) JS_FreeCString(ctx, start_dir);
+    if (exts) JS_FreeCString(ctx, exts);
+    if (rc < 0) {
+        oneshot_unlink(oc);
+        JS_FreeValue(ctx, oc->cb);
+        js_free(ctx, oc);
+        return qjs_throw_oserror(ctx, rc);
+    }
+    return JS_UNDEFINED;
+}
+
+static JSValue js_win_confirm(JSContext* ctx, JSValueConst this_val,
+                              int argc, JSValueConst* argv) {
+    QjsWindow*     pw  = NULL;
+    ttui_window_t* win = require_window(ctx, this_val, &pw);
+    if (!win) return JS_EXCEPTION;
+    if (argc < 4) return JS_ThrowTypeError(ctx, "confirm erwartet (title, text, buttons, on_done)");
+    const char* title = JS_IsNull(argv[0]) || JS_IsUndefined(argv[0]) ? NULL : JS_ToCString(ctx, argv[0]);
+    if (!title && !JS_IsNull(argv[0]) && !JS_IsUndefined(argv[0])) return JS_EXCEPTION;
+    const char* text = JS_IsNull(argv[1]) || JS_IsUndefined(argv[1]) ? NULL : JS_ToCString(ctx, argv[1]);
+    if (!text && !JS_IsNull(argv[1]) && !JS_IsUndefined(argv[1])) {
+        if (title) JS_FreeCString(ctx, title);
+        return JS_EXCEPTION;
+    }
+    const char* buttons[3];
+    int32_t count = 0;
+    if (read_str_array(ctx, argv[2], 3, buttons, &count) < 0) {
+        if (title) JS_FreeCString(ctx, title);
+        if (text) JS_FreeCString(ctx, text);
+        return JS_EXCEPTION;
+    }
+    JSValue cb = JS_UNDEFINED;
+    if (arg_to_opt_callback(ctx, argv[3], &cb) < 0) {
+        free_str_array(ctx, buttons, count);
+        if (title) JS_FreeCString(ctx, title);
+        if (text) JS_FreeCString(ctx, text);
+        return JS_EXCEPTION;
+    }
+    QjsOneShotCb* oc = oneshot_alloc(ctx, pw, cb);
+    if (!oc) {
+        free_str_array(ctx, buttons, count);
+        if (title) JS_FreeCString(ctx, title);
+        if (text) JS_FreeCString(ctx, text);
+        return JS_EXCEPTION;
+    }
+    int64_t rc = ttui_confirm(win, title, text, buttons, count, cb_oneshot_choice, oc);
+    free_str_array(ctx, buttons, count);
+    if (title) JS_FreeCString(ctx, title);
+    if (text) JS_FreeCString(ctx, text);
+    if (rc < 0) {
+        oneshot_unlink(oc);
+        JS_FreeValue(ctx, oc->cb);
+        js_free(ctx, oc);
+        return qjs_throw_oserror(ctx, rc);
+    }
+    return JS_UNDEFINED;
+}
+
+static JSValue js_win_input_dialog(JSContext* ctx, JSValueConst this_val,
+                                   int argc, JSValueConst* argv) {
+    QjsWindow*     pw  = NULL;
+    ttui_window_t* win = require_window(ctx, this_val, &pw);
+    if (!win) return JS_EXCEPTION;
+    if (argc < 4) return JS_ThrowTypeError(ctx, "input_dialog erwartet (title, label, initial, on_done)");
+    const char* title = JS_IsNull(argv[0]) || JS_IsUndefined(argv[0]) ? NULL : JS_ToCString(ctx, argv[0]);
+    if (!title && !JS_IsNull(argv[0]) && !JS_IsUndefined(argv[0])) return JS_EXCEPTION;
+    const char* label = JS_IsNull(argv[1]) || JS_IsUndefined(argv[1]) ? NULL : JS_ToCString(ctx, argv[1]);
+    if (!label && !JS_IsNull(argv[1]) && !JS_IsUndefined(argv[1])) {
+        if (title) JS_FreeCString(ctx, title);
+        return JS_EXCEPTION;
+    }
+    const char* initial = JS_IsNull(argv[2]) || JS_IsUndefined(argv[2]) ? NULL : JS_ToCString(ctx, argv[2]);
+    if (!initial && !JS_IsNull(argv[2]) && !JS_IsUndefined(argv[2])) {
+        if (title) JS_FreeCString(ctx, title);
+        if (label) JS_FreeCString(ctx, label);
+        return JS_EXCEPTION;
+    }
+    JSValue cb = JS_UNDEFINED;
+    if (arg_to_opt_callback(ctx, argv[3], &cb) < 0) {
+        if (title) JS_FreeCString(ctx, title);
+        if (label) JS_FreeCString(ctx, label);
+        if (initial) JS_FreeCString(ctx, initial);
+        return JS_EXCEPTION;
+    }
+    QjsOneShotCb* oc = oneshot_alloc(ctx, pw, cb);
+    if (!oc) {
+        if (title) JS_FreeCString(ctx, title);
+        if (label) JS_FreeCString(ctx, label);
+        if (initial) JS_FreeCString(ctx, initial);
+        return JS_EXCEPTION;
+    }
+    int64_t rc = ttui_input_dialog(win, title, label, initial, cb_oneshot_text, oc);
+    if (title) JS_FreeCString(ctx, title);
+    if (label) JS_FreeCString(ctx, label);
+    if (initial) JS_FreeCString(ctx, initial);
+    if (rc < 0) {
+        oneshot_unlink(oc);
+        JS_FreeValue(ctx, oc->cb);
+        js_free(ctx, oc);
+        return qjs_throw_oserror(ctx, rc);
+    }
+    return JS_UNDEFINED;
+}
+
 static JSValue js_win_every(JSContext* ctx, JSValueConst this_val,
                             int argc, JSValueConst* argv) {
     QjsWindow*     pw  = NULL;
@@ -1694,17 +3010,14 @@ static JSValue js_win_run(JSContext* ctx, JSValueConst this_val,
         return qjs_throw_oserror(ctx, TTOS_ERR_BADF);
     }
 
+    /* Spec rev 10 §7.32: drive qjs_loop_step so event sources (promise sockets)
+     * make progress while Window.run() is active. */
     while (pw->win && ttui_is_open(pw->win)) {
-        int64_t t       = qjs_next_timer_ms();
-        int64_t wait_ms = (t < 0) ? TTOS_POLL_INFINITE : t;
-        int64_t rc      = ttui_pump(wait_ms);
+        int step = qjs_loop_step(ctx, -1);
         prune_closed_windows();
-        if (rc < 0) {
-            return qjs_throw_oserror(ctx, rc);
+        if (step < 0) {
+            break;
         }
-        qjs_run_due_timers(ctx);
-        qjs_run_jobs(ctx);
-        prune_closed_windows();
     }
     return JS_UNDEFINED;
 }
@@ -1737,21 +3050,32 @@ static JSValue js_win_get_height(JSContext* ctx, JSValueConst this_val) {
 }
 
 static const JSCFunctionListEntry g_window_proto_funcs[] = {
-    JS_CFUNC_DEF("add_label",    3, js_win_add_label),
-    JS_CFUNC_DEF("add_button",   5, js_win_add_button),
-    JS_CFUNC_DEF("add_input",    5, js_win_add_input),
-    JS_CFUNC_DEF("add_checkbox", 4, js_win_add_checkbox),
-    JS_CFUNC_DEF("add_textbox",  4, js_win_add_textbox),
-    JS_CFUNC_DEF("add_progress", 3, js_win_add_progress),
-    JS_CFUNC_DEF("add_canvas",   5, js_win_add_canvas),
-    JS_CFUNC_DEF("on_key",       1, js_win_on_key),
-    JS_CFUNC_DEF("on_close",     1, js_win_on_close),
-    JS_CFUNC_DEF("every",        2, js_win_every),
-    JS_CFUNC_DEF("cancel",       1, js_win_cancel),
-    JS_CFUNC_DEF("set_title",    1, js_win_set_title),
-    JS_CFUNC_DEF("close",        0, js_win_close),
-    JS_CFUNC_DEF("run",          0, js_win_run),
-    JS_CFUNC_DEF("is_dark",      0, js_win_is_dark),
+    JS_CFUNC_DEF("add_label",       3, js_win_add_label),
+    JS_CFUNC_DEF("add_button",      5, js_win_add_button),
+    JS_CFUNC_DEF("add_input",       5, js_win_add_input),
+    JS_CFUNC_DEF("add_checkbox",    4, js_win_add_checkbox),
+    JS_CFUNC_DEF("add_textbox",     4, js_win_add_textbox),
+    JS_CFUNC_DEF("add_progress",    3, js_win_add_progress),
+    JS_CFUNC_DEF("add_canvas",      5, js_win_add_canvas),
+    /* Rev 10 (§7.31) */
+    JS_CFUNC_DEF("add_list",        5, js_win_add_list),
+    JS_CFUNC_DEF("add_tabs",        6, js_win_add_tabs),
+    JS_CFUNC_DEF("add_scroll",      4, js_win_add_scroll),
+    JS_CFUNC_DEF("add_menu_button", 6, js_win_add_menu_button),
+    JS_CFUNC_DEF("add_editor",      6, js_win_add_editor),
+    JS_CFUNC_DEF("popup_menu",      4, js_win_popup_menu),
+    JS_CFUNC_DEF("file_dialog",     5, js_win_file_dialog),
+    JS_CFUNC_DEF("confirm",         4, js_win_confirm),
+    JS_CFUNC_DEF("input_dialog",    4, js_win_input_dialog),
+    JS_CFUNC_DEF("on_key",          1, js_win_on_key),
+    JS_CFUNC_DEF("on_close",        1, js_win_on_close),
+    JS_CFUNC_DEF("on_resize",       1, js_win_on_resize),
+    JS_CFUNC_DEF("every",           2, js_win_every),
+    JS_CFUNC_DEF("cancel",          1, js_win_cancel),
+    JS_CFUNC_DEF("set_title",       1, js_win_set_title),
+    JS_CFUNC_DEF("close",           0, js_win_close),
+    JS_CFUNC_DEF("run",             0, js_win_run),
+    JS_CFUNC_DEF("is_dark",         0, js_win_is_dark),
     JS_CGETSET_DEF("width",  js_win_get_width,  NULL),
     JS_CGETSET_DEF("height", js_win_get_height, NULL),
 };
@@ -1761,9 +3085,10 @@ static const JSCFunctionListEntry g_window_proto_funcs[] = {
 static JSValue js_window_ctor(JSContext* ctx, JSValueConst new_target,
                               int argc, JSValueConst* argv) {
     static const ArgSpec specs[] = {
-        { "title",  false, false },
-        { "width",  false, false },
-        { "height", false, false },
+        { "title",     false, false },
+        { "width",     false, false },
+        { "height",    false, false },
+        { "resizable", false, false },
     };
     if (JS_IsUndefined(new_target)) {
         return JS_ThrowTypeError(ctx, "Window muss mit new aufgerufen werden");
@@ -1778,6 +3103,7 @@ static JSValue js_window_ctor(JSContext* ctx, JSValueConst new_target,
     bool        free_title = false;
     int32_t     width      = 360;
     int32_t     height     = 220;
+    bool        resizable  = false;
     int         err        = 0;
 
     if (JS_IsUndefined(vals[0])) {
@@ -1792,13 +3118,19 @@ static JSValue js_window_ctor(JSContext* ctx, JSValueConst new_target,
     }
     if (err == 0) err = arg_to_int32_default(ctx, vals[1], 360, &width);
     if (err == 0) err = arg_to_int32_default(ctx, vals[2], 220, &height);
+    if (err == 0 && !JS_IsUndefined(vals[3])) {
+        int b = JS_ToBool(ctx, vals[3]);
+        if (b < 0) err = -1;
+        else resizable = (b != 0);
+    }
     free_parsed_args(ctx, vals, countof(specs));
     if (err < 0) {
         if (free_title) JS_FreeCString(ctx, title);
         return JS_EXCEPTION;
     }
 
-    ttui_window_t* win = ttui_window_create(title, width, height);
+    ttui_window_t* win = ttui_window_create_ex(title, width, height,
+                                               resizable ? TTUI_WIN_RESIZABLE : 0u);
     if (free_title) {
         JS_FreeCString(ctx, title);
     }
@@ -1830,9 +3162,10 @@ static JSValue js_window_ctor(JSContext* ctx, JSValueConst new_target,
     }
     pw->ctx         = ctx;
     pw->win         = win;
-    pw->self_ref    = JS_UNDEFINED;
-    pw->on_key_cb   = JS_UNDEFINED;
-    pw->on_close_cb = JS_UNDEFINED;
+    pw->self_ref     = JS_UNDEFINED;
+    pw->on_key_cb    = JS_UNDEFINED;
+    pw->on_close_cb  = JS_UNDEFINED;
+    pw->on_resize_cb = JS_UNDEFINED;
     JS_SetOpaque(obj, pw);
 
     open_list_add(pw, obj);
@@ -1920,9 +3253,61 @@ static JSValue js_tt_ui_color(JSContext* ctx, JSValueConst this_val,
     return JS_NewUint32(ctx, dark ? PALETTE_DARK[role] : PALETTE_LIGHT[role]);
 }
 
+static JSValue js_tt_ui_clipboard_get(JSContext* ctx, JSValueConst this_val,
+                                      int argc, JSValueConst* argv) {
+    (void)this_val;
+    (void)argc;
+    (void)argv;
+    int64_t sz = ttui_clipboard_get(NULL, 0);
+    if (sz < 0) {
+        return qjs_throw_oserror(ctx, sz);
+    }
+    if (sz == 0) {
+        return JS_NewStringLen(ctx, "", 0);
+    }
+    size_t cap = (size_t)sz + 1u;
+    char* buf = (char*)js_malloc(ctx, cap);
+    if (!buf) {
+        return JS_EXCEPTION;
+    }
+    int64_t got = ttui_clipboard_get(buf, cap);
+    if (got < 0) {
+        js_free(ctx, buf);
+        return qjs_throw_oserror(ctx, got);
+    }
+    size_t actual = (size_t)got;
+    if (actual >= cap) {
+        actual = cap - 1u;
+    }
+    JSValue res = JS_NewStringLen(ctx, buf, actual);
+    js_free(ctx, buf);
+    return res;
+}
+
+static JSValue js_tt_ui_clipboard_set(JSContext* ctx, JSValueConst this_val,
+                                      int argc, JSValueConst* argv) {
+    (void)this_val;
+    if (argc < 1) {
+        return JS_ThrowTypeError(ctx, "fehlendes Argument s");
+    }
+    size_t len = 0;
+    const char* s = JS_ToCStringLen(ctx, &len, argv[0]);
+    if (!s) {
+        return JS_EXCEPTION;
+    }
+    int64_t rc = ttui_clipboard_set(s, len);
+    JS_FreeCString(ctx, s);
+    if (rc < 0) {
+        return qjs_throw_oserror(ctx, rc);
+    }
+    return JS_UNDEFINED;
+}
+
 static const JSCFunctionListEntry g_module_funcs[] = {
-    JS_CFUNC_DEF("pump",  1, js_tt_ui_pump),
-    JS_CFUNC_DEF("color", 1, js_tt_ui_color),
+    JS_CFUNC_DEF("pump",          1, js_tt_ui_pump),
+    JS_CFUNC_DEF("color",         1, js_tt_ui_color),
+    JS_CFUNC_DEF("clipboard_get", 0, js_tt_ui_clipboard_get),
+    JS_CFUNC_DEF("clipboard_set", 1, js_tt_ui_clipboard_set),
 
     /* Keys (TTOS_KEY_*) */
     JS_PROP_INT32_DEF("KEY_ENTER",     TTOS_KEY_ENTER,     JS_PROP_ENUMERABLE),
@@ -1933,11 +3318,50 @@ static const JSCFunctionListEntry g_module_funcs[] = {
     JS_PROP_INT32_DEF("KEY_DOWN",      TTOS_KEY_DOWN,      JS_PROP_ENUMERABLE),
     JS_PROP_INT32_DEF("KEY_LEFT",      TTOS_KEY_LEFT,      JS_PROP_ENUMERABLE),
     JS_PROP_INT32_DEF("KEY_RIGHT",     TTOS_KEY_RIGHT,     JS_PROP_ENUMERABLE),
+    JS_PROP_INT32_DEF("KEY_HOME",      TTOS_KEY_HOME,      JS_PROP_ENUMERABLE),
+    JS_PROP_INT32_DEF("KEY_END",       TTOS_KEY_END,       JS_PROP_ENUMERABLE),
+    JS_PROP_INT32_DEF("KEY_PAGE_UP",   TTOS_KEY_PAGE_UP,   JS_PROP_ENUMERABLE),
+    JS_PROP_INT32_DEF("KEY_PAGE_DOWN", TTOS_KEY_PAGE_DOWN, JS_PROP_ENUMERABLE),
+    JS_PROP_INT32_DEF("KEY_DELETE",    TTOS_KEY_DELETE,    JS_PROP_ENUMERABLE),
+    JS_PROP_INT32_DEF("KEY_F5",        TTOS_KEY_F5,        JS_PROP_ENUMERABLE),
 
     /* Modifiers (TTOS_MOD_*) */
     JS_PROP_INT32_DEF("MOD_SHIFT",     TTOS_MOD_SHIFT,     JS_PROP_ENUMERABLE),
     JS_PROP_INT32_DEF("MOD_CTRL",      TTOS_MOD_CTRL,      JS_PROP_ENUMERABLE),
     JS_PROP_INT32_DEF("MOD_ALT",       TTOS_MOD_ALT,       JS_PROP_ENUMERABLE),
+
+    /* Anchors (TTUI_ANCHOR_*) */
+    JS_PROP_INT32_DEF("ANCHOR_LEFT",   TTUI_ANCHOR_LEFT,   JS_PROP_ENUMERABLE),
+    JS_PROP_INT32_DEF("ANCHOR_TOP",    TTUI_ANCHOR_TOP,    JS_PROP_ENUMERABLE),
+    JS_PROP_INT32_DEF("ANCHOR_RIGHT",  TTUI_ANCHOR_RIGHT,  JS_PROP_ENUMERABLE),
+    JS_PROP_INT32_DEF("ANCHOR_BOTTOM", TTUI_ANCHOR_BOTTOM, JS_PROP_ENUMERABLE),
+
+    /* File dialog modes (TTUI_FD_*) */
+    JS_PROP_INT32_DEF("FD_OPEN",       TTUI_FD_OPEN,       JS_PROP_ENUMERABLE),
+    JS_PROP_INT32_DEF("FD_SAVE",       TTUI_FD_SAVE,       JS_PROP_ENUMERABLE),
+    JS_PROP_INT32_DEF("FD_DIR",        TTUI_FD_DIR,        JS_PROP_ENUMERABLE),
+
+    /* Editor languages (TTUI_LANG_*) */
+    JS_PROP_INT32_DEF("LANG_NONE",     TTUI_LANG_NONE,     JS_PROP_ENUMERABLE),
+    JS_PROP_INT32_DEF("LANG_PY",       TTUI_LANG_PY,       JS_PROP_ENUMERABLE),
+    JS_PROP_INT32_DEF("LANG_JS",       TTUI_LANG_JS,       JS_PROP_ENUMERABLE),
+    JS_PROP_INT32_DEF("LANG_C",        TTUI_LANG_C,        JS_PROP_ENUMERABLE),
+    JS_PROP_INT32_DEF("LANG_RS",       TTUI_LANG_RS,       JS_PROP_ENUMERABLE),
+    JS_PROP_INT32_DEF("LANG_TTSH",     TTUI_LANG_TTSH,     JS_PROP_ENUMERABLE),
+
+    /* Editor flags (TTUI_ED_*) */
+    JS_PROP_INT32_DEF("ED_READONLY",   TTUI_ED_READONLY,   JS_PROP_ENUMERABLE),
+    JS_PROP_INT32_DEF("ED_WRAP",       TTUI_ED_WRAP,       JS_PROP_ENUMERABLE),
+    JS_PROP_INT32_DEF("ED_NO_GUTTER",  TTUI_ED_NO_GUTTER,  JS_PROP_ENUMERABLE),
+
+    /* Highlight classes (TTUI_HL_*) */
+    JS_PROP_INT32_DEF("HL_TEXT",       TTUI_HL_TEXT,       JS_PROP_ENUMERABLE),
+    JS_PROP_INT32_DEF("HL_KEYWORD",    TTUI_HL_KEYWORD,    JS_PROP_ENUMERABLE),
+    JS_PROP_INT32_DEF("HL_STRING",     TTUI_HL_STRING,     JS_PROP_ENUMERABLE),
+    JS_PROP_INT32_DEF("HL_COMMENT",    TTUI_HL_COMMENT,    JS_PROP_ENUMERABLE),
+    JS_PROP_INT32_DEF("HL_NUMBER",     TTUI_HL_NUMBER,     JS_PROP_ENUMERABLE),
+    JS_PROP_INT32_DEF("HL_PREPROC",    TTUI_HL_PREPROC,    JS_PROP_ENUMERABLE),
+    JS_PROP_INT32_DEF("HL_ACCENT",     TTUI_HL_ACCENT,     JS_PROP_ENUMERABLE),
 
     /* Theme colour roles (TTUI_COLOR_*) */
     JS_PROP_INT32_DEF("BG",            TTUI_COLOR_BG,      JS_PROP_ENUMERABLE),

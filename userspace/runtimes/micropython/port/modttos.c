@@ -1,4 +1,4 @@
-/* TTOS 1.0 - MicroPython module `ttos` (spec rev 6 §7.7) */
+/* TTOS 1.0 - MicroPython module `ttos` (spec rev 6 §7.7, rev 7 §7.7: clipboard) */
 
 #include <string.h>
 #include "ttos.h"
@@ -184,6 +184,14 @@ static mp_obj_t mod_ttos_cap_request(mp_obj_t kw_obj) {
         cap = TTOS_CAP_NET;
     } else if (strcmp(kw, "vault") == 0) {
         cap = TTOS_CAP_VAULT;
+    } else if (strcmp(kw, "clipboard") == 0) {
+        cap = TTOS_CAP_CLIPBOARD;
+    } else if (strcmp(kw, "ai") == 0) {
+        cap = TTOS_CAP_AI;
+    } else if (strcmp(kw, "net_raw") == 0) {          /* spec rev 9 §7.7 */
+        cap = TTOS_CAP_NET_RAW;
+    } else if (strcmp(kw, "sys_admin") == 0) {
+        cap = TTOS_CAP_SYS_ADMIN;
     } else {
         mp_raise_ValueError(MP_ERROR_TEXT("unknown capability"));
     }
@@ -338,6 +346,60 @@ static mp_obj_t mod_ttos_ai_ask(size_t n_args, const mp_obj_t *args) {
 }
 static MP_DEFINE_CONST_FUN_OBJ_VAR_BETWEEN(mod_ttos_ai_ask_obj, 1, 2, mod_ttos_ai_ask);
 
+/* ---- clipboard (spec rev 7 §4.7, §7.7) --------------------------------------
+ * Errors -> OSError(code, ttos_strerror(code)) with a NEGATIVE TTOS_ERR_*.
+ * Temporary buffers are zeroed before they are released (content may be a
+ * password copied by the user). */
+
+/* clipboard_get() -> str (UTF-8, invalid sequences replaced). One syscall with
+ * a TTOS_CLIP_MAX buffer, so the content cannot change between size and copy. */
+static mp_obj_t mod_ttos_clipboard_get(void) {
+    char *buf = m_new(char, TTOS_CLIP_MAX);
+    int64_t rc = ttos_clipboard_get(buf, TTOS_CLIP_MAX);
+    if (rc < 0) {
+        memset(buf, 0, TTOS_CLIP_MAX);
+        m_del(char, buf, TTOS_CLIP_MAX);
+        mp_ttos_raise_oserror(rc);
+    }
+    size_t n = (rc > (int64_t)TTOS_CLIP_MAX) ? (size_t)TTOS_CLIP_MAX : (size_t)rc;
+    mp_obj_t s = mp_ttos_new_str_lossy((const uint8_t *)buf, n);
+    memset(buf, 0, TTOS_CLIP_MAX);
+    m_del(char, buf, TTOS_CLIP_MAX);
+    return s;
+}
+static MP_DEFINE_CONST_FUN_OBJ_0(mod_ttos_clipboard_get_obj, mod_ttos_clipboard_get);
+
+/* clipboard_set(s): s is a str or a buffer (bytes, bytearray, ...), else TypeError. */
+static mp_obj_t mod_ttos_clipboard_set(mp_obj_t data_obj) {
+    const char *data;
+    size_t len;
+    if (mp_obj_is_str(data_obj)) {
+        data = mp_obj_str_get_data(data_obj, &len);
+    } else {
+        mp_buffer_info_t bufinfo;
+        if (!mp_get_buffer(data_obj, &bufinfo, MP_BUFFER_READ)) {
+            mp_raise_TypeError(MP_ERROR_TEXT("clipboard_set expects str or buffer"));
+        }
+        data = (const char *)bufinfo.buf;
+        len = bufinfo.len;
+    }
+    int64_t rc = ttos_clipboard_set(data, len);
+    if (rc < 0) {
+        mp_ttos_raise_oserror(rc);
+    }
+    return mp_const_none;
+}
+static MP_DEFINE_CONST_FUN_OBJ_1(mod_ttos_clipboard_set_obj, mod_ttos_clipboard_set);
+
+static mp_obj_t mod_ttos_clipboard_clear(void) {
+    int64_t rc = ttos_clipboard_clear();
+    if (rc < 0) {
+        mp_ttos_raise_oserror(rc);
+    }
+    return mp_const_none;
+}
+static MP_DEFINE_CONST_FUN_OBJ_0(mod_ttos_clipboard_clear_obj, mod_ttos_clipboard_clear);
+
 static const mp_rom_map_elem_t mp_module_ttos_globals_table[] = {
     { MP_ROM_QSTR(MP_QSTR___name__),    MP_ROM_QSTR(MP_QSTR_ttos) },
     { MP_ROM_QSTR(MP_QSTR_getpid),      MP_ROM_PTR(&mod_ttos_getpid_obj) },
@@ -356,6 +418,9 @@ static const mp_rom_map_elem_t mp_module_ttos_globals_table[] = {
     { MP_ROM_QSTR(MP_QSTR_ping),        MP_ROM_PTR(&mod_ttos_ping_obj) },
     { MP_ROM_QSTR(MP_QSTR_killswitch),  MP_ROM_PTR(&mod_ttos_killswitch_obj) },
     { MP_ROM_QSTR(MP_QSTR_ai_ask),      MP_ROM_PTR(&mod_ttos_ai_ask_obj) },
+    { MP_ROM_QSTR(MP_QSTR_clipboard_get),   MP_ROM_PTR(&mod_ttos_clipboard_get_obj) },
+    { MP_ROM_QSTR(MP_QSTR_clipboard_set),   MP_ROM_PTR(&mod_ttos_clipboard_set_obj) },
+    { MP_ROM_QSTR(MP_QSTR_clipboard_clear), MP_ROM_PTR(&mod_ttos_clipboard_clear_obj) },
 };
 static MP_DEFINE_CONST_DICT(mp_module_ttos_globals, mp_module_ttos_globals_table);
 

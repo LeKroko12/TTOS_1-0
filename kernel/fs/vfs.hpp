@@ -49,7 +49,7 @@ struct VfsStat {
     uint32_t permissions;  // VFS_PERM_*
     uint8_t  file_type;    // VFS_TYPE_*
     bool     read_only;    // initrd entry or protected node
-    bool     in_initrd;
+    bool     in_initrd;    // entry of a read-only boot module (initrd or models.tar)
     uint8_t  _pad;
 };
 
@@ -60,8 +60,8 @@ struct VfsStat {
  * The inode-based legacy API below stays unchanged. The path API (FROZEN,
  * spec §5.4) is what apps and syscalls use:
  *   - all `path` arguments are absolute ("/home/x.txt"); use normalize() first
- *   - "/bin/..." and "/share/..." (top-level initrd dirs) are served read-only
- *     from the initrd, everything else from TTFS
+ *   - "/bin/...", "/share/..." (initrd) and "/models/..." (models.tar, spec rev 8 §5.13)
+ *     are served read-only from boot modules, everything else from TTFS
  *   - int results are TTOS_OK or TTOS_ERR_* (ttos/abi/types.h)
  *   - TTFS access while locked -> TTOS_ERR_LOCKED (initrd stays readable)
  */
@@ -69,7 +69,9 @@ class Vfs {
 public:
     static bool init(bool stealth_mode);
     static bool is_unlocked();
+    // On success also calls Sbdb::on_unlock() (spec rev 7 §8.9).
     static bool unlock(const char* password);
+    // Also locks the vault (spec rev 7 §5.11).
     static void lock();
 
     static TtfsStats stats();
@@ -91,7 +93,7 @@ public:
     static int stat(const char* path, VfsStat* out);
 
     // Directories first, then case-insensitive by name. "/" additionally lists
-    // the top-level initrd directories (bin, share).
+    // bin, share and models (once each).
     static int list(const char* path, VfsDirEntry* out, size_t max, size_t* out_count);
 
     // Returns bytes read or TTOS_ERR_*. NUL-terminates if cap > length.
@@ -110,7 +112,23 @@ public:
     // Zero-copy access to an initrd file (ELF loader). false if not in initrd.
     static bool initrd_file(const char* path, const uint8_t** data, uint64_t* size);
 
+    // Zero-copy access to a file of a read-only boot module: initrd (/bin,
+    // /share) or models.tar (/models), spec rev 8 §4.8, §5.4. false for TTFS
+    // paths, directories and missing files. *data is an HHDM address.
+    static bool module_file(const char* path, const uint8_t** data, uint64_t* size);
+
     static int change_password(const char* old_pw, const char* new_pw);
+
+    // ---- Vault /home/vault (spec rev 7 §5.11) ------------------------------
+    static constexpr int VAULT_NONE     = 0;   // == TTFS_VAULT_NONE
+    static constexpr int VAULT_LOCKED   = 1;   // == TTFS_VAULT_LOCKED
+    static constexpr int VAULT_UNLOCKED = 2;   // == TTFS_VAULT_UNLOCKED
+    // VAULT_* or TTOS_ERR_LOCKED while the TTFS volume itself is locked.
+    static int  vault_state();
+    static int  vault_setup(const char* password);              // NONE -> UNLOCKED
+    static int  vault_unlock(const char* password);             // TTOS_ERR_PERM: wrong
+    static void vault_lock();
+    static int  vault_change_password(const char* old_pw, const char* new_pw);
 
     // German message for a TTOS_ERR_* code, never nullptr.
     static const char* strerror(int err);

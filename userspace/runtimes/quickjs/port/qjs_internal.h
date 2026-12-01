@@ -80,8 +80,16 @@ void qjs_loop_set_main_promise(JSContext* ctx, JSValueConst promise);
 /* Returns true (and reports the reason) if the main module promise is rejected. */
 bool qjs_loop_main_failed(JSContext* ctx);
 
-/* Runs the event loop of spec §7.9.7 and returns the exit code (0 or 1). */
+/* Runs the event loop of spec §7.9.7 / rev 9 §7.25 and returns the exit code (0 or 1). */
 int qjs_loop_run(JSContext* ctx);
+
+/* Context passed to event source callbacks that run outside the loop
+ * (qjs_cancel_event_sources_for). Set once after JS_NewContext. */
+void qjs_loop_bind_context(JSContext* ctx);
+
+/* REPL: polls all event sources once without waiting and runs the callbacks of
+ * ready or expired sources (spec rev 9 §7.25). */
+void qjs_events_dispatch_nowait(JSContext* ctx);
 
 /* Prints v to fd 2 after spec §7.9.7 with an optional prefix (e.g.
  * "Uncaught (in promise) "). Does not touch the pending exception. */

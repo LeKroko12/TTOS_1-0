@@ -2,6 +2,8 @@
 #include "drivers/framebuffer.hpp"
 #include "gui/font.hpp"
 #include "gui/server_internal.hpp"
+#include "gui/utf8.hpp"
+#include "gui/wm.hpp"
 #include "mm/heap.hpp"
 
 namespace ttos::gui::detail {
@@ -142,16 +144,21 @@ void ServerCanvas::text_n(int x, int y, const char* s, size_t n, uint32_t argb, 
 
     int cx = sx;
     int clip_r = clip.x + clip.w;
-    for (size_t i = 0; i < n; ++i) {
+    const auto* bytes = reinterpret_cast<const uint8_t*>(s);
+    size_t pos = 0;
+    while (pos < n) {
         if (cx >= clip_r) {
             break;
         }
-        char ch = s[i];
-        if (cx + adv > clip.x) {
-            uint8_t u = static_cast<uint8_t>(ch);
-            if (u >= 0x20U && u <= 0x7EU) {
-                Font::draw_char(cx, sy, ch, style);
-            }
+        uint32_t cp = 0;
+        bool trunc = false;
+        size_t step = utf8::decode_next(bytes + pos, n - pos, &cp, &trunc);
+        if (step == 0) {
+            break;
+        }
+        pos += step;
+        if (cx + adv > clip.x && cp >= 0x20U) {
+            Font::draw_codepoint(cx, sy, cp, style);
         }
         cx += adv;
     }
@@ -174,18 +181,23 @@ void ServerCanvas::text_colored(int x, int y, const char* s, size_t n, const uin
 
     int cx = sx;
     int clip_r = clip.x + clip.w;
-    for (size_t i = 0; i < n; ++i) {
+    const auto* bytes = reinterpret_cast<const uint8_t*>(s);
+    size_t pos = 0;
+    while (pos < n) {
         if (cx >= clip_r) {
             break;
         }
-        char ch = s[i];
-        if (cx + CHAR_W > clip.x) {
-            uint8_t u = static_cast<uint8_t>(ch);
-            if (u >= 0x20U && u <= 0x7EU) {
-                style.color = colors ? colors[i] : theme_.text_primary;
-                Font::draw_char(cx, sy, ch, style);
-            }
+        uint32_t cp = 0;
+        bool trunc = false;
+        size_t step = utf8::decode_next(bytes + pos, n - pos, &cp, &trunc);
+        if (step == 0) {
+            break;
         }
+        if (cx + CHAR_W > clip.x && cp >= 0x20U) {
+            style.color = colors ? colors[pos] : theme_.text_primary;
+            Font::draw_codepoint(cx, sy, cp, style);
+        }
+        pos += step;
         cx += CHAR_W;
     }
 }
@@ -322,16 +334,16 @@ inline int clamp_int(int v, int lo, int hi) {
     return v;
 }
 
-size_t line_edit_scroll_start(const LineEdit& edit, const Rect& r) {
+size_t line_edit_scroll_cp(const LineEdit& edit, const Rect& r) {
     int iw = r.w - 16;
     int max_chars = iw / CHAR_W;
     if (max_chars < 1) {
         max_chars = 1;
     }
-    size_t cur = edit.cursor();
+    size_t cur_cp = ttos::gui::utf8::count_cps(edit.text(), edit.cursor());
     size_t mc = static_cast<size_t>(max_chars);
-    if (cur >= mc) {
-        return cur - mc + 1;
+    if (cur_cp >= mc) {
+        return cur_cp - mc + 1;
     }
     return 0;
 }
@@ -373,6 +385,7 @@ void App::on_resize(int, int) {}
 void App::on_focus(bool) {}
 void App::on_open_path(const char*) {}
 bool App::on_close_request() { return true; }
+uint32_t App::foreground_pid() const { return 0; }
 
 // ---------------------------------------------------------------------------
 // Widgets
@@ -731,11 +744,14 @@ size_t scrollbar_first_for(const Rect& track, size_t total, size_t visible, int 
 // LineEdit
 // ---------------------------------------------------------------------------
 
-LineEdit::LineEdit() : len_(0), cursor_(0) {
+LineEdit::LineEdit() : len_(0), cursor_(0), secret_(false) {
     for (size_t i = 0; i <= CAPACITY; ++i) {
         buf_[i] = '\0';
     }
 }
+
+void LineEdit::set_secret(bool secret) { secret_ = secret; }
+bool LineEdit::secret() const { return secret_; }
 
 void LineEdit::clear() {
     volatile char* p = buf_;
@@ -751,11 +767,19 @@ void LineEdit::set_text(const char* text) {
     if (!text) {
         return;
     }
-    size_t n = 0;
-    while (text[n] != '\0' && n < CAPACITY) {
-        uint8_t u = static_cast<uint8_t>(text[n]);
-        buf_[n] = (u >= 0x20U && u <= 0x7EU) ? text[n] : ' ';
-        ++n;
+    char filtered[CAPACITY + 1];
+    size_t fn = 0;
+    for (size_t i = 0; text[i] != '\0' && fn < CAPACITY; ++i) {
+        uint8_t u = static_cast<uint8_t>(text[i]);
+        if (u < 0x20U || u == 0x7FU) {
+            filtered[fn++] = ' ';
+        } else {
+            filtered[fn++] = text[i];
+        }
+    }
+    size_t n = ttos::gui::utf8::truncate_boundary(filtered, fn, CAPACITY);
+    for (size_t i = 0; i < n; ++i) {
+        buf_[i] = filtered[i];
     }
     buf_[n] = '\0';
     len_ = n;
@@ -767,29 +791,37 @@ size_t LineEdit::length() const { return len_; }
 size_t LineEdit::cursor() const { return cursor_; }
 
 void LineEdit::set_cursor(size_t pos) {
-    cursor_ = (pos > len_) ? len_ : pos;
+    cursor_ = ttos::gui::utf8::snap_boundary(buf_, len_, pos);
 }
 
 bool LineEdit::insert(const char* text) {
-    if (!text || !*text) {
+    if (!text || !*text || len_ >= CAPACITY) {
         return false;
     }
-    bool changed = false;
-    for (size_t i = 0; text[i] != '\0' && len_ < CAPACITY; ++i) {
+    char filtered[CAPACITY + 1];
+    size_t fn = 0;
+    size_t avail = CAPACITY - len_;
+    for (size_t i = 0; text[i] != '\0' && fn < avail; ++i) {
         uint8_t u = static_cast<uint8_t>(text[i]);
-        if (u < 0x20U || u > 0x7EU) {
+        if (u < 0x20U || u == 0x7FU) {
             continue;
         }
-        for (size_t j = len_; j > cursor_; --j) {
-            buf_[j] = buf_[j - 1];
-        }
-        buf_[cursor_] = text[i];
-        ++cursor_;
-        ++len_;
-        buf_[len_] = '\0';
-        changed = true;
+        filtered[fn++] = text[i];
     }
-    return changed;
+    size_t n = ttos::gui::utf8::truncate_boundary(filtered, fn, avail);
+    if (n == 0) {
+        return false;
+    }
+    for (size_t i = len_ + n; i > cursor_ + n; --i) {
+        buf_[i - 1] = buf_[i - 1 - n];
+    }
+    for (size_t i = 0; i < n; ++i) {
+        buf_[cursor_ + i] = filtered[i];
+    }
+    cursor_ += n;
+    len_ += n;
+    buf_[len_] = '\0';
+    return true;
 }
 
 bool LineEdit::handle_key(const KeyEvent& ev) {
@@ -797,42 +829,80 @@ bool LineEdit::handle_key(const KeyEvent& ev) {
         return false;
     }
 
+    // Clipboard shortcuts Ctrl+C / Ctrl+X / Ctrl+V (spec rev 7 §6.9)
+    if (ev.ctrl && !ev.alt) {
+        char lc = (ev.ch >= 'A' && ev.ch <= 'Z') ? static_cast<char>(ev.ch - 'A' + 'a') : ev.ch;
+        if (lc == 'c') {
+            if (!secret_) {
+                (void)ttos::gui::Wm::clipboard_set(buf_, len_, 0);
+            }
+            return false;
+        }
+        if (lc == 'x') {
+            if (!secret_ && len_ > 0) {
+                (void)ttos::gui::Wm::clipboard_set(buf_, len_, 0);
+                clear();
+                return true;
+            }
+            return false;
+        }
+        if (lc == 'v') {
+            char clip_tmp[512];
+            size_t total = ttos::gui::Wm::clipboard_get(clip_tmp, sizeof(clip_tmp) - 1);
+            size_t got = (total < sizeof(clip_tmp) - 1) ? total : (sizeof(clip_tmp) - 1);
+            size_t line_end = 0;
+            while (line_end < got && clip_tmp[line_end] != '\n' && clip_tmp[line_end] != '\r') {
+                ++line_end;
+            }
+            clip_tmp[line_end] = '\0';
+            bool changed = insert(clip_tmp);
+            ttos::gui::detail::secure_zero(clip_tmp, sizeof(clip_tmp));
+            return changed;
+        }
+    }
+
     switch (ev.special) {
-        case KeySpecial::BACKSPACE:
+        case KeySpecial::BACKSPACE: {
             if (cursor_ == 0) {
                 return false;
             }
-            for (size_t i = cursor_ - 1; i < len_; ++i) {
-                buf_[i] = buf_[i + 1];
+            size_t prev = ttos::gui::utf8::prev_cp(buf_, cursor_);
+            size_t del = cursor_ - prev;
+            for (size_t i = prev; i + del <= len_; ++i) {
+                buf_[i] = buf_[i + del];
             }
-            --cursor_;
-            --len_;
+            cursor_ = prev;
+            len_ -= del;
             buf_[len_] = '\0';
             return true;
+        }
 
-        case KeySpecial::DELETE:
+        case KeySpecial::DELETE: {
             if (cursor_ >= len_) {
                 return false;
             }
-            for (size_t i = cursor_; i < len_; ++i) {
-                buf_[i] = buf_[i + 1];
+            size_t next = ttos::gui::utf8::next_cp(buf_, len_, cursor_);
+            size_t del = next - cursor_;
+            for (size_t i = cursor_; i + del <= len_; ++i) {
+                buf_[i] = buf_[i + del];
             }
-            --len_;
+            len_ -= del;
             buf_[len_] = '\0';
             return true;
+        }
 
         case KeySpecial::LEFT:
             if (cursor_ == 0) {
                 return false;
             }
-            --cursor_;
+            cursor_ = ttos::gui::utf8::prev_cp(buf_, cursor_);
             return true;
 
         case KeySpecial::RIGHT:
             if (cursor_ >= len_) {
                 return false;
             }
-            ++cursor_;
+            cursor_ = ttos::gui::utf8::next_cp(buf_, len_, cursor_);
             return true;
 
         case KeySpecial::HOME:
@@ -854,16 +924,14 @@ bool LineEdit::handle_key(const KeyEvent& ev) {
     }
 
     if (!ev.ctrl && !ev.alt) {
-        uint8_t u = static_cast<uint8_t>(ev.ch);
-        if (u >= 0x20U && u <= 0x7EU && len_ < CAPACITY) {
-            for (size_t i = len_; i > cursor_; --i) {
-                buf_[i] = buf_[i - 1];
+        uint32_t cp = (ev.cp != 0) ? ev.cp : static_cast<uint32_t>(static_cast<uint8_t>(ev.ch));
+        if (ttos::gui::utf8::is_printable_cp(cp)) {
+            char tmp[5];
+            size_t n = ttos::gui::utf8::encode_cp(cp, tmp);
+            if (n > 0) {
+                tmp[n] = '\0';
+                return insert(tmp);
             }
-            buf_[cursor_] = ev.ch;
-            ++cursor_;
-            ++len_;
-            buf_[len_] = '\0';
-            return true;
         }
     }
 
@@ -883,29 +951,32 @@ void draw_line_edit(Canvas& c, const Rect& r, const LineEdit& edit, bool focused
     int ty = r.y + (r.h - LINE_H) / 2;
     c.push_clip(r.x + 4, r.y + 2, r.w - 8, r.h - 4);
 
-    size_t start = line_edit_scroll_start(edit, r);
+    size_t start_cp = line_edit_scroll_cp(edit, r);
+    size_t start_byte = ttos::gui::utf8::byte_offset_for_col(edit.text(), edit.length(), start_cp);
     if (edit.length() == 0) {
         if (placeholder && *placeholder) {
             c.text(ix, ty, placeholder, t.text_secondary, false);
         }
     } else if (password) {
         char stars[LineEdit::CAPACITY + 1];
-        size_t vis_len = (edit.length() > start) ? (edit.length() - start) : 0;
-        if (vis_len > LineEdit::CAPACITY) {
-            vis_len = LineEdit::CAPACITY;
+        size_t total_cps = ttos::gui::utf8::count_cps(edit.text(), edit.length());
+        size_t vis_cps = (total_cps > start_cp) ? (total_cps - start_cp) : 0;
+        if (vis_cps > LineEdit::CAPACITY) {
+            vis_cps = LineEdit::CAPACITY;
         }
-        for (size_t i = 0; i < vis_len; ++i) {
+        for (size_t i = 0; i < vis_cps; ++i) {
             stars[i] = '*';
         }
-        stars[vis_len] = '\0';
-        c.text_n(ix, ty, stars, vis_len, t.text_primary, false);
+        stars[vis_cps] = '\0';
+        c.text_n(ix, ty, stars, vis_cps, t.text_primary, false);
     } else {
-        size_t vis_len = (edit.length() > start) ? (edit.length() - start) : 0;
-        c.text_n(ix, ty, edit.text() + start, vis_len, t.text_primary, false);
+        size_t vis_len = (edit.length() > start_byte) ? (edit.length() - start_byte) : 0;
+        c.text_n(ix, ty, edit.text() + start_byte, vis_len, t.text_primary, false);
     }
 
     if (focused) {
-        int caret_x = ix + static_cast<int>(edit.cursor() - start) * CHAR_W;
+        size_t cur_cp = ttos::gui::utf8::count_cps(edit.text(), edit.cursor());
+        int caret_x = ix + static_cast<int>(cur_cp - start_cp) * CHAR_W;
         c.fill_rect(caret_x, ty, 2, LINE_H, t.accent);
     }
 
@@ -913,15 +984,13 @@ void draw_line_edit(Canvas& c, const Rect& r, const LineEdit& edit, bool focused
 }
 
 bool line_edit_click(LineEdit& edit, const Rect& r, int x) {
-    size_t start = line_edit_scroll_start(edit, r);
+    size_t start_cp = line_edit_scroll_cp(edit, r);
     int rel_px = x - (r.x + 8);
-    size_t pos = start;
+    size_t col_cp = start_cp;
     if (rel_px > 0) {
-        pos = start + static_cast<size_t>((rel_px + CHAR_W / 2) / CHAR_W);
+        col_cp = start_cp + static_cast<size_t>((rel_px + CHAR_W / 2) / CHAR_W);
     }
-    if (pos > edit.length()) {
-        pos = edit.length();
-    }
+    size_t pos = ttos::gui::utf8::byte_offset_for_col(edit.text(), edit.length(), col_cp);
     bool moved = (pos != edit.cursor());
     edit.set_cursor(pos);
     return moved;
@@ -1038,7 +1107,7 @@ size_t TextBuffer::cursor_col() const {
     while (p > 0 && buf_[p - 1] != '\n') {
         --p;
     }
-    return cursor_ - p;
+    return ttos::gui::utf8::count_cps(buf_ + p, cursor_ - p);
 }
 
 void TextBuffer::set_cursor_line_col(size_t line, size_t col) {
@@ -1051,9 +1120,9 @@ void TextBuffer::set_cursor_line_col(size_t line, size_t col) {
     }
     size_t ls = line_start(line);
     size_t ll = line_length(line);
-    size_t c = (col > ll) ? ll : col;
-    cursor_ = ls + c;
-    want_col_ = c;
+    size_t off = ttos::gui::utf8::byte_offset_for_col(buf_ + ls, ll, col);
+    cursor_ = ls + off;
+    want_col_ = ttos::gui::utf8::count_cps(buf_ + ls, off);
 }
 
 bool TextBuffer::insert(const char* text, size_t len) {
@@ -1061,7 +1130,7 @@ bool TextBuffer::insert(const char* text, size_t len) {
         return false;
     }
     size_t avail = CAPACITY - len_;
-    size_t n = (len > avail) ? avail : len;
+    size_t n = ttos::gui::utf8::truncate_boundary(text, len, avail);
     if (n == 0) {
         return false;
     }
@@ -1089,6 +1158,67 @@ bool TextBuffer::handle_key(const KeyEvent& ev, size_t page_lines) {
         page_lines = 1;
     }
 
+    // Clipboard shortcuts Ctrl+C / Ctrl+X / Ctrl+V (spec rev 7 §6.9)
+    if (ev.ctrl && !ev.alt) {
+        char lc = (ev.ch >= 'A' && ev.ch <= 'Z') ? static_cast<char>(ev.ch - 'A' + 'a') : ev.ch;
+        if (lc == 'c' || lc == 'x') {
+            size_t cl = cursor_line();
+            size_t ls = line_start(cl);
+            size_t ll = line_length(cl);
+            size_t copy_len = ll;
+            if (ls + copy_len < len_ && buf_[ls + copy_len] == '\n') {
+                ++copy_len;
+            }
+            if (copy_len > 0) {
+                size_t clip_len = ttos::gui::utf8::truncate_boundary(
+                    buf_ + ls, copy_len, ttos::gui::Wm::CLIPBOARD_MAX);
+                (void)ttos::gui::Wm::clipboard_set(buf_ + ls, clip_len, 0);
+            } else {
+                ttos::gui::Wm::clipboard_clear();
+            }
+            if (lc == 'x' && copy_len > 0) {
+                for (size_t i = ls; i + copy_len <= len_; ++i) {
+                    buf_[i] = buf_[i + copy_len];
+                }
+                len_ -= copy_len;
+                buf_[len_] = '\0';
+                cursor_ = ls;
+                want_col_ = 0;
+                modified_ = true;
+                return true;
+            }
+            return false;
+        }
+        if (lc == 'v') {
+            size_t csz = ttos::gui::Wm::clipboard_size();
+            if (csz == 0 || len_ >= CAPACITY) {
+                return false;
+            }
+            if (csz > ttos::gui::Wm::CLIPBOARD_MAX) {
+                csz = ttos::gui::Wm::CLIPBOARD_MAX;
+            }
+            char* tmp = static_cast<char*>(kmalloc(csz));
+            if (!tmp) {
+                return false;
+            }
+            size_t got = ttos::gui::Wm::clipboard_get(tmp, csz);
+            if (got > csz) {
+                got = csz;
+            }
+            // Strip '\r' in-place (spec rev 7 §6.9)
+            size_t out_n = 0;
+            for (size_t i = 0; i < got; ++i) {
+                if (tmp[i] != '\r') {
+                    tmp[out_n++] = tmp[i];
+                }
+            }
+            bool changed = insert(tmp, out_n);
+            ttos::gui::detail::secure_zero(tmp, csz);
+            kfree(tmp);
+            return changed;
+        }
+    }
+
     switch (ev.special) {
         case KeySpecial::ENTER: {
             size_t cl = cursor_line();
@@ -1108,38 +1238,44 @@ bool TextBuffer::handle_key(const KeyEvent& ev, size_t page_lines) {
         case KeySpecial::TAB:
             return insert("    ", 4);
 
-        case KeySpecial::BACKSPACE:
+        case KeySpecial::BACKSPACE: {
             if (cursor_ == 0) {
                 return false;
             }
-            for (size_t i = cursor_ - 1; i < len_; ++i) {
-                buf_[i] = buf_[i + 1];
+            size_t prev = ttos::gui::utf8::prev_cp(buf_, cursor_);
+            size_t del = cursor_ - prev;
+            for (size_t i = prev; i + del <= len_; ++i) {
+                buf_[i] = buf_[i + del];
             }
-            --cursor_;
-            --len_;
+            cursor_ = prev;
+            len_ -= del;
             buf_[len_] = '\0';
             want_col_ = cursor_col();
             modified_ = true;
             return true;
+        }
 
-        case KeySpecial::DELETE:
+        case KeySpecial::DELETE: {
             if (cursor_ >= len_) {
                 return false;
             }
-            for (size_t i = cursor_; i < len_; ++i) {
-                buf_[i] = buf_[i + 1];
+            size_t next = ttos::gui::utf8::next_cp(buf_, len_, cursor_);
+            size_t del = next - cursor_;
+            for (size_t i = cursor_; i + del <= len_; ++i) {
+                buf_[i] = buf_[i + del];
             }
-            --len_;
+            len_ -= del;
             buf_[len_] = '\0';
             want_col_ = cursor_col();
             modified_ = true;
             return true;
+        }
 
         case KeySpecial::LEFT:
             if (cursor_ == 0) {
                 return false;
             }
-            --cursor_;
+            cursor_ = ttos::gui::utf8::prev_cp(buf_, cursor_);
             want_col_ = cursor_col();
             return true;
 
@@ -1147,7 +1283,7 @@ bool TextBuffer::handle_key(const KeyEvent& ev, size_t page_lines) {
             if (cursor_ >= len_) {
                 return false;
             }
-            ++cursor_;
+            cursor_ = ttos::gui::utf8::next_cp(buf_, len_, cursor_);
             want_col_ = cursor_col();
             return true;
 
@@ -1159,7 +1295,7 @@ bool TextBuffer::handle_key(const KeyEvent& ev, size_t page_lines) {
             size_t target = cl - 1;
             size_t ls = line_start(target);
             size_t ll = line_length(target);
-            cursor_ = ls + ((want_col_ < ll) ? want_col_ : ll);
+            cursor_ = ls + ttos::gui::utf8::byte_offset_for_col(buf_ + ls, ll, want_col_);
             return true;
         }
 
@@ -1172,7 +1308,7 @@ bool TextBuffer::handle_key(const KeyEvent& ev, size_t page_lines) {
             size_t target = cl + 1;
             size_t ls = line_start(target);
             size_t ll = line_length(target);
-            cursor_ = ls + ((want_col_ < ll) ? want_col_ : ll);
+            cursor_ = ls + ttos::gui::utf8::byte_offset_for_col(buf_ + ls, ll, want_col_);
             return true;
         }
 
@@ -1205,7 +1341,7 @@ bool TextBuffer::handle_key(const KeyEvent& ev, size_t page_lines) {
             }
             size_t ls = line_start(target);
             size_t ll = line_length(target);
-            cursor_ = ls + ((want_col_ < ll) ? want_col_ : ll);
+            cursor_ = ls + ttos::gui::utf8::byte_offset_for_col(buf_ + ls, ll, want_col_);
             return true;
         }
 
@@ -1221,7 +1357,7 @@ bool TextBuffer::handle_key(const KeyEvent& ev, size_t page_lines) {
             }
             size_t ls = line_start(target);
             size_t ll = line_length(target);
-            cursor_ = ls + ((want_col_ < ll) ? want_col_ : ll);
+            cursor_ = ls + ttos::gui::utf8::byte_offset_for_col(buf_ + ls, ll, want_col_);
             return true;
         }
 
@@ -1230,9 +1366,13 @@ bool TextBuffer::handle_key(const KeyEvent& ev, size_t page_lines) {
     }
 
     if (!ev.ctrl && !ev.alt) {
-        uint8_t u = static_cast<uint8_t>(ev.ch);
-        if (u >= 0x20U && u <= 0x7EU) {
-            return insert(&ev.ch, 1);
+        uint32_t cp = (ev.cp != 0) ? ev.cp : static_cast<uint32_t>(static_cast<uint8_t>(ev.ch));
+        if (ttos::gui::utf8::is_printable_cp(cp)) {
+            char tmp[4];
+            size_t n = ttos::gui::utf8::encode_cp(cp, tmp);
+            if (n > 0) {
+                return insert(tmp, n);
+            }
         }
     }
 
@@ -1327,14 +1467,15 @@ void draw_text_area(Canvas& c, const Rect& r, const TextBuffer& buf, bool focuse
         if (llen > 0 && text_right > text_x) {
             c.push_clip(text_x, ly, text_right - text_x, LINE_H);
             if (hl) {
-                size_t hl_len = (llen <= 256) ? llen : 256;
+                size_t hl_len = ttos::gui::utf8::truncate_boundary(raw + pos, llen, 256);
                 for (size_t k = 0; k < hl_len; ++k) {
                     hl_colors[k] = t.text_primary;
                 }
                 hl(raw + pos, hl_len, hl_colors, t, c.dark());
                 c.text_colored(text_x, ly, raw + pos, hl_len, hl_colors);
                 if (llen > hl_len) {
-                    c.text_n(text_x + static_cast<int>(hl_len) * CHAR_W, ly,
+                    size_t hl_cps = ttos::gui::utf8::count_cps(raw + pos, hl_len);
+                    c.text_n(text_x + static_cast<int>(hl_cps) * CHAR_W, ly,
                              raw + pos + hl_len, llen - hl_len, t.text_primary, false);
                 }
             } else {
@@ -1378,13 +1519,15 @@ bool text_area_hit(const Rect& r, const TextBuffer& buf, bool line_numbers,
         ln = lc - 1;
     }
 
+    size_t ls = buf.line_start(ln);
     size_t ll = buf.line_length(ln);
+    size_t max_col = ttos::gui::utf8::count_cps(buf.data() + ls, ll);
     size_t c = 0;
     if (x > text_x) {
         c = static_cast<size_t>((x - text_x + CHAR_W / 2) / CHAR_W);
     }
-    if (c > ll) {
-        c = ll;
+    if (c > max_col) {
+        c = max_col;
     }
 
     if (line) *line = ln;

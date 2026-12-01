@@ -1,5 +1,5 @@
 /* TTOS 1.0 - QuickJS port: module `ttos` for JavaScript (spec rev 5 §7.9.10,
- * network & AI bridge functions rev 6 §7.9).
+ * network & AI bridge functions rev 6 §7.9, clipboard rev 7 §7.9).
  *
  * Mirrors the Python module ttos (spec §7.7) with snake_case names and adds
  * file helpers, readline, exit, argv, platform and the class ttos.OSError.
@@ -513,7 +513,9 @@ static JSValue js_cap_request(JSContext* ctx, JSValueConst this_val, int argc, J
         { "fs_read", TTOS_CAP_FS_READ },   { "fs_write", TTOS_CAP_FS_WRITE },
         { "fs_system", TTOS_CAP_FS_SYSTEM }, { "proc", TTOS_CAP_PROC },
         { "sysinfo", TTOS_CAP_SYSINFO },   { "net", TTOS_CAP_NET },
-        { "vault", TTOS_CAP_VAULT },
+        { "vault", TTOS_CAP_VAULT },       { "clipboard", TTOS_CAP_CLIPBOARD },
+        { "ai", TTOS_CAP_AI },             { "net_raw", TTOS_CAP_NET_RAW },
+        { "sys_admin", TTOS_CAP_SYS_ADMIN },   /* spec rev 9 §7.7, §9.2 */
     };
     const char* kw = arg_string(ctx, argc, argv, 0, "cap_request");
     if (!kw) {
@@ -712,6 +714,63 @@ static JSValue js_ai_ask(JSContext* ctx, JSValueConst this_val, int argc, JSValu
     return s;
 }
 
+/* ---- clipboard (spec rev 7 §4.7, §7.9) --------------------------------------------------
+ * Errors throw ttos.OSError (negative TTOS_ERR_*), wrong argument types TypeError.
+ * Temporary buffers are zeroed before they are freed. */
+
+/* clipboard_get() -> string (UTF-8, invalid sequences replaced). One syscall with a
+ * TTOS_CLIP_MAX buffer, so the content cannot change between size and copy. */
+static JSValue js_clipboard_get(JSContext* ctx, JSValueConst this_val, int argc, JSValueConst* argv) {
+    (void)this_val;
+    (void)argc;
+    (void)argv;
+    char* buf = (char*)malloc(TTOS_CLIP_MAX);
+    if (!buf) {
+        return JS_ThrowOutOfMemory(ctx);
+    }
+    int64_t rc = ttos_clipboard_get(buf, TTOS_CLIP_MAX);
+    if (rc < 0) {
+        memset(buf, 0, TTOS_CLIP_MAX);
+        free(buf);
+        return qjs_throw_oserror(ctx, rc);
+    }
+    size_t n = (rc > (int64_t)TTOS_CLIP_MAX) ? (size_t)TTOS_CLIP_MAX : (size_t)rc;
+    JSValue s = qjs_new_string_lossy(ctx, (const uint8_t*)buf, n);
+    memset(buf, 0, TTOS_CLIP_MAX);
+    free(buf);
+    return s;
+}
+
+/* clipboard_set(s): s must be a string. */
+static JSValue js_clipboard_set(JSContext* ctx, JSValueConst this_val, int argc, JSValueConst* argv) {
+    (void)this_val;
+    if (argc < 1 || !JS_IsString(argv[0])) {
+        return JS_ThrowTypeError(ctx, "clipboard_set: Zeichenkette erwartet");
+    }
+    size_t len = 0;
+    const char* data = JS_ToCStringLen(ctx, &len, argv[0]);
+    if (!data) {
+        return JS_EXCEPTION;
+    }
+    int64_t rc = ttos_clipboard_set(data, len);
+    JS_FreeCString(ctx, data);
+    if (rc < 0) {
+        return qjs_throw_oserror(ctx, rc);
+    }
+    return JS_UNDEFINED;
+}
+
+static JSValue js_clipboard_clear(JSContext* ctx, JSValueConst this_val, int argc, JSValueConst* argv) {
+    (void)this_val;
+    (void)argc;
+    (void)argv;
+    int64_t rc = ttos_clipboard_clear();
+    if (rc < 0) {
+        return qjs_throw_oserror(ctx, rc);
+    }
+    return JS_UNDEFINED;
+}
+
 /* ---- init ------------------------------------------------------------------------------- */
 
 int qjs_ttos_init(JSContext* ctx, JSValueConst ns, JSValueConst argv) {
@@ -733,6 +792,9 @@ int qjs_ttos_init(JSContext* ctx, JSValueConst ns, JSValueConst argv) {
         { "net_info", js_net_info, 0 },     { "connections", js_connections, 0 },
         { "ping", js_ping, 1 },             { "killswitch", js_killswitch, 0 },
         { "ai_ask", js_ai_ask, 1 },
+        { "clipboard_get", js_clipboard_get, 0 },
+        { "clipboard_set", js_clipboard_set, 1 },
+        { "clipboard_clear", js_clipboard_clear, 0 },
     };
     for (size_t i = 0; i < sizeof(funcs) / sizeof(funcs[0]); ++i) {
         if (qjs_set_function(ctx, ns, funcs[i].name, funcs[i].fn, funcs[i].length) < 0) {

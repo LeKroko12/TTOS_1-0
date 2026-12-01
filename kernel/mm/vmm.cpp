@@ -1,10 +1,13 @@
 #include "mm/vmm.hpp"
 #include "mm/pmm.hpp"
+#include "arch/x86_64/io.hpp"
 
 namespace ttos::mm {
 
 uint64_t Vmm::kernel_pml4_phys_ = 0;
 bool Vmm::nx_enabled_ = false;
+bool Vmm::smep_enabled_ = false;
+bool Vmm::smap_enabled_ = false;
 bool Vmm::ready_ = false;
 uint64_t Vmm::mmio_next_ = Vmm::MMIO_BASE;
 
@@ -42,17 +45,30 @@ inline bool cpu_supports_nx() {
     return (edx & CPUID_EXT_NX) != 0;
 }
 
-constexpr uint64_t CR4_SMEP      = (1ULL << 20);
+constexpr uint64_t CR4_SMEP        = (1ULL << 20);
+constexpr uint64_t CR4_SMAP        = (1ULL << 21);
 constexpr uint32_t CPUID7_EBX_SMEP = (1U << 7);
+constexpr uint32_t CPUID7_EBX_SMAP = (1U << 20);
 
-inline bool cpu_supports_smep() {
+// CPUID.(EAX=7,ECX=0):EBX, or 0 if leaf 7 is not available.
+inline uint32_t cpuid7_ebx() {
     uint32_t eax = 0, ebx = 0, ecx = 0, edx = 0;
     asm volatile("cpuid" : "=a"(eax), "=b"(ebx), "=c"(ecx), "=d"(edx) : "a"(0U), "c"(0U));
     if (eax < 7U) {
-        return false;
+        return 0;
     }
     asm volatile("cpuid" : "=a"(eax), "=b"(ebx), "=c"(ecx), "=d"(edx) : "a"(7U), "c"(0U));
-    return (ebx & CPUID7_EBX_SMEP) != 0;
+    return ebx;
+}
+
+inline uint64_t read_cr4() {
+    uint64_t cr4 = 0;
+    asm volatile("mov %%cr4, %0" : "=r"(cr4));
+    return cr4;
+}
+
+inline void write_cr4(uint64_t cr4) {
+    asm volatile("mov %0, %%cr4" :: "r"(cr4) : "memory");
 }
 
 inline void invlpg(uint64_t virt) {
@@ -75,12 +91,21 @@ bool Vmm::init() {
         nx_enabled_ = (rdmsr(MSR_IA32_EFER) & EFER_NXE) != 0;
     }
 
+    const uint32_t ext7 = cpuid7_ebx();
+
     // SMEP (spec §3.4, §9.5): the kernel never executes user pages.
-    if (cpu_supports_smep()) {
-        uint64_t cr4 = 0;
-        asm volatile("mov %%cr4, %0" : "=r"(cr4));
-        cr4 |= CR4_SMEP;
-        asm volatile("mov %0, %%cr4" :: "r"(cr4) : "memory");
+    if ((ext7 & CPUID7_EBX_SMEP) != 0) {
+        write_cr4(read_cr4() | CR4_SMEP);
+        smep_enabled_ = (read_cr4() & CR4_SMEP) != 0;
+    }
+
+    // SMAP (spec rev 7 §4.3 E15): the kernel touches user virtual addresses
+    // only inside arch_user_access_begin()/arch_user_access_end() windows.
+    // Make sure AC is clear before the protection becomes active.
+    if ((ext7 & CPUID7_EBX_SMAP) != 0) {
+        arch_user_access_end();
+        write_cr4(read_cr4() | CR4_SMAP);
+        smap_enabled_ = (read_cr4() & CR4_SMAP) != 0;
     }
 
     kernel_pml4_phys_ = read_cr3() & ADDR_MASK;
@@ -90,6 +115,8 @@ bool Vmm::init() {
 
 bool Vmm::is_ready() { return ready_; }
 bool Vmm::nx_enabled() { return nx_enabled_; }
+bool Vmm::smep_enabled() { return smep_enabled_; }
+bool Vmm::smap_enabled() { return smap_enabled_; }
 uint64_t Vmm::kernel_pml4() { return kernel_pml4_phys_; }
 
 uint64_t* Vmm::get_next_table(uint64_t* table, size_t index, bool create, bool user_access) {

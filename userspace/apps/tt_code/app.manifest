@@ -1,0 +1,4 @@
+name=tt_code
+caps=gui,fs_read,fs_write,vault,clipboard,sysinfo
+system=1
+description=TT-Code

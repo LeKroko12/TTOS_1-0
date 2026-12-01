@@ -8,7 +8,9 @@
 #include "gui/wm.hpp"
 #include "mm/heap.hpp"
 #include "mm/pmm.hpp"
+#include "power/power.hpp"
 #include "proc/proc.hpp"
+#include "ttos/abi/ai.h"
 #include "ttos/abi/caps.h"
 #include "ttos/abi/kernel_rust.h"
 #include "ttos/abi/net.h"
@@ -59,13 +61,14 @@ constexpr uint32_t TERM_COL_ERR     = 0xFFFF6B6BU;
 constexpr uint32_t TERM_COL_MUTED   = 0xFF8B949EU;
 
 const char* const BUILTIN_CMDS[] = {
-    "help", "clear", "echo", "history",
+    "help", "clear", "echo", "history", "clip",
     "pwd", "cd", "ls", "mkdir", "rm", "mv", "cp", "touch",
     "cat", "stat",
     "ps", "kill", "run",
-    "open", "theme",
-    "net", "ping",
-    "sysinfo", "date", "lock", "sha256", "caps", "exit",
+    "open", "files", "monitor", "theme",
+    "net", "netcfg", "ping", "ai",
+    "sysinfo", "date", "lock", "vault", "sha256", "caps",
+    "shutdown", "reboot", "exit",
 };
 constexpr size_t BUILTIN_CMD_COUNT = sizeof(BUILTIN_CMDS) / sizeof(BUILTIN_CMDS[0]);
 
@@ -95,6 +98,7 @@ public:
     void on_resize(int content_w, int content_h) override;
     void on_focus(bool focused) override;
     void on_open_path(const char* abs_path) override;
+    uint32_t foreground_pid() const override;
 
 private:
     Window*          win_;
@@ -133,6 +137,9 @@ private:
     uint64_t         ping_step_start_ms_;
     uint64_t         ping_last_send_ms_;
 
+    int32_t          ai_req_id_;
+    size_t           ai_read_off_;
+
     bool             blink_on_;
     uint64_t         last_blink_ms_;
     bool             dragging_scroll_;
@@ -150,6 +157,7 @@ private:
     void             drain_console();
     void             poll_foreground();
     void             drain_pending_commands();
+    void             drain_pending_handoffs();
     void             step_script();
     void             start_script(const char* abs_path);
     void             spawn_fg(const char* abs_path, const char* args);
@@ -177,13 +185,18 @@ private:
     void             cmd_open(const char* arg);
     void             cmd_theme(const char* arg);
     void             cmd_net();
+    void             cmd_netcfg(const char* rest);
     void             cmd_ping(const char* rest);
     void             poll_ping(uint64_t now_ms);
     void             send_next_ping(uint64_t now_ms);
     void             finish_ping();
+    void             cmd_ai(const char* rest);
+    void             poll_ai();
     void             cmd_sysinfo();
     void             cmd_date();
     void             cmd_lock();
+    void             cmd_vault(const char* rest);
+    void             cmd_clip(const char* rest);
     void             cmd_sha256(const char* rest);
     void             cmd_caps(const char* arg);
 
@@ -211,6 +224,8 @@ TermApp::TermApp()
       ping_recv_(0),
       ping_step_start_ms_(0),
       ping_last_send_ms_(0),
+      ai_req_id_(0),
+      ai_read_off_(0),
       blink_on_(true),
       last_blink_ms_(0),
       dragging_scroll_(false) {
@@ -221,6 +236,10 @@ TermApp::TermApp()
 }
 
 TermApp::~TermApp() {
+    if (ai_req_id_ > 0) {
+        ttai_cancel(ai_req_id_);
+        ai_req_id_ = 0;
+    }
     if (ping_phase_ != PingPhase::IDLE) {
         ttnet_cancel(TTNET_OWNER_TERM);
         ping_phase_ = PingPhase::IDLE;
@@ -235,10 +254,15 @@ TermApp::~TermApp() {
     }
 }
 
+uint32_t TermApp::foreground_pid() const {
+    return fg_pid_;
+}
+
 void TermApp::on_create(Window& win) {
     win_ = &win;
     last_blink_ms_ = Timer::uptime_ms();
     append_line("TT-Shell (TTOS 1.0) - Gib 'help' fuer Befehle ein.", TERM_COL_INFO);
+    drain_pending_handoffs();
     drain_pending_commands();
     win_->invalidate();
 }
@@ -301,13 +325,18 @@ void TermApp::append_stream(const char* data, size_t len, uint32_t color) {
                 size_t last = (line_head_ + line_count_ - 1) % MAX_SCROLLBACK;
                 size_t l = util::str_len(st_->lines[last].text);
                 if (l > 0) {
+                    while (l > 1 && (static_cast<uint8_t>(st_->lines[last].text[l - 1]) & 0xC0U) == 0x80U) {
+                        --l;
+                    }
                     st_->lines[last].text[l - 1] = '\0';
                 }
             }
             continue;
         }
-        if (static_cast<uint8_t>(ch) < 0x20 || static_cast<uint8_t>(ch) > 0x7E) {
+        uint8_t ub = static_cast<uint8_t>(ch);
+        if (ub < 0x20U || ub == 0x7FU) {
             ch = '.';
+            ub = '.';
         }
         if (!open_line_ || line_count_ == 0) {
             append_line("", color);
@@ -315,7 +344,13 @@ void TermApp::append_stream(const char* data, size_t len, uint32_t color) {
         }
         size_t last = (line_head_ + line_count_ - 1) % MAX_SCROLLBACK;
         size_t l = util::str_len(st_->lines[last].text);
-        if (l + 1 >= LINE_CAP) {
+        size_t need = 1;
+        if (ub >= 0xC0U) {
+            if ((ub & 0xE0U) == 0xC0U) need = 2;
+            else if ((ub & 0xF0U) == 0xE0U) need = 3;
+            else if ((ub & 0xF8U) == 0xF0U) need = 4;
+        }
+        if (l + need >= LINE_CAP) {
             append_line("", color);
             open_line_ = true;
             last = (line_head_ + line_count_ - 1) % MAX_SCROLLBACK;
@@ -342,14 +377,15 @@ void TermApp::format_prompt(char* out, size_t cap) const {
 }
 
 size_t TermApp::visual_rows_for(const char* s, size_t cols, bool include_empty) {
-    size_t len = util::str_len(s);
-    if (len == 0) {
+    size_t byte_len = util::str_len(s);
+    size_t cp_len = util::utf8_count_cols(s, byte_len);
+    if (cp_len == 0) {
         return include_empty ? 1 : 0;
     }
     if (cols == 0) {
         cols = 1;
     }
-    return (len + cols - 1) / cols;
+    return (cp_len + cols - 1) / cols;
 }
 
 void TermApp::paint(Canvas& c) {
@@ -410,7 +446,8 @@ void TermApp::paint(Canvas& c) {
     char active_line[560];
     size_t ap = util::str_copy(active_line, sizeof(active_line), prompt_buf);
     util::str_append(active_line, ap, sizeof(active_line), input_.text());
-    size_t cursor_char_idx = prompt_len + input_.cursor();
+    size_t prompt_cols = util::utf8_count_cols(prompt_buf, prompt_len);
+    size_t cursor_col_idx = prompt_cols + util::utf8_count_cols(input_.text(), input_.cursor());
 
     size_t total_rows = 0;
     for (size_t i = 0; i < line_count_; ++i) {
@@ -438,49 +475,54 @@ void TermApp::paint(Canvas& c) {
         size_t len = util::str_len(txt);
         size_t rows = visual_rows_for(txt, cols, true);
 
+        size_t off = 0;
         for (size_t r = 0; r < rows; ++r) {
+            size_t seg = (off < len) ? util::utf8_advance_cols(txt + off, len - off, cols) : 0;
             if (cur_row >= first_vis_row && cur_row < first_vis_row + vis_rows) {
                 int y = base_y + static_cast<int>(cur_row - first_vis_row) * LINE_H;
-                size_t off = r * cols;
-                size_t seg = (len > off) ? ((len - off > cols) ? cols : (len - off)) : 0;
                 if (seg > 0) {
                     c.text_n(text_x, y, txt + off, seg, col, false);
                 }
             }
+            off += seg;
             ++cur_row;
         }
     }
 
     // Active prompt/input line
     size_t act_len = util::str_len(active_line);
+    size_t act_cp_len = util::utf8_count_cols(active_line, act_len);
+    size_t act_off = 0;
     for (size_t r = 0; r < active_rows; ++r) {
+        size_t seg = (act_off < act_len) ? util::utf8_advance_cols(active_line + act_off, act_len - act_off, cols) : 0;
         if (cur_row >= first_vis_row && cur_row < first_vis_row + vis_rows) {
             int y = base_y + static_cast<int>(cur_row - first_vis_row) * LINE_H;
-            size_t off = r * cols;
-            size_t seg = (act_len > off) ? ((act_len - off > cols) ? cols : (act_len - off)) : 0;
             if (seg > 0) {
-                if (off < prompt_len) {
-                    size_t p_seg = (prompt_len - off < seg) ? (prompt_len - off) : seg;
-                    c.text_n(text_x, y, active_line + off, p_seg, TERM_COL_PROMPT, true);
+                if (act_off < prompt_len) {
+                    size_t p_seg = (prompt_len - act_off < seg) ? (prompt_len - act_off) : seg;
+                    c.text_n(text_x, y, active_line + act_off, p_seg, TERM_COL_PROMPT, true);
                     if (seg > p_seg) {
-                        int px = text_x + static_cast<int>(p_seg) * CHAR_W;
-                        c.text_n(px, y, active_line + off + p_seg, seg - p_seg, TERM_COL_DEFAULT, false);
+                        size_t p_cols = util::utf8_count_cols(active_line + act_off, p_seg);
+                        int px = text_x + static_cast<int>(p_cols) * CHAR_W;
+                        c.text_n(px, y, active_line + act_off + p_seg, seg - p_seg, TERM_COL_DEFAULT, false);
                     }
                 } else {
-                    c.text_n(text_x, y, active_line + off, seg, TERM_COL_DEFAULT, false);
+                    c.text_n(text_x, y, active_line + act_off, seg, TERM_COL_DEFAULT, false);
                 }
             }
 
             // Draw caret if cursor falls on this visual row
-            size_t row_end = off + cols;
+            size_t row_cp_start = r * cols;
+            size_t row_cp_end = row_cp_start + cols;
             if (win_ && win_->focused() && blink_on_ &&
-                cursor_char_idx >= off &&
-                (cursor_char_idx < row_end || (r + 1 == active_rows && cursor_char_idx == act_len))) {
-                size_t col_in_row = cursor_char_idx - off;
+                cursor_col_idx >= row_cp_start &&
+                (cursor_col_idx < row_cp_end || (r + 1 == active_rows && cursor_col_idx == act_cp_len))) {
+                size_t col_in_row = cursor_col_idx - row_cp_start;
                 int cx = text_x + static_cast<int>(col_in_row) * CHAR_W;
                 c.fill_rect(cx, y + 1, 2, LINE_H - 2, TERM_COL_PROMPT);
             }
         }
+        act_off += seg;
         ++cur_row;
     }
 
@@ -603,11 +645,11 @@ void TermApp::poll_foreground() {
 }
 
 void TermApp::drain_pending_commands() {
-    if (fg_pid_ != 0 || script_active_ || ping_phase_ != PingPhase::IDLE) {
+    if (fg_pid_ != 0 || script_active_ || ping_phase_ != PingPhase::IDLE || ai_req_id_ > 0) {
         return;
     }
     char cmd[256];
-    while (fg_pid_ == 0 && !script_active_ && ping_phase_ == PingPhase::IDLE &&
+    while (fg_pid_ == 0 && !script_active_ && ping_phase_ == PingPhase::IDLE && ai_req_id_ <= 0 &&
            util::dequeue_term_command(cmd, sizeof(cmd))) {
         char pbuf[560];
         format_prompt(pbuf, sizeof(pbuf));
@@ -621,10 +663,32 @@ void TermApp::drain_pending_commands() {
     }
 }
 
+void TermApp::drain_pending_handoffs() {
+    char line[256];
+    char sender[32];
+    bool changed = false;
+    while (util::dequeue_term_handoff(line, sizeof(line), sender, sizeof(sender))) {
+        input_.set_text(line);
+        draft_input_[0] = '\0';
+        hist_pos_ = hist_count_;
+        char info[96];
+        size_t ip = util::str_copy(info, sizeof(info), "Uebergeben von ");
+        ip = util::str_append(info, ip, sizeof(info), sender);
+        util::str_append(info, ip, sizeof(info), ": Enter startet");
+        append_line(info, TERM_COL_INFO);
+        changed = true;
+    }
+    if (changed && win_) {
+        win_->invalidate();
+    }
+}
+
 void TermApp::on_tick(uint64_t now_ms) {
     poll_foreground();
     poll_ping(now_ms);
-    if (fg_pid_ == 0 && !script_active_ && ping_phase_ == PingPhase::IDLE) {
+    poll_ai();
+    drain_pending_handoffs();
+    if (fg_pid_ == 0 && !script_active_ && ping_phase_ == PingPhase::IDLE && ai_req_id_ <= 0) {
         drain_pending_commands();
     }
     if (now_ms - last_blink_ms_ >= 500ULL) {
@@ -646,6 +710,7 @@ void TermApp::on_focus(bool focused) {
     if (focused) {
         blink_on_ = true;
         last_blink_ms_ = Timer::uptime_ms();
+        drain_pending_handoffs();
         drain_pending_commands();
     }
     if (win_) {
@@ -705,6 +770,47 @@ void TermApp::on_key(const KeyEvent& ev) {
         return;
     }
 
+    if (ev.ctrl && ev.shift && (ev.ch == 'c' || ev.ch == 'C')) {
+        const char* txt = input_.text();
+        Wm::clipboard_set(txt, util::str_len(txt), 0);
+        return;
+    }
+
+    if (ev.ctrl && ev.shift && (ev.ch == 'v' || ev.ch == 'V')) {
+        char clip[LineEdit::CAPACITY + 1];
+        size_t n = Wm::clipboard_get(clip, sizeof(clip) - 1);
+        if (n >= sizeof(clip)) {
+            n = sizeof(clip) - 1;
+        }
+        size_t w = 0;
+        for (size_t i = 0; i < n; ++i) {
+            uint8_t b = static_cast<uint8_t>(clip[i]);
+            if (b == '\n' || b == '\r') {
+                break;
+            }
+            if (b < 0x20U || b == 0x7FU) {
+                continue;
+            }
+            clip[w++] = static_cast<char>(b);
+        }
+        while (w > 0 && (static_cast<uint8_t>(clip[w - 1]) & 0xC0U) == 0x80U) {
+            // Only drop trailing incomplete continuation bytes if cut mid-codepoint at buffer cap
+            if (n < sizeof(clip) - 1) {
+                break;
+            }
+            --w;
+        }
+        if (w > 0 && n == sizeof(clip) - 1 && (static_cast<uint8_t>(clip[w - 1]) & 0xC0U) == 0xC0U) {
+            --w;
+        }
+        clip[w] = '\0';
+        if (w > 0 && input_.insert(clip)) {
+            scroll_from_bottom_ = 0;
+            if (win_) win_->invalidate();
+        }
+        return;
+    }
+
     if (ping_phase_ != PingPhase::IDLE) {
         if (ev.ctrl && (ev.ch == 'c' || ev.ch == 'C')) {
             script_active_ = false;
@@ -734,6 +840,9 @@ void TermApp::on_key(const KeyEvent& ev) {
             if (win_) win_->invalidate();
             return;
         }
+        if (ev.ctrl && (ev.ch == 'v' || ev.ch == 'V' || ev.ch == 'x' || ev.ch == 'X')) {
+            return;
+        }
         if (ev.special == KeySpecial::ENTER) {
             char line[260];
             size_t len = util::str_copy(line, sizeof(line) - 1, input_.text());
@@ -756,6 +865,30 @@ void TermApp::on_key(const KeyEvent& ev) {
     }
 
     // Shell prompt key handling
+    if (ev.ctrl && (ev.ch == 'c' || ev.ch == 'C')) {
+        if (ai_req_id_ > 0) {
+            ttai_cancel(ai_req_id_);
+            ai_req_id_ = 0;
+            script_active_ = false;
+            finish_open_line();
+            append_line("^C", TERM_COL_WARN);
+            if (win_) win_->invalidate();
+            return;
+        }
+        char pbuf[560];
+        format_prompt(pbuf, sizeof(pbuf));
+        size_t pp = util::str_len(pbuf);
+        pp = util::str_append(pbuf, pp, sizeof(pbuf), input_.text());
+        util::str_append(pbuf, pp, sizeof(pbuf), "^C");
+        append_line(pbuf, TERM_COL_WARN);
+        input_.clear();
+        draft_input_[0] = '\0';
+        if (win_) win_->invalidate();
+        return;
+    }
+    if (ev.ctrl && (ev.ch == 'v' || ev.ch == 'V' || ev.ch == 'x' || ev.ch == 'X')) {
+        return;
+    }
     if (ev.special == KeySpecial::PAGE_UP) {
         scroll_from_bottom_ += 8;
         if (win_) win_->invalidate();
@@ -1132,7 +1265,7 @@ void TermApp::step_script() {
         script_active_ = false;
         return;
     }
-    while (script_active_ && fg_pid_ == 0 && ping_phase_ == PingPhase::IDLE) {
+    while (script_active_ && fg_pid_ == 0 && ping_phase_ == PingPhase::IDLE && ai_req_id_ <= 0) {
         if (script_pos_ >= script_len_) {
             script_active_ = false;
             break;
@@ -1182,6 +1315,7 @@ void TermApp::exec_line(const char* raw_line) {
         return;
     }
 
+    const char* raw_after_cmd = (s[pos] == ' ') ? (s + pos + 1) : (s + pos);
     const char* rest = s + pos;
     while (*rest != '\0' && util::is_space(*rest)) {
         ++rest;
@@ -1193,6 +1327,8 @@ void TermApp::exec_line(const char* raw_line) {
         clear_scrollback();
     } else if (util::str_eq(cmd, "echo")) {
         cmd_echo(rest);
+    } else if (util::str_eq(cmd, "clip")) {
+        cmd_clip(raw_after_cmd);
     } else if (util::str_eq(cmd, "history")) {
         if (st_) {
             for (size_t i = 0; i < hist_count_; ++i) {
@@ -1231,22 +1367,52 @@ void TermApp::exec_line(const char* raw_line) {
         cmd_run(rest);
     } else if (util::str_eq(cmd, "open")) {
         cmd_open(rest);
+    } else if (util::str_eq(cmd, "files")) {
+        char target[Vfs::PATH_MAX];
+        size_t tpos = 0;
+        if (rest && next_token(rest, tpos, target, sizeof(target)) > 0) {
+            char norm[Vfs::PATH_MAX];
+            int rc = Vfs::normalize(cwd_, target, norm, sizeof(norm));
+            if (rc != TTOS_OK) {
+                append_line(Vfs::strerror(rc), TERM_COL_ERR);
+            } else if (!Wm::launch("files", norm)) {
+                append_line("Konnte TT-Files nicht starten.", TERM_COL_ERR);
+            }
+        } else {
+            if (!Wm::launch("files", nullptr)) {
+                append_line("Konnte TT-Files nicht starten.", TERM_COL_ERR);
+            }
+        }
+    } else if (util::str_eq(cmd, "monitor")) {
+        if (!Wm::launch("monitor", nullptr)) {
+            append_line("Konnte TT-Monitor nicht starten.", TERM_COL_ERR);
+        }
     } else if (util::str_eq(cmd, "theme")) {
         cmd_theme(rest);
     } else if (util::str_eq(cmd, "net")) {
         cmd_net();
+    } else if (util::str_eq(cmd, "netcfg")) {
+        cmd_netcfg(rest);
     } else if (util::str_eq(cmd, "ping")) {
         cmd_ping(rest);
+    } else if (util::str_eq(cmd, "ai")) {
+        cmd_ai(rest);
     } else if (util::str_eq(cmd, "sysinfo")) {
         cmd_sysinfo();
     } else if (util::str_eq(cmd, "date")) {
         cmd_date();
     } else if (util::str_eq(cmd, "lock")) {
         cmd_lock();
+    } else if (util::str_eq(cmd, "vault")) {
+        cmd_vault(rest);
     } else if (util::str_eq(cmd, "sha256")) {
         cmd_sha256(rest);
     } else if (util::str_eq(cmd, "caps")) {
         cmd_caps(rest);
+    } else if (util::str_eq(cmd, "shutdown")) {
+        ttos::power::request(ttos::power::Action::POWEROFF, ttos::power::Reason::USER);
+    } else if (util::str_eq(cmd, "reboot")) {
+        ttos::power::request(ttos::power::Action::REBOOT, ttos::power::Reason::USER);
     } else if (util::str_eq(cmd, "exit")) {
         script_active_ = false;
         if (win_) {
@@ -1289,7 +1455,11 @@ void TermApp::exec_line(const char* raw_line) {
 
         VfsStat st{};
         if (Vfs::stat(bin_path, &st) == TTOS_OK && st.file_type != fs::VFS_TYPE_DIR) {
-            if (util::str_eq(bin_path, "/bin/python.elf") || util::str_eq(bin_path, "/bin/qjs.elf")) {
+            if (util::str_eq(bin_path, "/bin/tt_monitor.elf")) {
+                Wm::launch("monitor", nullptr);
+            } else if (util::str_eq(bin_path, "/bin/tt_files.elf")) {
+                Wm::launch("files", nullptr);
+            } else if (util::str_eq(bin_path, "/bin/python.elf") || util::str_eq(bin_path, "/bin/qjs.elf")) {
                 char norm_args[Vfs::PATH_MAX + 256];
                 normalize_runtime_args(bin_path, rest, norm_args, sizeof(norm_args));
                 spawn_fg(bin_path, norm_args);
@@ -1310,13 +1480,17 @@ void TermApp::exec_line(const char* raw_line) {
 void TermApp::cmd_help() {
     append_line("Eingebaute Befehle:", TERM_COL_INFO);
     append_line("  Allgemein : help, clear, echo <txt> [>|>> f], history, exit", TERM_COL_DEFAULT);
+    append_line("  Ablage    : clip [text|-c]  (Ctrl+Shift+C/V fuer Eingabe)", TERM_COL_DEFAULT);
     append_line("  Dateien   : pwd, cd <p>, ls [-l] [p], mkdir <p>, rm <p>", TERM_COL_DEFAULT);
     append_line("              mv <a> <b>, cp <a> <b>, touch <p>, cat <p>, stat <p>", TERM_COL_DEFAULT);
     append_line("  Prozesse  : ps, kill <pid>, run <prog|pfad> [args], caps <pid>", TERM_COL_DEFAULT);
     append_line("  Python    : python [datei.py [args]] (REPL ohne Argumente)", TERM_COL_DEFAULT);
     append_line("  JavaScript: qjs [datei.js|datei.ts [args]] (REPL ohne Argumente)", TERM_COL_DEFAULT);
-    append_line("  Netzwerk  : net, ping <ip|name> [anzahl]", TERM_COL_DEFAULT);
-    append_line("  System    : open <p>, theme [hell|dunkel], sysinfo, date, lock", TERM_COL_DEFAULT);
+    append_line("  Netzwerk  : net, netcfg [dhcp [--save] | static <ip>/<p> [gw] [dns] [--save]]", TERM_COL_DEFAULT);
+    append_line("              ping <ip|name> [anzahl]", TERM_COL_DEFAULT);
+    append_line("  KI        : ai [<text>|route [local|host [--save]]|stop]", TERM_COL_DEFAULT);
+    append_line("  System    : open <p>, files [p], monitor, theme [hell|dunkel], sysinfo", TERM_COL_DEFAULT);
+    append_line("              date, lock, vault [lock], shutdown, reboot", TERM_COL_DEFAULT);
     append_line("  Krypto    : sha256 <datei|-t text>", TERM_COL_DEFAULT);
     append_line("  Hinweise  : /bin/<name>.elf, *.py, *.js und *.ts lassen sich direkt starten.", TERM_COL_MUTED);
 }
@@ -1770,7 +1944,11 @@ void TermApp::cmd_run(const char* rest) {
         }
     }
 
-    if (util::ends_with_ci(resolved, ".ttsh")) {
+    if (util::str_eq(resolved, "/bin/tt_monitor.elf")) {
+        Wm::launch("monitor", nullptr);
+    } else if (util::str_eq(resolved, "/bin/tt_files.elf")) {
+        Wm::launch("files", nullptr);
+    } else if (util::ends_with_ci(resolved, ".ttsh")) {
         start_script(resolved);
     } else if (util::ends_with_ci(resolved, ".py")) {
         spawn_with_script("/bin/python.elf", resolved, args);
@@ -1865,6 +2043,7 @@ void TermApp::cmd_net() {
     const char* dhcp_s = "aus";
     if (info.dhcp_state == TTOS_NET_DHCP_RUNNING) dhcp_s = "laeuft";
     else if (info.dhcp_state == TTOS_NET_DHCP_BOUND) dhcp_s = "gebunden";
+    else if (info.dhcp_state == TTOS_NET_DHCP_STATIC) dhcp_s = "statisch";
     p = util::str_copy(line, sizeof(line), "DHCP       : ");
     util::str_append(line, p, sizeof(line), dhcp_s);
     append_line(line, TERM_COL_DEFAULT);
@@ -1889,6 +2068,155 @@ void TermApp::cmd_net() {
     p = util::str_append(line, p, sizeof(line), " aus=");
     util::str_append_uint(line, p, sizeof(line), info.out_blocked);
     append_line(line, TERM_COL_DEFAULT);
+}
+
+void TermApp::cmd_netcfg(const char* rest) {
+    if (!rest || rest[0] == '\0') {
+        ttnet_ipcfg_t cfg{};
+        ttnet_get_ipcfg(&cfg);
+        char line[160], ip_s[20], gw_s[20], dns_s[20];
+        util::format_ipv4(cfg.ip, ip_s, sizeof(ip_s));
+        util::format_ipv4(cfg.gateway, gw_s, sizeof(gw_s));
+        util::format_ipv4(cfg.dns, dns_s, sizeof(dns_s));
+
+        const char* src_s = "Benutzer";
+        if (cfg.source == TTNET_IPCFG_SRC_CMDLINE) src_s = "Kernel-Cmdline";
+        else if (cfg.source == TTNET_IPCFG_SRC_DB) src_s = "gespeichert";
+
+        size_t p = util::str_copy(line, sizeof(line), "Modus  : ");
+        p = util::str_append(line, p, sizeof(line), cfg.mode == TTNET_IPCFG_STATIC ? "statisch" : "DHCP");
+        p = util::str_append(line, p, sizeof(line), " (Quelle: ");
+        p = util::str_append(line, p, sizeof(line), src_s);
+        if (cfg.persist) {
+            p = util::str_append(line, p, sizeof(line), ", dauerhaft");
+        }
+        util::str_append_char(line, p, sizeof(line), ')');
+        append_line(line, TERM_COL_INFO);
+
+        p = util::str_copy(line, sizeof(line), "IP     : ");
+        if (cfg.ip[0] || cfg.ip[1] || cfg.ip[2] || cfg.ip[3]) {
+            p = util::str_append(line, p, sizeof(line), ip_s);
+            p = util::str_append_char(line, p, sizeof(line), '/');
+            util::str_append_uint(line, p, sizeof(line), cfg.prefix_len);
+        } else {
+            util::str_append(line, p, sizeof(line), "0.0.0.0/0");
+        }
+        append_line(line, TERM_COL_DEFAULT);
+
+        p = util::str_copy(line, sizeof(line), "Gateway: ");
+        util::str_append(line, p, sizeof(line), gw_s);
+        append_line(line, TERM_COL_DEFAULT);
+
+        p = util::str_copy(line, sizeof(line), "DNS    : ");
+        util::str_append(line, p, sizeof(line), dns_s);
+        append_line(line, TERM_COL_DEFAULT);
+        return;
+    }
+
+    size_t pos = 0;
+    char sub[32];
+    if (next_token(rest, pos, sub, sizeof(sub)) == 0) {
+        return;
+    }
+
+    ttnet_ipcfg_t cfg{};
+    cfg.source = TTNET_IPCFG_SRC_USER;
+
+    if (util::str_eq(sub, "dhcp")) {
+        cfg.mode = TTNET_IPCFG_DHCP;
+        char tok[32];
+        while (next_token(rest, pos, tok, sizeof(tok)) > 0) {
+            if (util::str_eq(tok, "--save")) {
+                cfg.persist = 1;
+            } else {
+                char err[128];
+                size_t ep = util::str_copy(err, sizeof(err), "netcfg: ");
+                util::str_append(err, ep, sizeof(err), Vfs::strerror(TTOS_ERR_INVAL));
+                append_line(err, TERM_COL_ERR);
+                return;
+            }
+        }
+    } else if (util::str_eq(sub, "static")) {
+        cfg.mode = TTNET_IPCFG_STATIC;
+        char ip_tok[64];
+        if (next_token(rest, pos, ip_tok, sizeof(ip_tok)) == 0) {
+            char err[128];
+            size_t ep = util::str_copy(err, sizeof(err), "netcfg: ");
+            util::str_append(err, ep, sizeof(err), Vfs::strerror(TTOS_ERR_INVAL));
+            append_line(err, TERM_COL_ERR);
+            return;
+        }
+        char* slash = nullptr;
+        for (size_t i = 0; ip_tok[i] != '\0'; ++i) {
+            if (ip_tok[i] == '/') {
+                slash = ip_tok + i;
+                break;
+            }
+        }
+        uint64_t pfx = 0;
+        if (!slash) {
+            char err[128];
+            size_t ep = util::str_copy(err, sizeof(err), "netcfg: ");
+            util::str_append(err, ep, sizeof(err), Vfs::strerror(TTOS_ERR_INVAL));
+            append_line(err, TERM_COL_ERR);
+            return;
+        }
+        *slash = '\0';
+        if (!util::parse_ipv4(ip_tok, cfg.ip) || !util::parse_uint(slash + 1, &pfx) || pfx < 1 || pfx > 30) {
+            char err[128];
+            size_t ep = util::str_copy(err, sizeof(err), "netcfg: ");
+            util::str_append(err, ep, sizeof(err), Vfs::strerror(TTOS_ERR_INVAL));
+            append_line(err, TERM_COL_ERR);
+            return;
+        }
+        cfg.prefix_len = static_cast<uint8_t>(pfx);
+
+        int ip_arg_idx = 0;
+        char tok[64];
+        while (next_token(rest, pos, tok, sizeof(tok)) > 0) {
+            if (util::str_eq(tok, "--save")) {
+                cfg.persist = 1;
+                continue;
+            }
+            if (ip_arg_idx == 0) {
+                if (!util::parse_ipv4(tok, cfg.gateway)) {
+                    char err[128];
+                    size_t ep = util::str_copy(err, sizeof(err), "netcfg: ");
+                    util::str_append(err, ep, sizeof(err), Vfs::strerror(TTOS_ERR_INVAL));
+                    append_line(err, TERM_COL_ERR);
+                    return;
+                }
+            } else if (ip_arg_idx == 1) {
+                if (!util::parse_ipv4(tok, cfg.dns)) {
+                    char err[128];
+                    size_t ep = util::str_copy(err, sizeof(err), "netcfg: ");
+                    util::str_append(err, ep, sizeof(err), Vfs::strerror(TTOS_ERR_INVAL));
+                    append_line(err, TERM_COL_ERR);
+                    return;
+                }
+            } else {
+                char err[128];
+                size_t ep = util::str_copy(err, sizeof(err), "netcfg: ");
+                util::str_append(err, ep, sizeof(err), Vfs::strerror(TTOS_ERR_INVAL));
+                append_line(err, TERM_COL_ERR);
+                return;
+            }
+            ++ip_arg_idx;
+        }
+    } else {
+        append_line("Verwendung: netcfg [dhcp [--save] | static <ip>/<p> [gw] [dns] [--save]]", TERM_COL_WARN);
+        return;
+    }
+
+    int32_t rc = ttnet_set_ipcfg(&cfg);
+    if (rc != TTOS_OK) {
+        char err[128];
+        size_t ep = util::str_copy(err, sizeof(err), "netcfg: ");
+        util::str_append(err, ep, sizeof(err), Vfs::strerror(rc));
+        append_line(err, TERM_COL_ERR);
+        return;
+    }
+    append_line(cfg.mode == TTNET_IPCFG_STATIC ? "netcfg: Statische IP gesetzt." : "netcfg: DHCP aktiviert.", TERM_COL_INFO);
 }
 
 void TermApp::finish_ping() {
@@ -2061,6 +2389,229 @@ void TermApp::poll_ping(uint64_t now_ms) {
     }
 }
 
+void TermApp::cmd_ai(const char* rest) {
+    auto format_route_line = [](const ttos_ai_info_t& info, char* out, size_t cap) {
+        const char* r = (info.route == TTOS_AI_ROUTE_HOST) ? "Host" : "lokal";
+        const char* s = "Standard";
+        if (info.route_source == TTOS_AI_SRC_USER) s = "Benutzer";
+        else if (info.route_source == TTOS_AI_SRC_DB) s = "gespeichert";
+        size_t p = util::str_copy(out, cap, "KI-Route: ");
+        p = util::str_append(out, p, cap, r);
+        p = util::str_append(out, p, cap, " (");
+        p = util::str_append(out, p, cap, s);
+        util::str_append_char(out, p, cap, ')');
+    };
+
+    if (!rest || rest[0] == '\0') {
+        ttos_ai_info_t info{};
+        ttai_get_info(&info);
+        char line[160];
+        format_route_line(info, line, sizeof(line));
+        append_line(line, TERM_COL_INFO);
+
+        const char* eng_s = "nicht verfuegbar";
+        if (info.local_state == TTOS_AI_LOCAL_IDLE) eng_s = "bereit";
+        else if (info.local_state == TTOS_AI_LOCAL_STARTING) eng_s = "startet...";
+        else if (info.local_state == TTOS_AI_LOCAL_READY) eng_s = "bereit";
+        else if (info.local_state == TTOS_AI_LOCAL_BUSY) eng_s = "rechnet...";
+        size_t p = util::str_copy(line, sizeof(line), "Lokale Engine: ");
+        p = util::str_append(line, p, sizeof(line), eng_s);
+        if (info.local_model[0] != '\0') {
+            p = util::str_append_char(line, p, sizeof(line), ' ');
+            util::str_append(line, p, sizeof(line), info.local_model);
+        }
+        append_line(line, TERM_COL_DEFAULT);
+
+        const char* host_s = "kein COM2";
+        if (info.host_state == TTAI_STATE_CONNECTED) host_s = "verbunden";
+        else if (info.host_state == TTAI_STATE_WAITING) host_s = "wartet";
+        else if (info.host_state == TTAI_STATE_BLOCKED) host_s = "gesperrt";
+        p = util::str_copy(line, sizeof(line), "Host-Bridge: ");
+        p = util::str_append(line, p, sizeof(line), host_s);
+        if (info.host_state == TTAI_STATE_CONNECTED && info.host_model[0] != '\0') {
+            p = util::str_append_char(line, p, sizeof(line), ' ');
+            util::str_append(line, p, sizeof(line), info.host_model);
+        }
+        append_line(line, TERM_COL_DEFAULT);
+        return;
+    }
+
+    if (util::str_eq(rest, "stop")) {
+        if (ai_req_id_ > 0) {
+            ttai_cancel(ai_req_id_);
+            ai_req_id_ = 0;
+            finish_open_line();
+            append_line("ai: abgebrochen", TERM_COL_WARN);
+            step_script();
+            if (fg_pid_ == 0 && ping_phase_ == PingPhase::IDLE && ai_req_id_ <= 0) {
+                drain_pending_commands();
+            }
+        } else {
+            append_line("ai: keine laufende Anfrage", TERM_COL_MUTED);
+        }
+        return;
+    }
+
+    if (util::str_eq(rest, "route") || util::str_starts_with(rest, "route ") || util::str_starts_with(rest, "route\t")) {
+        size_t pos = 0;
+        char sub[32];
+        next_token(rest, pos, sub, sizeof(sub)); // "route"
+        char tok1[32];
+        if (next_token(rest, pos, tok1, sizeof(tok1)) == 0) {
+            ttos_ai_info_t info{};
+            ttai_get_info(&info);
+            char line[160];
+            format_route_line(info, line, sizeof(line));
+            append_line(line, TERM_COL_INFO);
+            return;
+        }
+        uint32_t route = 0;
+        if (util::str_eq(tok1, "local")) {
+            route = TTOS_AI_ROUTE_LOCAL;
+        } else if (util::str_eq(tok1, "host")) {
+            route = TTOS_AI_ROUTE_HOST;
+        } else {
+            append_line("Verwendung: ai route [local|host [--save]]", TERM_COL_WARN);
+            return;
+        }
+        bool save = false;
+        char tok2[32];
+        if (next_token(rest, pos, tok2, sizeof(tok2)) > 0) {
+            if (!util::str_eq(tok2, "--save") || next_token(rest, pos, tok2, sizeof(tok2)) > 0) {
+                append_line("Verwendung: ai route [local|host [--save]]", TERM_COL_WARN);
+                return;
+            }
+            save = true;
+        }
+        int32_t rc = ttai_set_route(route, save);
+        if (rc != TTOS_OK) {
+            char err[128];
+            size_t ep = util::str_copy(err, sizeof(err), "ai: ");
+            util::str_append(err, ep, sizeof(err), Vfs::strerror(rc));
+            append_line(err, TERM_COL_ERR);
+            return;
+        }
+        char line[96];
+        size_t lp = util::str_copy(line, sizeof(line),
+                                   route == TTOS_AI_ROUTE_LOCAL ? "KI-Route: lokal" : "KI-Route: Host");
+        if (save) {
+            util::str_append(line, lp, sizeof(line), " (gespeichert)");
+        }
+        append_line(line, TERM_COL_INFO);
+        return;
+    }
+
+    if (ai_req_id_ > 0) {
+        append_line("ai: KI belegt", TERM_COL_WARN);
+        return;
+    }
+
+    ttos_ai_params_t params{};
+    params.route             = TTOS_AI_ROUTE_DEFAULT;
+    params.max_tokens        = 0;
+    params.temperature_milli = TTOS_AI_TEMP_DEFAULT;
+    params.top_p_milli       = 0;
+    params.seed              = 0;
+    params.model[0]          = '\0';
+
+    int32_t id = ttai_submit_ex(0, &params, reinterpret_cast<const uint8_t*>(rest), util::str_len(rest));
+    if (id < 0) {
+        if (id == TTOS_ERR_AGAIN) {
+            append_line("ai: KI belegt", TERM_COL_ERR);
+        } else if (id == TTOS_ERR_NOENT) {
+            append_line("ai: lokale Engine nicht verfuegbar", TERM_COL_ERR);
+        } else if (id == TTOS_ERR_NETDOWN) {
+            append_line("ai: Host-Bridge nicht verbunden", TERM_COL_ERR);
+        } else if (id == TTOS_ERR_PERM) {
+            append_line("ai: Host-Route gesperrt", TERM_COL_ERR);
+        } else {
+            char err[128];
+            size_t ep = util::str_copy(err, sizeof(err), "ai: ");
+            util::str_append(err, ep, sizeof(err), Vfs::strerror(id));
+            append_line(err, TERM_COL_ERR);
+        }
+        return;
+    }
+
+    ai_req_id_ = id;
+    ai_read_off_ = 0;
+    poll_ai();
+}
+
+void TermApp::poll_ai() {
+    if (ai_req_id_ <= 0) {
+        return;
+    }
+    for (;;) {
+        uint8_t chunk[512];
+        int32_t status = TTAI_REQ_RUNNING;
+        int64_t n = ttai_read(ai_req_id_, ai_read_off_, chunk, sizeof(chunk), &status);
+        if (n < 0) {
+            finish_open_line();
+            char err[128];
+            size_t ep = util::str_copy(err, sizeof(err), "ai: ");
+            util::str_append(err, ep, sizeof(err), Vfs::strerror(static_cast<int>(n)));
+            append_line(err, TERM_COL_ERR);
+            ai_req_id_ = 0;
+            step_script();
+            if (fg_pid_ == 0 && ping_phase_ == PingPhase::IDLE && ai_req_id_ <= 0) {
+                drain_pending_commands();
+            }
+            if (win_) win_->invalidate();
+            return;
+        }
+        if (n > 0) {
+            size_t un = static_cast<size_t>(n);
+            size_t complete = (status == TTAI_REQ_RUNNING)
+                ? util::utf8_complete_prefix_len(chunk, un)
+                : un;
+            if (complete > 0) {
+                append_stream(reinterpret_cast<const char*>(chunk), complete, TERM_COL_DEFAULT);
+                ai_read_off_ += complete;
+                if (win_) win_->invalidate();
+            }
+            if (complete == 0 && status == TTAI_REQ_RUNNING) {
+                break;
+            }
+        }
+        if (status == TTAI_REQ_DONE && n == 0) {
+            finish_open_line();
+            ai_req_id_ = 0;
+            if (win_) win_->invalidate();
+            step_script();
+            if (fg_pid_ == 0 && ping_phase_ == PingPhase::IDLE && ai_req_id_ <= 0) {
+                drain_pending_commands();
+            }
+            return;
+        }
+        if (status == TTAI_REQ_ERROR) {
+            uint8_t err_buf[200];
+            int32_t st2 = TTAI_REQ_ERROR;
+            int64_t en = ttai_read(ai_req_id_, 0, err_buf, sizeof(err_buf) - 1, &st2);
+            finish_open_line();
+            char err[224];
+            size_t ep = util::str_copy(err, sizeof(err), "ai: ");
+            if (en > 0) {
+                err_buf[en] = '\0';
+                util::str_append(err, ep, sizeof(err), reinterpret_cast<const char*>(err_buf));
+            } else {
+                util::str_append(err, ep, sizeof(err), "Fehler");
+            }
+            append_line(err, TERM_COL_ERR);
+            ai_req_id_ = 0;
+            if (win_) win_->invalidate();
+            step_script();
+            if (fg_pid_ == 0 && ping_phase_ == PingPhase::IDLE && ai_req_id_ <= 0) {
+                drain_pending_commands();
+            }
+            return;
+        }
+        if (n == 0) {
+            break;
+        }
+    }
+}
+
 void TermApp::cmd_sysinfo() {
     TtfsStats fst = Vfs::stats();
     ttos_proc_info_t procs[32]{};
@@ -2144,6 +2695,77 @@ void TermApp::cmd_lock() {
     Vfs::lock();
     Wm::show_unlock_dialog();
     append_line("TTFS gesperrt.", TERM_COL_INFO);
+}
+
+void TermApp::cmd_vault(const char* rest) {
+    if (!rest || rest[0] == '\0') {
+        if (!Vfs::is_unlocked()) {
+            append_line("Tresor: gesperrt (TTFS gesperrt)", TERM_COL_WARN);
+            return;
+        }
+        int vst = Vfs::vault_state();
+        if (vst == Vfs::VAULT_NONE) {
+            append_line("Tresor: nicht eingerichtet", TERM_COL_INFO);
+        } else if (vst == Vfs::VAULT_LOCKED) {
+            append_line("Tresor: gesperrt", TERM_COL_WARN);
+        } else if (vst == Vfs::VAULT_UNLOCKED) {
+            append_line("Tresor: entsperrt", TERM_COL_PROMPT);
+        } else {
+            append_line(Vfs::strerror(vst), TERM_COL_ERR);
+        }
+        return;
+    }
+    if (util::str_eq(rest, "lock")) {
+        Vfs::vault_lock();
+        append_line("Tresor gesperrt.", TERM_COL_INFO);
+        return;
+    }
+    append_line("Verwendung: vault [lock]", TERM_COL_WARN);
+}
+
+void TermApp::cmd_clip(const char* rest) {
+    if (!rest || rest[0] == '\0') {
+        if (!st_) {
+            return;
+        }
+        size_t sz = Wm::clipboard_size();
+        if (sz == 0) {
+            append_line("(leer)", TERM_COL_MUTED);
+            return;
+        }
+        size_t n = Wm::clipboard_get(st_->file_scratch, sizeof(st_->file_scratch) - 1);
+        if (n >= sizeof(st_->file_scratch)) {
+            n = sizeof(st_->file_scratch) - 1;
+        }
+        st_->file_scratch[n] = '\0';
+        size_t pos = 0;
+        while (pos < n) {
+            size_t end = pos;
+            while (end < n && st_->file_scratch[end] != '\n') {
+                ++end;
+            }
+            char line[LINE_CAP];
+            size_t w = 0;
+            for (size_t i = pos; i < end && w + 1 < sizeof(line); ++i) {
+                char c = st_->file_scratch[i];
+                if (c != '\r') {
+                    line[w++] = c;
+                }
+            }
+            line[w] = '\0';
+            append_line(line, TERM_COL_DEFAULT);
+            pos = (end < n) ? (end + 1) : n;
+        }
+        return;
+    }
+    if (util::str_eq(rest, "-c")) {
+        Wm::clipboard_clear();
+        return;
+    }
+    int32_t rc = Wm::clipboard_set(rest, util::str_len(rest), 0);
+    if (rc != TTOS_OK) {
+        append_line(Vfs::strerror(rc), TERM_COL_ERR);
+    }
 }
 
 void TermApp::cmd_sha256(const char* rest) {
@@ -2241,7 +2863,7 @@ void TermApp::cmd_caps(const char* arg) {
     util::str_append(line, lp, sizeof(line), " Capabilities:");
     append_line(line, TERM_COL_INFO);
 
-    for (unsigned bit = 0; bit < 9; ++bit) {
+    for (unsigned bit = 0; bit < 13; ++bit) {
         uint64_t cap = 1ULL << bit;
         if (!(decl & cap) && !(gran & cap)) {
             continue;

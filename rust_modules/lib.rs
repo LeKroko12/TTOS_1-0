@@ -9,6 +9,7 @@ pub mod klog;
 pub mod net_sec;
 pub mod sandbox;
 pub mod ttfs;
+pub mod wipe;
 
 #[panic_handler]
 fn panic(info: &PanicInfo) -> ! {

@@ -1,0 +1,3 @@
+name=llm
+caps=console,ai
+description=TT-AI lokale Engine (llama2.c)

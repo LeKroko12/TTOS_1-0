@@ -21,6 +21,9 @@ public:
     static bool read_block(uint64_t block_idx, uint8_t* buf_4k);
     static bool write_block(uint64_t block_idx, const uint8_t* buf_4k);
     static void zero_ram_disk();
+    // Zero-trace shutdown (spec rev 7 §5.1, §5.12 step 8): zero-fills the RAM
+    // copy of the block device. The disk itself is never written here.
+    static void wipe();
 
     static uint64_t blocked_write_attempts();
 

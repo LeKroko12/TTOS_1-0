@@ -1,5 +1,16 @@
-/* TTOS 1.0 - QuickJS port: event loop, job queue, JS timers, exception output
- * (spec rev 5 §7.9.3, §7.9.7).
+/* TTOS 1.0 - QuickJS port: event loop, job queue, JS timers, event sources,
+ * exception output (spec rev 5 §7.9.3, §7.9.7, rev 9 §7.25, rev 10 §7.32).
+ *
+ * qjs_loop_step() is one iteration of the main loop (jobs, due JS timers, one
+ * NET_POLL over TT-UI windows and event sources with a combined deadline, then
+ * TT-UI pump and source callbacks). qjs_loop_run() and tt_ui Window.run() both
+ * drive the loop through it, so promise sockets also progress during run().
+ *
+ * Event sources (qjs_port.h): one-shot entries (kind, handle, events, absolute
+ * deadline) that the loop waits for with exactly one NET_POLL together with
+ * the TT-UI windows (ttui_poll_items). A source is removed before its callback
+ * runs; the callback gets the TTOS_POLL_* bits of the poll, QJS_EV_TIMEOUT
+ * (deadline reached) or QJS_EV_CANCEL (qjs_cancel_event_sources_for).
  *
  * Unhandled promise rejections: the host tracker records rejected promises
  * without handler; a later handler (is_handled = true) removes the record.
@@ -34,7 +45,20 @@ typedef struct qjs_rejection {
     JSValue reason;
 } qjs_rejection_t;
 
+typedef struct qjs_evsrc {
+    int          id;          /* 0 = free slot */
+    uint32_t     kind;        /* TTOS_POLL_SOCKET / _WINDOW / _AI */
+    int64_t      handle;
+    uint32_t     events;      /* TTOS_POLL_IN | TTOS_POLL_OUT */
+    int64_t      deadline_ms; /* absolute uptime, -1 = none */
+    qjs_event_fn cb;
+    void*        opaque;
+} qjs_evsrc_t;
+
 static qjs_timer_t      g_timers[QJS_MAX_TIMERS];
+static qjs_evsrc_t      g_sources[QJS_MAX_EVENT_SOURCES];
+static int              g_next_source_id = 1;
+static JSContext*       g_events_ctx;
 static int64_t          g_next_timer_id = 1;
 static qjs_rejection_t* g_rejections;
 static JSValue          g_main_promise;
@@ -349,30 +373,318 @@ void qjs_run_due_timers(JSContext* ctx) {
     }
 }
 
+/* ---- event sources (spec rev 9 §7.25) ------------------------------------------- */
+
+void qjs_loop_bind_context(JSContext* ctx) {
+    g_events_ctx = ctx;
+}
+
+static qjs_evsrc_t* source_by_id(int id) {
+    if (id <= 0) {
+        return NULL;
+    }
+    for (int i = 0; i < QJS_MAX_EVENT_SOURCES; ++i) {
+        if (g_sources[i].id == id) {
+            return &g_sources[i];
+        }
+    }
+    return NULL;
+}
+
+static int source_count(void) {
+    int n = 0;
+    for (int i = 0; i < QJS_MAX_EVENT_SOURCES; ++i) {
+        if (g_sources[i].id != 0) {
+            ++n;
+        }
+    }
+    return n;
+}
+
+int qjs_add_event_source(uint32_t kind, int64_t handle, uint32_t events,
+                         int64_t deadline_ms, qjs_event_fn cb, void* opaque) {
+    if (!cb || (kind != TTOS_POLL_SOCKET && kind != TTOS_POLL_WINDOW && kind != TTOS_POLL_AI)) {
+        return -1;
+    }
+    qjs_evsrc_t* slot = NULL;
+    for (int i = 0; i < QJS_MAX_EVENT_SOURCES; ++i) {
+        if (g_sources[i].id == 0) {
+            slot = &g_sources[i];
+            break;
+        }
+    }
+    if (!slot) {
+        return -1;   /* more than QJS_MAX_EVENT_SOURCES */
+    }
+    /* Ids grow monotonically (wrapping to 1) and are never reused while in use. */
+    int id = g_next_source_id;
+    while (source_by_id(id) != NULL) {
+        id = (id >= 0x7FFFFFFF) ? 1 : id + 1;
+    }
+    g_next_source_id = (id >= 0x7FFFFFFF) ? 1 : id + 1;
+
+    slot->id = id;
+    slot->kind = kind;
+    slot->handle = handle;
+    slot->events = events & (TTOS_POLL_IN | TTOS_POLL_OUT);
+    slot->deadline_ms = (deadline_ms < 0) ? -1 : deadline_ms;
+    slot->cb = cb;
+    slot->opaque = opaque;
+    return id;
+}
+
+void qjs_remove_event_source(int id) {
+    qjs_evsrc_t* s = source_by_id(id);
+    if (s) {
+        memset(s, 0, sizeof(*s));
+    }
+}
+
+/* One-shot: the slot is freed before the callback runs, so the callback may add
+ * new sources (also for the same handle) or remove others. */
+static void fire_source(JSContext* ctx, qjs_evsrc_t* s, uint32_t revents) {
+    const int id = s->id;
+    qjs_event_fn cb = s->cb;
+    void* opaque = s->opaque;
+    memset(s, 0, sizeof(*s));
+    cb(ctx, id, revents, opaque);
+}
+
+void qjs_cancel_event_sources_for(int64_t handle) {
+    JSContext* ctx = g_events_ctx;
+    /* Snapshot of the ids first: callbacks may change the table. */
+    int ids[QJS_MAX_EVENT_SOURCES];
+    int n = 0;
+    for (int i = 0; i < QJS_MAX_EVENT_SOURCES; ++i) {
+        if (g_sources[i].id != 0 && g_sources[i].handle == handle) {
+            ids[n++] = g_sources[i].id;
+        }
+    }
+    for (int k = 0; k < n; ++k) {
+        qjs_evsrc_t* s = source_by_id(ids[k]);
+        if (s && s->handle == handle) {
+            if (ctx) {
+                fire_source(ctx, s, QJS_EV_CANCEL);
+            } else {
+                memset(s, 0, sizeof(*s));
+            }
+        }
+    }
+}
+
+/* Milliseconds until the earliest source deadline: 0 = reached, -1 = none. */
+static int64_t next_source_deadline_ms(uint64_t now) {
+    bool any = false;
+    int64_t best = 0;
+    for (int i = 0; i < QJS_MAX_EVENT_SOURCES; ++i) {
+        if (g_sources[i].id != 0 && g_sources[i].deadline_ms >= 0 &&
+            (!any || g_sources[i].deadline_ms < best)) {
+            best = g_sources[i].deadline_ms;
+            any = true;
+        }
+    }
+    if (!any) {
+        return -1;
+    }
+    return ((uint64_t)best <= now) ? 0 : (int64_t)((uint64_t)best - now);
+}
+
+/* Minimum of two waits where -1 means "unlimited". */
+static int64_t min_wait(int64_t a, int64_t b) {
+    if (a < 0) {
+        return b;
+    }
+    if (b < 0) {
+        return a;
+    }
+    return (a < b) ? a : b;
+}
+
+/* One wait step of the loop (spec rev 9 §7.25 steps 3-5, rev 10 §7.32). wait_ms:
+ * -1 = unlimited, otherwise the upper bound of the caller (max_wait_ms, JS timers,
+ * pending jobs). Polls the TT-UI windows and all sources with one NET_POLL, then
+ * pumps TT-UI and calls the callbacks of ready or expired sources. Returns the
+ * number of handled window events/TT-UI timers plus fired sources (>= 0). */
+static int64_t wait_and_dispatch(JSContext* ctx, int64_t wait_ms) {
+    int64_t handled = 0;
+
+    /* Present dirty windows and handle what is already queued before waiting;
+     * callbacks that ran may have queued jobs, so do not wait then. */
+    if (qjs_tt_ui_open_windows() > 0) {
+        const int64_t pre = ttui_pump(0);
+        if (pre > 0) {
+            handled += pre;
+            wait_ms = 0;
+        }
+    }
+
+    ttos_poll_item_t items[TTOS_POLL_MAX];
+    int          src_ids[TTOS_POLL_MAX];
+    const size_t nwin = ttui_poll_items(items, TTOS_WIN_MAX_PER_PROC);
+    size_t n = nwin;
+    for (int i = 0; i < QJS_MAX_EVENT_SOURCES && n < TTOS_POLL_MAX; ++i) {
+        const qjs_evsrc_t* s = &g_sources[i];
+        if (s->id == 0) {
+            continue;
+        }
+        items[n].handle = s->handle;
+        items[n].kind = (uint16_t)s->kind;
+        items[n].events = (uint16_t)s->events;
+        items[n].revents = 0;
+        items[n]._pad = 0;
+        src_ids[n] = s->id;
+        ++n;
+    }
+
+    uint64_t now = ttos_uptime_ms();
+    int64_t to = min_wait(wait_ms, next_source_deadline_ms(now));
+    if (nwin > 0) {
+        to = min_wait(to, ttui_next_timer_ms());
+    }
+    if (to > (int64_t)TTOS_NET_TIMEOUT_MAX) {
+        to = (int64_t)TTOS_NET_TIMEOUT_MAX;   /* the caller simply polls again */
+    }
+
+    int64_t ready = 0;
+    if (n > 0) {
+        ready = ttos_net_poll(items, n, to);
+        if (ready < 0) {
+            /* Cannot happen with a well-formed item list; never spin. */
+            for (size_t k = 0; k < n; ++k) {
+                items[k].revents = 0;
+            }
+            ttos_sleep_ms(1);
+        }
+    } else if (to > 0) {
+        ttos_sleep_ms((uint64_t)to);
+    } else if (to == 0) {
+        ttos_yield();
+    }
+
+    /* Windows: ready window or due TT-UI timer -> ttui_pump(0). */
+    if (nwin > 0) {
+        bool win_ready = false;
+        for (size_t k = 0; k < nwin; ++k) {
+            if (ready > 0 && items[k].revents != 0) {
+                win_ready = true;
+            }
+        }
+        if (win_ready || ttui_next_timer_ms() == 0) {
+            const int64_t got = ttui_pump(0);
+            if (got > 0) {
+                handled += got;
+            }
+        }
+    }
+
+    /* Sources that were part of the poll: ready -> revents, else deadline. */
+    now = ttos_uptime_ms();
+    for (size_t k = nwin; k < n; ++k) {
+        qjs_evsrc_t* s = source_by_id(src_ids[k]);
+        if (!s) {
+            continue;   /* removed or cancelled by an earlier callback */
+        }
+        if (ready > 0 && items[k].revents != 0) {
+            fire_source(ctx, s, items[k].revents);
+            ++handled;
+        } else if (s->deadline_ms >= 0 && (uint64_t)s->deadline_ms <= now) {
+            fire_source(ctx, s, QJS_EV_TIMEOUT);
+            ++handled;
+        }
+    }
+    return handled;
+}
+
+void qjs_events_dispatch_nowait(JSContext* ctx) {
+    if (source_count() > 0) {
+        (void)wait_and_dispatch(ctx, 0);
+    }
+}
+
 /* ---- event loop ------------------------------------------------------------------ */
 
+/* Number of JS timers that are due now (before qjs_run_due_timers). */
+static int due_timer_count(void) {
+    const uint64_t now = ttos_uptime_ms();
+    int n = 0;
+    for (int i = 0; i < QJS_MAX_TIMERS; ++i) {
+        if (g_timers[i].id != 0 && g_timers[i].due_ms <= now) {
+            ++n;
+        }
+    }
+    return n;
+}
+
+/* Promise of the main module rejected: the caller reports and ends (no waiting). */
+static bool main_promise_rejected(JSContext* ctx) {
+    return g_have_main_promise && JS_PromiseState(ctx, g_main_promise) == JS_PROMISE_REJECTED;
+}
+
+static bool g_in_step;
+
+/* Spec rev 10 §7.32: one iteration of the main loop of rev 9 §7.25. */
+int qjs_loop_step(JSContext* ctx, int64_t max_wait_ms) {
+    if (!ctx || g_in_step) {
+        return -1;   /* not from a callback of the loop itself */
+    }
+    g_in_step = true;
+    g_events_ctx = ctx;
+    JSRuntime* rt = JS_GetRuntime(ctx);
+    if (max_wait_ms < -1) {
+        max_wait_ms = -1;
+    }
+
+    /* 1. jobs and due JS timers */
+    bool ran = JS_IsJobPending(rt) != 0 || due_timer_count() > 0;
+    qjs_run_jobs(ctx);
+    qjs_run_due_timers(ctx);
+    qjs_run_jobs(ctx);
+    if (main_promise_rejected(ctx)) {
+        g_in_step = false;
+        return 1;
+    }
+
+    /* 2. nothing left to wait for: no jobs, no timers, no open windows, no sources */
+    const bool jobs = JS_IsJobPending(rt) != 0;
+    const int64_t t = qjs_next_timer_ms();
+    const int windows = qjs_tt_ui_open_windows();
+    if (!jobs && t < 0 && windows <= 0 && source_count() == 0) {
+        g_in_step = false;
+        return ran ? 1 : -1;
+    }
+
+    /* 3.-5. one NET_POLL over windows and sources with the combined deadline
+     * min(max_wait_ms, next JS timer, TT-UI timer, source deadline, 0 with
+     * pending jobs). After work in step 1 the step does not block, so a caller
+     * like Window.run() sees closed windows at once. */
+    int64_t wait_ms = max_wait_ms;
+    wait_ms = min_wait(wait_ms, t);
+    if (jobs || ran) {
+        wait_ms = 0;
+    }
+    const int64_t handled = wait_and_dispatch(ctx, wait_ms);
+
+    /* Promise continuations of the callbacks (e.g. a resolved socket promise). */
+    if (handled > 0 && JS_IsJobPending(rt) != 0) {
+        qjs_run_jobs(ctx);
+    }
+    g_in_step = false;
+    return (ran || handled > 0) ? 1 : 0;
+}
+
 int qjs_loop_run(JSContext* ctx) {
+    g_events_ctx = ctx;
     qjs_run_jobs(ctx);
     if (qjs_loop_main_failed(ctx)) {
         return QJS_EXIT_EXCEPTION;
     }
     for (;;) {
-        int64_t t = qjs_next_timer_ms();
-        int windows = qjs_tt_ui_open_windows();
-        if (windows <= 0 && t < 0) {
-            break;
-        }
-        if (windows > 0) {
-            (void)ttui_pump(t < 0 ? (int64_t)TTOS_POLL_INFINITE : t);
-        } else if (t == 0) {
-            ttos_yield();
-        } else {
-            ttos_sleep_ms((uint64_t)t);
-        }
-        qjs_run_due_timers(ctx);
-        qjs_run_jobs(ctx);
+        const int r = qjs_loop_step(ctx, -1);
         if (qjs_loop_main_failed(ctx)) {
             return QJS_EXIT_EXCEPTION;
+        }
+        if (r < 0) {
+            break;   /* no jobs, no timers, no open windows, no event sources */
         }
     }
     return g_failed ? QJS_EXIT_EXCEPTION : QJS_EXIT_OK;

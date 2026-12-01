@@ -22,3 +22,19 @@ arch_enable_sse:
     or  ax, (3 << 9)
     mov cr4, rax
     ret
+.global arch_user_access_begin
+.global arch_user_access_end
+arch_user_access_begin:
+    pushfq
+    pop rax
+    bts rax, 18
+    push rax
+    popfq
+    ret
+arch_user_access_end:
+    pushfq
+    pop rax
+    btr rax, 18
+    push rax
+    popfq
+    ret

@@ -64,17 +64,78 @@ inline int clamp_i(int v, int lo, int hi) {
 // Built-in apps
 // ---------------------------------------------------------------------------
 
-bool Wm::launch(const char* app_id, const char* abs_path) {
+int64_t Wm::launch_ex(const char* app_id, const char* abs_path) {
     if (!app_id || !*app_id) {
-        return false;
+        return TTOS_ERR_INVAL;
     }
 
     const AppInfo* info = ttos::apps::app_find(app_id);
     if (!info) {
-        return false;
+        return TTOS_ERR_NOENT;
     }
 
-    // Single instance per app_id: focus existing window if already open (sec 6.2)
+    // Ring-3 program app (spec rev 9 §6.13, §7.21)
+    if (info->program != nullptr) {
+        detail::ProgramAppEntry* pe = detail::find_prog_app_by_id(info->id);
+        if (pe) {
+            if (abs_path && *abs_path) {
+                detail::set_open_path_for_pid(pe->pid, abs_path);
+            }
+            detail::WinSlot* first_win = detail::find_first_uwin_for_pid(pe->pid);
+            if (first_win) {
+                if (abs_path && *abs_path) {
+                    ttos_event_t ev{};
+                    ev.type = TTOS_EV_OPEN_PATH;
+                    detail::push_user_event(*first_win, ev);
+                }
+                bool was_min = first_win->minimized;
+                if (was_min) {
+                    first_win->minimized = false;
+                    detail::invalidate_dock();
+                }
+                int idx = detail::slot_index_of(first_win);
+                if (idx >= 0) {
+                    detail::focus_slot(idx);
+                }
+                if (was_min) {
+                    ttos_event_t rev{};
+                    rev.type = TTOS_EV_REDRAW;
+                    detail::push_user_event(*first_win, rev);
+                }
+            }
+            return static_cast<int64_t>(pe->pid);
+        }
+
+        int64_t r = ttos::proc::spawn(info->program, nullptr, nullptr, 0);
+        if (r < 0) {
+            Serial::info("TTOS_APP_FAIL id=%s err=%lld", info->id, static_cast<long long>(r));
+            char msg[96];
+            const char* title = (info->title && info->title[0]) ? info->title : info->id;
+            size_t pos = 0;
+            while (title[pos] && pos + 24 < sizeof(msg)) {
+                msg[pos] = title[pos];
+                ++pos;
+            }
+            const char* suffix = " konnte nicht starten";
+            for (size_t i = 0; suffix[i] && pos + 1 < sizeof(msg); ++i) {
+                msg[pos++] = suffix[i];
+            }
+            msg[pos] = '\0';
+            detail::server_notify(NotifyLevel::ERROR, msg);
+            return r;
+        }
+
+        uint32_t pid = static_cast<uint32_t>(r);
+        detail::register_prog_app(info->id, pid);
+        if (abs_path && *abs_path) {
+            detail::set_open_path_for_pid(pid, abs_path);
+        }
+        Serial::info("TTOS_APP_OPEN id=%s pid=%u", info->id, static_cast<unsigned int>(pid));
+        detail::invalidate_dock();
+        return r;
+    }
+
+    // Built-in app: single instance per app_id (sec 6.2)
     detail::WinSlot* existing = detail::find_builtin_by_app_id(info->id);
     if (existing) {
         uint32_t id = existing->id;
@@ -93,30 +154,30 @@ bool Wm::launch(const char* app_id, const char* abs_path) {
             cur->app->on_open_path(abs_path);
             detail::flush_pending_closes();
         }
-        return true;
+        return TTOS_OK;
     }
 
     int slot_idx = detail::alloc_slot_index();
     if (slot_idx < 0) {
         detail::server_notify(NotifyLevel::WARN, "Maximale Fensteranzahl erreicht");
-        return false;
+        return TTOS_ERR_LIMIT;
     }
 
     if (!info->create) {
-        return false;
+        return TTOS_ERR_INVAL;
     }
 
     ttos::ui::App* app = info->create();
     if (!app) {
         detail::server_notify(NotifyLevel::ERROR, "App konnte nicht gestartet werden");
-        return false;
+        return TTOS_ERR_NOMEM;
     }
 
     uint32_t win_id = detail::alloc_win_id();
     auto* handle = new detail::ServerWindow(win_id);
     if (!handle) {
         delete app;
-        return false;
+        return TTOS_ERR_NOMEM;
     }
 
     int sw = Framebuffer::width();
@@ -176,7 +237,11 @@ bool Wm::launch(const char* app_id, const char* abs_path) {
         }
     }
 
-    return true;
+    return TTOS_OK;
+}
+
+bool Wm::launch(const char* app_id, const char* abs_path) {
+    return launch_ex(app_id, abs_path) >= 0;
 }
 
 bool Wm::open_path(const char* abs_path) {
@@ -285,6 +350,30 @@ int32_t Wm::prompt_state(int32_t prompt_id) {
 }
 
 // ---------------------------------------------------------------------------
+// Clipboard focus & Power / Performance (spec rev 7 §4.7, §5.12, §6.7, §6.11)
+// ---------------------------------------------------------------------------
+
+uint32_t Wm::focused_pid() {
+    return detail::server_focused_pid();
+}
+
+void Wm::show_power_dialog(bool reboot) {
+    detail::server_show_power_dialog(reboot);
+}
+
+void Wm::shutdown_begin(bool reboot) {
+    detail::server_shutdown_begin(reboot);
+}
+
+void Wm::shutdown_final() {
+    detail::server_shutdown_final();
+}
+
+void Wm::perf(WmPerf* out) {
+    detail::server_perf(out);
+}
+
+// ---------------------------------------------------------------------------
 // User (ring-3) windows (sec 6.5)
 // ---------------------------------------------------------------------------
 
@@ -292,6 +381,9 @@ int64_t Wm::uwin_create(uint32_t pid, const ttos_win_desc_t& desc,
                         uint64_t* surface_phys, size_t* surface_pages,
                         ttos_win_info_t* info) {
     if (pid == 0 || !surface_phys || !surface_pages || !info) {
+        return TTOS_ERR_INVAL;
+    }
+    if ((desc.flags & ~TTOS_WIN_F_RESIZABLE) != 0) {
         return TTOS_ERR_INVAL;
     }
     if (detail::count_uwin_for_pid(pid) >= TTOS_WIN_MAX_PER_PROC) {
@@ -303,11 +395,13 @@ int64_t Wm::uwin_create(uint32_t pid, const ttos_win_desc_t& desc,
         return TTOS_ERR_LIMIT;
     }
 
+    bool resizable = (desc.flags & TTOS_WIN_F_RESIZABLE) != 0;
     int cw = clamp_i(static_cast<int>(desc.width), TTOS_WIN_MIN_W, TTOS_WIN_MAX_W);
     int ch = clamp_i(static_cast<int>(desc.height), TTOS_WIN_MIN_H, TTOS_WIN_MAX_H);
-    int stride_px = cw;
+    int stride_px = resizable ? TTOS_WIN_MAX_W : cw;
+    int alloc_h = resizable ? TTOS_WIN_MAX_H : ch;
 
-    size_t bytes = static_cast<size_t>(cw) * static_cast<size_t>(ch) * 4ULL;
+    size_t bytes = static_cast<size_t>(stride_px) * static_cast<size_t>(alloc_h) * 4ULL;
     size_t pages = (bytes + Pmm::PAGE_SIZE - 1ULL) / Pmm::PAGE_SIZE;
     if (pages == 0) {
         pages = 1;
@@ -333,7 +427,19 @@ int64_t Wm::uwin_create(uint32_t pid, const ttos_win_desc_t& desc,
     s->active          = true;
     s->id              = win_id;
     s->owner_pid       = pid;
-    detail::copy_ascii_cstr(s->app_id, sizeof(s->app_id), "user");
+    detail::ProgramAppEntry* pe = detail::find_prog_app_by_pid(pid);
+    if (pe) {
+        detail::copy_ascii_cstr(s->app_id, sizeof(s->app_id), pe->app_id);
+        if (!pe->window_logged) {
+            pe->window_logged = true;
+            Serial::info("TTOS_APP_WINDOW id=%s pid=%u win=%u",
+                         pe->app_id,
+                         static_cast<unsigned int>(pid),
+                         static_cast<unsigned int>(win_id));
+        }
+    } else {
+        detail::copy_ascii_cstr(s->app_id, sizeof(s->app_id), "user");
+    }
     if (desc.title[0] != '\0') {
         detail::copy_ascii(s->title, sizeof(s->title), desc.title, 55);
     } else {
@@ -354,6 +460,8 @@ int64_t Wm::uwin_create(uint32_t pid, const ttos_win_desc_t& desc,
     s->win_handle      = nullptr;
     s->u_content_w     = cw;
     s->u_content_h     = ch;
+    s->u_stride_px     = stride_px;
+    s->u_resizable     = resizable;
     s->surface_phys    = phys;
     s->surface_pages   = pages;
     s->ev_head         = 0;
@@ -373,7 +481,7 @@ int64_t Wm::uwin_create(uint32_t pid, const ttos_win_desc_t& desc,
     info->width     = cw;
     info->height    = ch;
     info->stride_px = stride_px;
-    info->flags     = 0;
+    info->flags     = desc.flags;
     info->_reserved = 0;
 
     return static_cast<int64_t>(win_id);
@@ -453,6 +561,135 @@ bool Wm::uwin_surface(uint32_t pid, int64_t handle, uint64_t* phys, size_t* page
     if (phys)  *phys  = s->surface_phys;
     if (pages) *pages = s->surface_pages;
     return true;
+}
+
+int64_t Wm::queue_launch(uint32_t from_pid, const char* app_id, const char* abs_path_or_null) {
+    return detail::server_queue_launch(from_pid, app_id, abs_path_or_null);
+}
+
+int64_t Wm::queue_open_path(uint32_t from_pid, const char* abs_path) {
+    return detail::server_queue_open_path(from_pid, abs_path);
+}
+
+int64_t Wm::queue_close_window(uint32_t win_id) {
+    return detail::server_queue_close_window(win_id);
+}
+
+size_t Wm::take_open_path(uint32_t pid, char* out, size_t cap) {
+    return detail::server_take_open_path(pid, out, cap);
+}
+
+int64_t Wm::uwin_pending(uint32_t pid, int64_t handle) {
+    detail::WinSlot* s = detail::find_uwin(pid, handle);
+    if (!s) {
+        return TTOS_ERR_BADF;
+    }
+    return (s->ev_count > 0) ? 1 : 0;
+}
+
+int32_t Wm::vault_prompt_open(uint32_t pid, const char* app_name, uint32_t mode) {
+    return detail::server_vault_prompt_open(pid, app_name, mode);
+}
+
+static bool handoff_pair_valid(const char* app_id, uint32_t kind) {
+    if (!app_id) return false;
+    if (detail::str_eq(app_id, "term")     && kind == TTOS_HANDOFF_TERM_LINE)    return true;
+    if (detail::str_eq(app_id, "sec")      && kind == TTOS_HANDOFF_SEC_SCAN)     return true;
+    if (detail::str_eq(app_id, "settings") && kind == TTOS_HANDOFF_SETTINGS_TAB) return true;
+    if (detail::str_eq(app_id, "ai")       && (kind == TTOS_HANDOFF_AI_QUERY ||
+                                               kind == TTOS_HANDOFF_AI_ANSWER))  return true;
+    return false;
+}
+
+int64_t Wm::handoff(uint32_t from_pid, const ttos_desk_handoff_t& h) {
+    // Verify app_id is NUL-terminated within 16 bytes
+    bool nul_ok = false;
+    for (size_t i = 0; i < sizeof(h.app_id); ++i) {
+        if (h.app_id[i] == '\0') {
+            nul_ok = true;
+            break;
+        }
+    }
+    if (!nul_ok || h.app_id[0] == '\0') {
+        return TTOS_ERR_INVAL;
+    }
+
+    const AppInfo* info = ttos::apps::app_find(h.app_id);
+    if (!info) {
+        return TTOS_ERR_NOENT;
+    }
+    if (!handoff_pair_valid(info->id, h.kind)) {
+        return TTOS_ERR_INVAL;
+    }
+
+    Serial::info("TTOS_HANDOFF app=%s kind=%u from=%u",
+                 info->id,
+                 static_cast<unsigned int>(h.kind),
+                 static_cast<unsigned int>(from_pid));
+
+    // Built-in target
+    if (info->create != nullptr) {
+        size_t tlen = (h.text_len <= TTOS_HANDOFF_TEXT_MAX) ? h.text_len : TTOS_HANDOFF_TEXT_MAX;
+        return static_cast<int64_t>(ttos::apps::app_handoff(info->id, h.kind, h.text, tlen));
+    }
+
+    // Ring-3 program-app target
+    if (info->program != nullptr) {
+        uint32_t pid = app_pid(info->id);
+        if (pid != 0) {
+            int64_t sr = detail::server_set_handoff_for_pid(pid, from_pid, h);
+            if (sr < 0) {
+                return sr;
+            }
+            detail::WinSlot* first_win = detail::find_first_uwin_for_pid(pid);
+            if (first_win) {
+                ttos_event_t ev{};
+                ev.type = TTOS_EV_HANDOFF;
+                detail::push_user_event(*first_win, ev);
+
+                bool was_min = first_win->minimized;
+                if (was_min) {
+                    first_win->minimized = false;
+                    detail::invalidate_dock();
+                }
+                int idx = detail::slot_index_of(first_win);
+                if (idx >= 0) {
+                    detail::focus_slot(idx);
+                }
+                if (was_min) {
+                    ttos_event_t rev{};
+                    rev.type = TTOS_EV_REDRAW;
+                    detail::push_user_event(*first_win, rev);
+                }
+            }
+            return TTOS_OK;
+        }
+
+        int64_t r = launch_ex(info->id, nullptr);
+        if (r < 0) {
+            return r;
+        }
+        return detail::server_set_handoff_for_pid(static_cast<uint32_t>(r), from_pid, h);
+    }
+
+    return TTOS_ERR_INVAL;
+}
+
+int64_t Wm::queue_handoff(uint32_t from_pid, const ttos_desk_handoff_t& h) {
+    return detail::server_queue_handoff(from_pid, h);
+}
+
+int64_t Wm::take_handoff(uint32_t pid, ttos_desk_handoff_t* out) {
+    return detail::server_take_handoff(pid, out);
+}
+
+int64_t Wm::queue_session(uint32_t action, int64_t arg) {
+    return detail::server_queue_session(action, arg);
+}
+
+uint32_t Wm::app_pid(const char* app_id) {
+    detail::ProgramAppEntry* pe = detail::find_prog_app_by_id(app_id);
+    return pe ? pe->pid : 0U;
 }
 
 void Wm::proc_exited(uint32_t pid) {

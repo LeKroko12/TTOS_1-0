@@ -8,9 +8,14 @@
  * - E0-prefixed navigation keys, numpad Enter/'/', right Ctrl, AltGr
  * - F1..F12, typematic repeat (repeated make codes -> pressed=true events),
  *   break codes -> pressed=false events
- * - AltGr (DE) produces @ { [ ] } \ ~ | and does NOT set `alt`
+ * - AltGr (DE) produces @ { [ ] } \ ~ | (ch) plus euro, micro, superscript 2/3 (cp only) and does NOT set `alt`
  * - while Ctrl is held `ch` is the unshifted character of the key
  * - special keys always carry ch = 0; `ch` is strictly ASCII 0x20..0x7E or 0
+ * - `cp` (spec rev 9 §5.14) is the Unicode code point of the produced
+ *   character: ch == cp for cp < 0x80, ch == 0 for the DE Latin-1 layer
+ *   (ae oe ue sz, degree, acute, section, superscripts, euro, micro). cp is 0
+ *   for special keys, while Ctrl is held and for keys without a character.
+ *   No dead keys: every key yields its character immediately.
  *
  * The IRQ handler only touches the SPSC event ring and modifier state
  * (spec §4.2, §4.3 E10).
@@ -117,6 +122,32 @@ char de_altgr(uint8_t code) {
         case 0x0C: return '\\';  // AltGr+sz
         case 0x1B: return '~';   // AltGr++
         case 0x56: return '|';   // AltGr+<
+        default:   return 0;
+    }
+}
+
+// DE code points that are not ASCII (spec rev 9 §5.14). Only consulted for
+// main-block keys whose ASCII translation is 0 (no Ctrl). Caps Lock applies to
+// the umlaut letters, not to sz. Returns 0 if the key has no such character.
+uint32_t de_latin1_cp(uint8_t code, bool shift, bool caps, bool altgr) {
+    if (altgr) {
+        switch (code) {
+            case 0x12: return 0x20ACu;  // AltGr+E: euro sign
+            case 0x32: return 0x00B5u;  // AltGr+M: micro sign
+            case 0x04: return 0x00B3u;  // AltGr+3: superscript three
+            case 0x03: return 0x00B2u;  // AltGr+2: superscript two
+            default:   return 0;
+        }
+    }
+    const bool upper = shift != caps;   // letters only
+    switch (code) {
+        case 0x28: return upper ? 0x00C4u : 0x00E4u;    // A/a umlaut
+        case 0x27: return upper ? 0x00D6u : 0x00F6u;    // O/o umlaut
+        case 0x1A: return upper ? 0x00DCu : 0x00FCu;    // U/u umlaut
+        case 0x0C: return shift ? 0u : 0x00DFu;         // sz (Shift: '?' is ASCII)
+        case 0x29: return shift ? 0x00B0u : 0u;         // Shift+^: degree sign
+        case 0x0D: return shift ? 0u : 0x00B4u;         // acute accent (Shift: '`')
+        case 0x04: return shift ? 0x00A7u : 0u;         // Shift+3: section sign
         default:   return 0;
     }
 }
@@ -275,6 +306,19 @@ void Keyboard::emit(uint8_t code, bool released, char ch, KeySpecial special) {
     }
     ch = ascii_or_zero(ch);
 
+    const bool ctrl = left_ctrl_ || right_ctrl_;
+    const bool shift = left_shift_ || right_shift_;
+    uint32_t cp = 0;
+    if (special == KeySpecial::NONE && !ctrl) {
+        if (ch != 0) {
+            cp = static_cast<uint8_t>(ch);
+        } else if (layout_ == KeyLayout::DE_QWERTZ && code < TABLE_SIZE) {
+            // ch == 0 without a special key only happens for main-block keys
+            // (extended and keypad keys always carry an ASCII character here).
+            cp = de_latin1_cp(code, shift, caps_lock_, right_alt_);
+        }
+    }
+
     if (!released) {
         update_typed_text(ch, special);
     }
@@ -285,10 +329,11 @@ void Keyboard::emit(uint8_t code, bool released, char ch, KeySpecial special) {
         .ch       = ch,
         .scancode = code,
         .pressed  = !released,
-        .shift    = left_shift_ || right_shift_,
-        .ctrl     = left_ctrl_ || right_ctrl_,
+        .shift    = shift,
+        .ctrl     = ctrl,
         .alt      = alt,
         .special  = special,
+        .cp       = cp,
     });
 }
 

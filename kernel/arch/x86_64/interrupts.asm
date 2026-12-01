@@ -60,6 +60,16 @@ isr_common_stub:
     push r14
     push r15
 
+    ; Clear RFLAGS.AC (SMAP override) on every kernel entry so ring 3 cannot
+    ; carry a set AC flag into the kernel (spec rev 7 4.2, E15). Only the live
+    ; RFLAGS is changed; the saved RFLAGS in the frame stays untouched and is
+    ; restored by iretq. rax is already saved in the frame.
+    pushfq
+    pop rax
+    btr rax, 18
+    push rax
+    popfq
+
     cld
     mov rdi, rsp
     call isr_dispatch

@@ -1,7 +1,7 @@
 /*
  * TTOS 1.0 - libttos: user-space system library (C11, freestanding)
  *
- * FROZEN INTERFACE (owner: architect, spec rev 6 §10).
+ * FROZEN INTERFACE (owner: architect, spec rev 10 §10).
  * Implementation: kernel_core (userspace/libttos/src/), libm: rust_drivers
  * (userspace/libttos/src/math/, include/math.h).
  * Consumers: all user programs under userspace/apps/, userspace/tt_ui (wm),
@@ -25,6 +25,8 @@
 #include "ttos/abi/win.h"
 #include "ttos/abi/caps.h"
 #include "ttos/abi/net.h"
+#include "ttos/abi/ai.h"
+#include "ttos/abi/sys.h"
 
 TTOS_EXTERN_C_BEGIN
 
@@ -89,6 +91,59 @@ int64_t ttos_net_resolve(const char* name, ttos_sockaddr_t* out, int64_t timeout
 int64_t ttos_net_ping(const ttos_sockaddr_t* to, int64_t timeout_ms);   /* rtt ms */
 int64_t ttos_net_killswitch(uint32_t on);                              /* TTOS_NET_KILL_ON */
 int64_t ttos_ai_ask(const char* prompt, size_t len, char* out, size_t cap, int64_t timeout_ms);
+
+/* ---- clipboard (spec rev 7 §4.7, §10.9) ------------------------------------- */
+int64_t ttos_clipboard_get(char* buf, size_t cap);      /* full size, no NUL appended */
+int64_t ttos_clipboard_set(const char* data, size_t len);
+int64_t ttos_clipboard_clear(void);
+
+/* ---- boot-module files & AI requests (spec rev 8 §4.8, §4.9, §10.10) -------- */
+/* Maps a read-only boot-module file (/bin, /share, /models) without copying.  */
+int64_t ttos_map_file(const char* path, const void** out_data, uint64_t* out_size); /* 0 / TTOS_ERR_* */
+void    ttos_ai_params_init(ttos_ai_params_t* p);       /* route DEFAULT, every field default */
+int64_t ttos_ai_submit(const ttos_ai_params_t* p_or_null, const char* prompt, size_t len,
+                       int64_t timeout_ms);                              /* request id >= 1 */
+int64_t ttos_ai_read(int64_t id, char* buf, size_t cap, int64_t timeout_ms); /* bytes, 0 = done */
+int64_t ttos_ai_cancel(int64_t id);
+int64_t ttos_ai_info(ttos_ai_info_t* out);
+/* local engine service only (/bin/llm.elf --serve, spec rev 8 §7.18) */
+int64_t ttos_ai_serve_ready(const char* model);
+int64_t ttos_ai_serve_take(ttos_ai_job_t* job, char* prompt, size_t cap, int64_t timeout_ms); /* id */
+int64_t ttos_ai_serve_emit(int64_t id, const char* data, size_t len);
+int64_t ttos_ai_serve_done(int64_t id, const char* error_or_null);
+
+/* ---- events, ring-3 network tools, administration (spec rev 9 §4.10-§4.14) -- */
+int64_t ttos_net_poll(ttos_poll_item_t* items, size_t n, int64_t timeout_ms);   /* ready count */
+int64_t ttos_net_cap_start(const ttos_capture_filter_t* filter_or_null);
+int64_t ttos_net_cap_read(uint32_t after_seq, void* buf, size_t len);           /* bytes */
+int64_t ttos_net_cap_stop(uint32_t flags);
+int64_t ttos_net_scan_start(const ttos_scan_req_t* req);
+int64_t ttos_net_scan_status(ttos_scan_status_t* out_or_null, uint32_t flags);
+int64_t ttos_net_scan_results(ttos_scan_result_t* out, size_t start, size_t max);
+int64_t ttos_net_fw_list(uint32_t what, void* out, size_t max);
+int64_t ttos_net_fw_add(const ttos_fw_rule_t* rule);                            /* rule id */
+int64_t ttos_net_fw_remove(uint32_t rule_id);
+int64_t ttos_sb_db_list(ttos_sb_entry_t* out, size_t max);
+int64_t ttos_sb_db_set(const ttos_sb_entry_t* entry);
+int64_t ttos_sb_db_remove(const char* path_or_null);                            /* NULL = clear all */
+int64_t ttos_power(uint32_t action);
+int64_t ttos_desk_notify(uint32_t level, const char* text);
+int64_t ttos_desk_launch(const char* app_id, const char* path_or_null);
+int64_t ttos_desk_open_path(const char* path);
+int64_t ttos_desk_take_path(char* buf, size_t cap);                             /* length, 0 = none */
+int64_t ttos_desk_list_windows(ttos_win_list_entry_t* out, size_t max);         /* count */
+int64_t ttos_desk_close_window(uint32_t win_id);
+int64_t ttos_desk_perf(ttos_wm_perf_t* out);
+int64_t ttos_desk_unlock_dialog(void);
+int64_t ttos_fs_ctl(uint32_t op, void* buf, size_t len);
+
+/* ---- configuration, network administration, handoffs (spec rev 10 §4.13, §4.15, §4.16) -- */
+int64_t ttos_sys_config(uint32_t op, int64_t arg, void* buf, size_t len);
+int64_t ttos_cfg_get(ttos_sysconfig_t* out);
+int64_t ttos_net_admin(uint32_t op, int64_t arg, void* buf, size_t len);
+int64_t ttos_desk_list_apps(ttos_app_entry_t* out, size_t max);              /* count */
+int64_t ttos_desk_handoff(const ttos_desk_handoff_t* h);
+int64_t ttos_desk_take_handoff(ttos_desk_handoff_t* out);                     /* 1 taken, 0 none */
 
 /* pure user-space helpers (no syscall) */
 int64_t ttos_net_parse_ipv4(const char* s, uint8_t out[4]);  /* "a.b.c.d" -> 0, else TTOS_ERR_INVAL */

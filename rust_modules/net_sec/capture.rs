@@ -2,7 +2,8 @@
 // 64 entries x 1514 bytes snaplen, static storage, zero-filled on cap_clear.
 
 use crate::abi::{
-    zero_bytes, TtnetCapFilter, TtnetCapMeta, TTNET_CAP_RING, TTNET_CAP_SNAPLEN, TTOS_ERR_NOENT,
+    zero_bytes, TtnetCapFilter, TtnetCapMeta, TTNET_CAP_RING, TTNET_CAP_SNAPLEN, TTNET_PROTO_ARP,
+    TTOS_ERR_INVAL, TTOS_ERR_LIMIT, TTOS_ERR_NOENT, TTOS_OK,
 };
 use crate::net_sec::parse::ParsedFrame;
 
@@ -38,6 +39,7 @@ impl CapEntry {
 }
 
 pub struct CaptureRing {
+    owner: u32,
     running: bool,
     filter: TtnetCapFilter,
     next_seq: u32,
@@ -49,6 +51,7 @@ pub struct CaptureRing {
 impl CaptureRing {
     pub const fn new() -> Self {
         Self {
+            owner: 0,
             running: false,
             filter: TtnetCapFilter {
                 proto: 0,
@@ -63,19 +66,58 @@ impl CaptureRing {
         }
     }
 
-    pub fn start(&mut self, filter: Option<TtnetCapFilter>) {
-        self.clear();
-        self.filter = filter.unwrap_or(TtnetCapFilter {
-            proto: 0,
-            has_addr: 0,
-            port: 0,
-            addr: [0; 4],
-        });
-        self.running = true;
+    pub fn owner(&self) -> u32 {
+        self.owner
     }
 
-    pub fn stop(&mut self) {
+    pub fn acquire(&mut self, owner: u32, filter: Option<TtnetCapFilter>) -> i32 {
+        if owner == 0 {
+            return TTOS_ERR_INVAL;
+        }
+        if self.owner != 0 && self.owner != owner {
+            return TTOS_ERR_LIMIT;
+        }
+        if let Some(f) = filter {
+            if f.proto > TTNET_PROTO_ARP || f.has_addr > 1 {
+                return TTOS_ERR_INVAL;
+            }
+            self.filter.proto = f.proto;
+            self.filter.has_addr = f.has_addr;
+            self.filter.port = f.port;
+            self.filter.addr = f.addr;
+        } else {
+            self.filter.proto = 0;
+            self.filter.has_addr = 0;
+            self.filter.port = 0;
+            self.filter.addr = [0; 4];
+        }
+        self.owner = owner;
+        self.clear();
+        self.running = true;
+        TTOS_OK
+    }
+
+    pub fn release(&mut self, owner: u32, clear: bool) -> i32 {
+        if owner == 0 || self.owner != owner {
+            return TTOS_ERR_NOENT;
+        }
         self.running = false;
+        if clear {
+            self.clear();
+            self.owner = 0;
+        }
+        TTOS_OK
+    }
+
+    pub fn wipe(&mut self) {
+        self.running = false;
+        self.owner = 0;
+        self.filter.proto = 0;
+        self.filter.has_addr = 0;
+        self.filter.port = 0;
+        zero_bytes(&mut self.filter.addr);
+        self.next_seq = 1;
+        self.clear();
     }
 
     pub fn is_running(&self) -> bool {

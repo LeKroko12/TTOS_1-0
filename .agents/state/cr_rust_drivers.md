@@ -36,3 +36,36 @@
   `CaptureRing`, `Firewall`, `ScannerState`, socket buffers) by value at runtime;
   use `const { ... }` or in-place field resets. Check with
   `llvm-objdump -d libttos_rust.a` for `subq $0x...,%rsp`/`%r11` > 4 KiB.
+
+---
+
+# M7c (spec rev 10, package §13.3) – `rust_drivers`
+
+## Change Requests & Foreign Dependencies
+
+- None. All required Rev 10 ABI headers (`abi/sys.h`, `abi/syscall.h`, `userspace/libttos/include/ttos.h`) and implementations (`userspace/libttos/src/config.c`, `userspace/tt_ui/src/*.c`) were present and linked cleanly.
+- FROZEN headers (`abi/kernel_rust.h`, `vfs.hpp`, `sbdb.hpp`), `Cargo.toml`, `Cargo.lock`, `.cargo/`, `vendor/` and `rust_modules/**` remain untouched.
+
+## Rust Verification (§8 R22/R23, §13.3 Nr. 2)
+
+1. **`ttnet_set_killswitch(false, pid)` (`rust_modules/net_sec/mod.rs:3221-3294`):** Sets `st.core.killswitch = on`, re-enables `ai_bridge` on `true -> false` transition, and unconditionally logs `TTOS_NET_KILLSWITCH on=0 by=<pid>` (and `on=1` for `true`). Matches R23 verbatim.
+2. **`ttsb_resolve(pid, bit, false)` (`rust_modules/sandbox/mod.rs:454-515`):** Sets `entry.denied |= mask` and clears `entry.granted &= !mask`. Subsequent `ttsb_check(pid, bit)` skips Rule 6 (`granted`) and returns `TTSB_DENY` at Rule 7 (`denied`) for the remaining lifetime of the process without re-prompting.
+3. **`ttfs_rust_change_password` & `ttfs_rust_vault_change_password` (`rust_modules/ttfs/mod.rs:1891-1987, 2216-2318`):**
+   - `ttfs_rust_change_password` verifies old password + active `st.vmk`, re-wraps `st.vmk` with fresh random salt/nonce, updates `sb_digest`, zeroes key material, and keeps `st.unlocked`/`st.vmk` consistent (rejects stealth with `PERM`, locked with `LOCKED`).
+   - `ttfs_rust_vault_change_password` ensures vault metadata is loaded (`check_vault_autolock` -> `ensure_vault_loaded`), unwraps vault key with `old_pw`, checks `ct_eq(&key, &st.vault_key)` if unlocked, re-wraps with fresh random salt/nonce, writes `BLOCK_JOURNAL`, zeroes key material, and preserves `st.vault_state` (works cleanly in both `LOCKED` and `UNLOCKED` states).
+4. Result: No defect found in `rust_modules/`; no Rust modification or `cargo check` required.
+
+## Conservative Design Notes (`userspace/apps/tt_settings/`)
+
+1. **Widget budget (`TTUI_MAX_WIDGETS == 64`):** `tt_settings` creates exactly 63 widgets across the root `TTUI_TABS` and all 8 tabs, validating every `ttui_add_*` return value (`[tt_settings] FAIL widget_create` on failure).
+2. **No large stack frames / no `console` cap:** All large structs (`ttos_desk_handoff_t` 4448 B, `ttos_sb_entry_t[32]` 11008 B, `ttos_ai_model_t[16]` 512 B, plus config/info structs) live in static `.bss`. All status/handoff/failure logs use `ttos_log()` exclusively (verified no `printf`/`puts`/`ttos_write` in `main.o`).
+3. **1-second refresh & `Sicherheit` tab:** The 1 s `ttui_add_timer` only refreshes the active tab; on `Sicherheit`, `SB_DB_LIST` is called only on first tab activation and on `[ Aktualisieren ]` (plus after remove/clear), while the 1 s tick only polls TTFS lock state via `ttos_cfg_get` (`sysinfo`) so `sys_admin` is never re-prompted periodically.
+4. **Form preservation:** On `Netzwerk` and `KI`, editable form state (IPv4 mode/inputs/checkbox and KI route selection/checkbox) is initialized once from `ttos_cfg_get()` / `ttos_ai_info()` and refreshed after successful `Uebernehmen`, not overwritten by the 1 s status timer. Model rows are only rebuilt when the `AI_MODELS` list actually changes.
+
+## Self-Check (§2.5, §13.3 Nr. 3, `<TEMP>` = `%LOCALAPPDATA%\TTOS_1-0\hosttest\rust_drivers\m7c`)
+
+- Compiled `userspace/apps/tt_settings/main.c` with `--target=x86_64-unknown-none-elf -std=c11 -O2 -Wall -Wextra -Werror -Wframe-larger-than=1024`: 0 warnings, 0 errors.
+- Linked `tt_settings.elf` (779352 B) against real `libttos` + `libm` + `TT-UI` with `userspace/libttos/user.ld`: 0 errors; `llvm-nm` confirms `_start`, `main`, `ttos_sys_config`, `ttos_cfg_get`, `ttos_net_admin`, `ttos_desk_take_handoff`, `ttos_fs_ctl`, `ttos_sb_db_list`, `ttos_sb_db_remove`, `ttos_power`.
+- Verified `main.o` has no undefined references to `printf`/`puts`/`putchar`/`ttos_write`/`fwrite`.
+- Manifest Grant-Mask check (`userspace/apps/tt_settings/app.manifest`): `declared = 0x1542` (`gui|sysinfo|vault|ai|sys_admin`), `declared & 0x66f = 0x442` (exact match with §9.11 Nr. 5 & §11.3).
+- Nothing written to `build/`.

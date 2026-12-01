@@ -1,0 +1,3 @@
+name=admintest
+caps=console,sysinfo,net,sys_admin
+description=M7c admin syscall test

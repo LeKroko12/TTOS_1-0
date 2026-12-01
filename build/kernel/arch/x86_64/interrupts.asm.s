@@ -44,6 +44,11 @@ isr_common_stub:
     push r13
     push r14
     push r15
+    pushfq
+    pop rax
+    btr rax, 18
+    push rax
+    popfq
     cld
     mov rdi, rsp
     call isr_dispatch

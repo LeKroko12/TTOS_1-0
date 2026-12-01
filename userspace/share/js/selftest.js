@@ -323,6 +323,24 @@ function check_18_args() {
     assert(ttos.argv === scriptArgs);
 }
 
+function check_19_clipboard() {
+    ttos.clipboard_set("js-clip \u00e4");
+    assert(ttos.clipboard_get() === "js-clip \u00e4");
+    tt_ui.clipboard_set("x");
+    assert(tt_ui.clipboard_get() === "x");
+    const w = new tt_ui.Window("c", 200, 100);
+    const i = w.add_input();
+    i.set_text("abc");
+    i.copy();
+    assert(ttos.clipboard_get() === "abc");
+    const j = w.add_input({ y: 40 });
+    assert(j.paste() === 3);
+    assert(j.get_text() === "abc");
+    w.close();
+    ttos.clipboard_clear();
+    assert(ttos.clipboard_get() === "");
+}
+
 const TESTS = [
     [1, "numbers", check_1_numbers],
     [2, "bigint", check_2_bigint],
@@ -342,6 +360,7 @@ const TESTS = [
     [16, "date", check_16_date],
     [17, "tt_ui", check_17_tt_ui],
     [18, "args", check_18_args],
+    [19, "clipboard", check_19_clipboard],
 ];
 
 async function run_all() {

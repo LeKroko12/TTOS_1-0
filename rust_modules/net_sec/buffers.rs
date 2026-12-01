@@ -5,7 +5,7 @@
 use smoltcp::iface::SocketStorage;
 use smoltcp::socket::{dns, icmp, tcp, udp};
 
-use crate::abi::SyncCell;
+use crate::abi::{zero_bytes, SyncCell};
 
 pub const SOCKET_SET_CAP: usize = 40;
 pub const USER_TCP_POOL_COUNT: usize = 26; // 16 active + 2 listen reserve + 8 closing
@@ -188,4 +188,47 @@ pub unsafe fn take_dns_socket() -> dns::Socket<'static> {
     let p = POOLS.get_mut();
     let queries = core::slice::from_raw_parts_mut(p.dns_queries.as_mut_ptr(), DNS_QUERY_SLOTS);
     dns::Socket::new(&[], queries)
+}
+
+/// Volatile-zeros all static smoltcp socket RX/TX data pools (spec rev 7 §8.11).
+/// Caller must drop `SocketSet` first so no live socket borrows these buffers.
+pub unsafe fn wipe() {
+    let p = POOLS.get_mut();
+    let mut i = 0;
+    while i < USER_TCP_POOL_COUNT {
+        p.tcp_used[i] = false;
+        zero_bytes(&mut p.tcp_rx[i]);
+        zero_bytes(&mut p.tcp_tx[i]);
+        i += 1;
+    }
+    let mut j = 0;
+    while j < USER_UDP_POOL_COUNT {
+        p.udp_used[j] = false;
+        zero_bytes(&mut p.udp_rx_data[j]);
+        zero_bytes(&mut p.udp_tx_data[j]);
+        j += 1;
+    }
+    let mut k = 0;
+    while k < SCAN_TCP_POOL_COUNT {
+        p.scan_tcp_used[k] = false;
+        zero_bytes(&mut p.scan_tcp_rx[k]);
+        zero_bytes(&mut p.scan_tcp_tx[k]);
+        k += 1;
+    }
+    let mut m = 0;
+    while m < ICMP_POOL_COUNT {
+        zero_bytes(&mut p.icmp_rx_data[m]);
+        zero_bytes(&mut p.icmp_tx_data[m]);
+        m += 1;
+    }
+    let mut q = 0;
+    while q < DNS_QUERY_SLOTS {
+        p.dns_queries[q] = None;
+        q += 1;
+    }
+    let mut s = 0;
+    while s < SOCKET_SET_CAP {
+        p.socket_storage[s] = SocketStorage::EMPTY;
+        s += 1;
+    }
 }

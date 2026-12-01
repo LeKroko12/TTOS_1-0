@@ -22,6 +22,9 @@ public:
     static bool init();
     static bool is_ready();
     static bool nx_enabled();
+    // CR4.SMEP / CR4.SMAP active (spec rev 7 §4.3 E15, §5.1; line TTOS_CPU).
+    static bool smep_enabled();
+    static bool smap_enabled();
 
     static uint64_t kernel_pml4();
 
@@ -45,6 +48,8 @@ private:
     static uint64_t kernel_pml4_phys_;
     static uint64_t mmio_next_;
     static bool nx_enabled_;
+    static bool smep_enabled_;
+    static bool smap_enabled_;
     static bool ready_;
 };
 

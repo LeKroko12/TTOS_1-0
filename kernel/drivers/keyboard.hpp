@@ -47,6 +47,7 @@ enum class KeySpecial : uint8_t {
 // Semantics (spec §5.6): `pressed` events repeat with typematic auto-repeat.
 // For special keys `ch == 0`. While Ctrl is held `ch` is the unshifted
 // lowercase character of the key (e.g. Ctrl+S -> ch='s', ctrl=true).
+// DE layout: umlauts, sz, euro and Latin-1 symbols are reported in cp (spec rev 9 §5.14).
 struct KeyEvent {
     char       ch;
     uint8_t    scancode;
@@ -55,6 +56,8 @@ struct KeyEvent {
     bool       ctrl;
     bool       alt;
     KeySpecial special;
+    uint32_t   cp;      // Unicode code point of the produced character, 0 if none
+                        // (spec rev 9 §5.14). ch == cp for cp < 0x80, else ch == 0.
 };
 
 /**

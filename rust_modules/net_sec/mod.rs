@@ -5,6 +5,7 @@
 pub mod buffers;
 pub mod capture;
 pub mod firewall;
+pub mod ipcfg;
 pub mod parse;
 
 use core::slice;
@@ -19,14 +20,17 @@ use smoltcp::wire::{
 };
 
 use crate::abi::{
-    SyncCell, TtnetCapFilter, TtnetCapMeta, TtnetFwEvent, TtnetFwRule, TtnetScanReq,
-    TtnetScanResult, TtnetScanStatus, TtosNetConn, TtosNetInfo, TtosSockaddr, TTNET_DIR_IN,
-    TTNET_DIR_OUT, TTNET_PROBE_OPEN, TTNET_PROBE_UP, TTNET_REASON_ICMP_IN,
-    TTNET_REASON_IN_DEFAULT, TTNET_REASON_IN_NOSOCK, TTNET_SCAN_PING, TTNET_SCAN_PROBES_MAX,
-    TTNET_SCAN_RESULTS_MAX, TTNET_SCAN_TCP, TTOS_ERR_ADDRINUSE, TTOS_ERR_AGAIN, TTOS_ERR_BADF,
-    TTOS_ERR_CONNREFUSED, TTOS_ERR_CONNRESET, TTOS_ERR_INVAL, TTOS_ERR_LIMIT, TTOS_ERR_NETDOWN,
-    TTOS_ERR_NOENT, TTOS_ERR_NOTCONN, TTOS_ERR_TOOBIG, TTOS_ERR_UNREACH, TTOS_NET_DHCP_BOUND,
-    TTOS_NET_DHCP_OFF, TTOS_NET_DHCP_RUNNING, TTOS_NET_EPHEMERAL_LO, TTOS_NET_ICMP,
+    zero_bytes, zero_raw, SyncCell, TtnetCapFilter, TtnetCapMeta, TtnetFwEvent, TtnetFwRule,
+    TtnetIpcfg, TtnetScanReq, TtnetScanResult, TtnetScanStatus, TtosNetConn, TtosNetInfo,
+    TtosSockaddr, TTNET_DIR_IN, TTNET_DIR_OUT, TTNET_FW_F_PERSIST, TTNET_IPCFG_DHCP,
+    TTNET_IPCFG_SRC_CMDLINE, TTNET_IPCFG_SRC_DB, TTNET_IPCFG_SRC_USER, TTNET_IPCFG_STATIC,
+    TTNET_OWNER_SEC, TTNET_POLL_ERR, TTNET_POLL_HUP, TTNET_POLL_IN, TTNET_POLL_OUT,
+    TTNET_PROBE_OPEN, TTNET_PROBE_UP, TTNET_REASON_ICMP_IN, TTNET_REASON_IN_DEFAULT,
+    TTNET_REASON_IN_NOSOCK, TTNET_SCAN_PING, TTNET_SCAN_PROBES_MAX, TTNET_SCAN_RESULTS_MAX,
+    TTNET_SCAN_TCP, TTOS_ERR_ADDRINUSE, TTOS_ERR_AGAIN, TTOS_ERR_BADF, TTOS_ERR_CONNREFUSED,
+    TTOS_ERR_CONNRESET, TTOS_ERR_INVAL, TTOS_ERR_LIMIT, TTOS_ERR_NETDOWN, TTOS_ERR_NOENT,
+    TTOS_ERR_NOTCONN, TTOS_ERR_TOOBIG, TTOS_ERR_UNREACH, TTOS_NET_DHCP_BOUND, TTOS_NET_DHCP_OFF,
+    TTOS_NET_DHCP_RUNNING, TTOS_NET_DHCP_STATIC, TTOS_NET_EPHEMERAL_LO, TTOS_NET_ICMP,
     TTOS_NET_IO_MAX, TTOS_NET_NAME_MAX, TTOS_NET_SOCK_MAX, TTOS_NET_SOCK_MAX_PROC, TTOS_NET_TCP,
     TTOS_NET_UDP, TTOS_NET_UDP_MAX, TTOS_OK, TTOS_TCP_CLOSED, TTOS_TCP_CLOSE_WAIT,
     TTOS_TCP_CLOSING, TTOS_TCP_ESTABLISHED, TTOS_TCP_FIN_WAIT_1, TTOS_TCP_FIN_WAIT_2,
@@ -47,6 +51,7 @@ extern "C" {
     fn c_net_link_up() -> bool;
     fn c_net_rx(buf: *mut u8, cap: usize) -> i32;
     fn c_net_tx(frame: *const u8, len: usize) -> i32;
+    fn c_net_driver(out: *mut u8, cap: usize) -> usize;
 }
 
 const FRAME_BUF_SIZE: usize = 1536;
@@ -453,6 +458,7 @@ impl ScanProbe {
 }
 
 struct ScannerState {
+    owner: u32,
     running: bool,
     req: TtnetScanReq,
     probes_total: u32,
@@ -475,6 +481,7 @@ struct ScannerState {
 impl ScannerState {
     const fn new() -> Self {
         Self {
+            owner: 0,
             running: false,
             req: TtnetScanReq {
                 first_addr: [0; 4],
@@ -506,6 +513,33 @@ impl ScannerState {
             }; TTNET_SCAN_RESULTS_MAX],
             results_len: 0,
         }
+    }
+
+    fn clear_results(&mut self) {
+        let mut i = 0usize;
+        while i < TTNET_SCAN_RESULTS_MAX {
+            unsafe {
+                zero_raw(
+                    (&mut self.results[i]) as *mut TtnetScanResult as *mut u8,
+                    core::mem::size_of::<TtnetScanResult>(),
+                );
+            }
+            i += 1;
+        }
+        unsafe {
+            zero_raw(
+                (&mut self.req) as *mut TtnetScanReq as *mut u8,
+                core::mem::size_of::<TtnetScanReq>(),
+            );
+        }
+        self.results_len = 0;
+        self.probes_total = 0;
+        self.probes_done = 0;
+        self.open_count = 0;
+        self.cur_host_idx = 0;
+        self.cur_range_idx = 0;
+        self.cur_port = 0;
+        self.finished_dispatch = true;
     }
 
     fn next_target(&mut self) -> Option<([u8; 4], u16)> {
@@ -579,11 +613,14 @@ impl ScannerState {
 
 struct NetCore {
     nic_present: bool,
+    nic_name: [u8; 16],
     mac: [u8; 6],
     killswitch: bool,
 
     configured: bool,
     dhcp_state: u8,
+    ipcfg_source: u8,
+    saved_ipcfg: Option<TtnetIpcfg>,
     ip: [u8; 4],
     prefix_len: u8,
     gateway: [u8; 4],
@@ -622,10 +659,13 @@ impl NetCore {
     const fn new() -> Self {
         Self {
             nic_present: false,
+            nic_name: [0; 16],
             mac: [0; 6],
             killswitch: false,
             configured: false,
             dhcp_state: TTOS_NET_DHCP_OFF,
+            ipcfg_source: TTNET_IPCFG_SRC_USER,
+            saved_ipcfg: None,
             ip: [0; 4],
             prefix_len: 0,
             gateway: [0; 4],
@@ -710,7 +750,11 @@ impl NetCore {
         if port == 0 {
             return false;
         }
-        if proto == TTOS_NET_UDP as u8 && port == DHCP_CLIENT_PORT && self.nic_present {
+        if proto == TTOS_NET_UDP as u8
+            && port == DHCP_CLIENT_PORT
+            && self.nic_present
+            && self.dhcp_handle.is_some()
+        {
             return true;
         }
         for u in self.users.iter() {
@@ -784,6 +828,7 @@ impl NetCore {
         // Snapshot socket lookup borrows &self cleanly via SocketView
         let view = SocketView {
             nic_present: self.nic_present,
+            dhcp_active: self.dhcp_handle.is_some(),
             dns_server: self.dns,
             dns_active: self.has_active_dns_query(),
             users: &self.users,
@@ -812,6 +857,7 @@ impl NetCore {
 
 struct SocketView<'a> {
     nic_present: bool,
+    dhcp_active: bool,
     dns_server: [u8; 4],
     dns_active: bool,
     users: &'a [UserSlot; TTOS_NET_SOCK_MAX],
@@ -894,8 +940,8 @@ impl<'a> SocketLookup for SocketView<'a> {
         if !self.nic_present {
             return false;
         }
-        // DHCPv4 client listens on port 68
-        if dst_port == DHCP_CLIENT_PORT {
+        // DHCPv4 client listens on port 68 only while DHCP is active
+        if self.dhcp_active && dst_port == DHCP_CLIENT_PORT {
             return true;
         }
         // Pending DNS reply from configured DNS server port 53 to an unbound user port
@@ -1790,11 +1836,20 @@ impl NetState {
         }
 
         // 3. Active scanner TCP probes
+        let (scan_pid, scan_app) = if self.core.scanner.owner != 0
+            && self.core.scanner.owner < 0x8000_0000
+        {
+            let mut app = [0u8; 32];
+            let _ = sandbox::app_name(self.core.scanner.owner, &mut app);
+            (self.core.scanner.owner, app)
+        } else {
+            (0u32, copy_app_str(b"tt-sec"))
+        };
         for p in self.core.scanner.probes.iter() {
             if matches!(p.phase, ScanProbePhase::TcpConnecting | ScanProbePhase::TcpBanner) {
                 push(TtosNetConn {
                     id: p.conn_id,
-                    pid: 0,
+                    pid: scan_pid,
                     proto: TTOS_NET_TCP as u8,
                     state: p.tcp_state,
                     local_port: p.local_port,
@@ -1804,7 +1859,7 @@ impl NetState {
                     _pad1: 0,
                     rx_bytes: 0,
                     tx_bytes: 0,
-                    app: copy_app_str(b"tt-sec"),
+                    app: scan_app,
                 });
             }
         }
@@ -1885,6 +1940,11 @@ pub extern "C" fn ttnet_init(nic_present: bool, mac: *const u8, killswitch: bool
     }
 
     if nic_present {
+        let mut drv = [0u8; 16];
+        let drv_len = unsafe { c_net_driver(drv.as_mut_ptr(), drv.len() - 1) }.min(drv.len() - 1);
+        st.core.nic_name = [0u8; 16];
+        st.core.nic_name[..drv_len].copy_from_slice(&drv[..drv_len]);
+
         let now = Instant::from_millis(klog::uptime_ms() as i64);
         let mut cfg = Config::new(HardwareAddress::Ethernet(EthernetAddress(st.core.mac)));
         cfg.random_seed = crypto::random_u64();
@@ -2024,10 +2084,11 @@ pub extern "C" fn ttnet_get_info(out: *mut TtosNetInfo) {
         false
     };
     let active_conns = st.collect_conns(None) as u32;
-    let mut nic = [0u8; 16];
-    if st.core.nic_present {
-        nic[..5].copy_from_slice(b"e1000");
-    }
+    let nic = if st.core.nic_present {
+        st.core.nic_name
+    } else {
+        [0u8; 16]
+    };
 
     let info = TtosNetInfo {
         present: if st.core.nic_present { 1 } else { 0 },
@@ -2883,6 +2944,12 @@ pub extern "C" fn ttnet_proc_exited(pid: u32) {
         i += 1;
     }
     st.cancel_owner_ops(pid);
+    if st.core.capture.owner() == pid {
+        let _ = st.core.capture.release(pid, true);
+    }
+    if st.core.scanner.owner == pid {
+        let _ = st.scan_release_inner(pid, true);
+    }
 }
 
 #[no_mangle]
@@ -3238,13 +3305,21 @@ pub extern "C" fn ttnet_fw_add(rule: *const TtnetFwRule) -> i32 {
     }
     let r = unsafe { *rule };
     let st = unsafe { STATE.get_mut() };
-    st.core.fw.add_rule(&r)
+    let rc = st.core.fw.add_rule(&r);
+    if rc > 0 && (r.flags & TTNET_FW_F_PERSIST) != 0 {
+        sandbox::mark_db_dirty();
+    }
+    rc
 }
 
 #[no_mangle]
 pub extern "C" fn ttnet_fw_remove(rule_id: u32) -> i32 {
     let st = unsafe { STATE.get_mut() };
-    st.core.fw.remove_rule(rule_id)
+    let (rc, was_persist) = st.core.fw.remove_rule_ex(rule_id);
+    if rc == TTOS_OK && was_persist {
+        sandbox::mark_db_dirty();
+    }
+    rc
 }
 
 #[no_mangle]
@@ -3267,90 +3342,194 @@ pub extern "C" fn ttnet_fw_events(out: *mut TtnetFwEvent, max: usize) -> usize {
     st.core.fw.list_events(slice_out)
 }
 
-#[no_mangle]
-pub extern "C" fn ttnet_scan_start(req: *const TtnetScanReq) -> i32 {
-    if req.is_null() {
-        return TTOS_ERR_INVAL;
-    }
-    let r = unsafe { *req };
+impl NetState {
+    fn sock_poll_inner(&self, pid: u32, h: i32) -> i32 {
+        let Some(idx) = self.core.find_user_slot(pid, h) else {
+            return TTOS_ERR_BADF;
+        };
+        let slot = &self.core.users[idx];
 
-    // Validate request fields (spec §8.4, §8.5)
-    if r.host_count == 0
-        || r.host_count > 256
-        || r.parallel == 0
-        || r.parallel > 8
-        || r.timeout_ms < 50
-        || r.timeout_ms > 5000
-        || (r.mode != TTNET_SCAN_TCP && r.mode != TTNET_SCAN_PING)
-    {
-        return TTOS_ERR_INVAL;
-    }
-    let base_ip = u32::from_be_bytes(r.first_addr);
-    if base_ip.checked_add((r.host_count - 1) as u32).is_none() {
-        return TTOS_ERR_INVAL;
+        if self.core.killswitch || slot.mode == UserSockMode::Killed {
+            return TTNET_POLL_ERR | TTNET_POLL_HUP;
+        }
+        if slot.mode == UserSockMode::Reset {
+            return TTNET_POLL_ERR;
+        }
+
+        if slot.proto == TTOS_NET_UDP as u8 {
+            let mut mask = 0i32;
+            if slot.local_port != 0 {
+                mask |= TTNET_POLL_OUT;
+                if let (Some(sockets), Some(sh)) = (self.sockets.as_ref(), slot.smol_handle) {
+                    if sockets.get::<udp::Socket>(sh).can_recv() {
+                        mask |= TTNET_POLL_IN;
+                    }
+                }
+            }
+            return mask;
+        }
+
+        // TCP socket readiness (spec rev 9 §4.10 Nr. 5, §8.14: non-blocking, no side effects)
+        match slot.mode {
+            UserSockMode::Unbound | UserSockMode::Bound => 0,
+            UserSockMode::Listening => {
+                if slot.pending_smol.is_some() {
+                    TTNET_POLL_IN
+                } else {
+                    0
+                }
+            }
+            UserSockMode::Connecting => {
+                if !self.core.net_ready() {
+                    return TTNET_POLL_OUT | TTNET_POLL_ERR;
+                }
+                let (Some(sockets), Some(sh)) = (self.sockets.as_ref(), slot.smol_handle) else {
+                    return TTNET_POLL_OUT | TTNET_POLL_ERR;
+                };
+                match sockets.get::<tcp::Socket>(sh).state() {
+                    tcp::State::SynSent | tcp::State::SynReceived => 0,
+                    tcp::State::Closed => TTNET_POLL_OUT | TTNET_POLL_ERR,
+                    tcp::State::CloseWait => TTNET_POLL_OUT | TTNET_POLL_HUP,
+                    _ => TTNET_POLL_OUT,
+                }
+            }
+            UserSockMode::Connected => {
+                let (Some(sockets), Some(sh)) = (self.sockets.as_ref(), slot.smol_handle) else {
+                    return TTNET_POLL_ERR;
+                };
+                let sock = sockets.get::<tcp::Socket>(sh);
+                let tstate = sock.state();
+                let peer_fin = slot.saw_close_wait
+                    || matches!(
+                        tstate,
+                        tcp::State::CloseWait
+                            | tcp::State::Closing
+                            | tcp::State::LastAck
+                            | tcp::State::TimeWait
+                    );
+                let mut mask = 0i32;
+                if sock.can_recv() {
+                    mask |= TTNET_POLL_IN;
+                }
+                if peer_fin {
+                    mask |= TTNET_POLL_IN | TTNET_POLL_HUP;
+                }
+                if sock.can_send() {
+                    mask |= TTNET_POLL_OUT;
+                }
+                if (!sock.may_recv() || tstate == tcp::State::Closed) && !peer_fin {
+                    mask |= TTNET_POLL_ERR;
+                }
+                mask
+            }
+            UserSockMode::Reset => TTNET_POLL_ERR,
+            UserSockMode::Killed => TTNET_POLL_ERR | TTNET_POLL_HUP,
+        }
     }
 
-    let probes_total: u32 = if r.mode == TTNET_SCAN_PING {
-        r.host_count as u32
-    } else {
-        if r.range_count == 0 || r.range_count > 8 {
+    fn scan_acquire_inner(&mut self, owner: u32, r: TtnetScanReq) -> i32 {
+        if owner == 0 {
             return TTOS_ERR_INVAL;
         }
-        let mut ports_per_host: u32 = 0;
-        let mut i = 0usize;
-        while i < r.range_count as usize {
-            let lo = r.port_lo[i];
-            let hi = r.port_hi[i];
-            if lo == 0 || hi < lo {
+        if self.core.scanner.owner != 0 && self.core.scanner.owner != owner {
+            return TTOS_ERR_LIMIT;
+        }
+
+        // Validate request fields (spec rev 6 §8.4, §8.5)
+        if r.host_count == 0
+            || r.host_count > 256
+            || r.parallel == 0
+            || r.parallel > 8
+            || r.timeout_ms < 50
+            || r.timeout_ms > 5000
+            || (r.mode != TTNET_SCAN_TCP && r.mode != TTNET_SCAN_PING)
+        {
+            return TTOS_ERR_INVAL;
+        }
+        let base_ip = u32::from_be_bytes(r.first_addr);
+        if base_ip.checked_add((r.host_count - 1) as u32).is_none() {
+            return TTOS_ERR_INVAL;
+        }
+
+        let probes_total: u32 = if r.mode == TTNET_SCAN_PING {
+            r.host_count as u32
+        } else {
+            if r.range_count == 0 || r.range_count > 8 {
                 return TTOS_ERR_INVAL;
             }
-            let span = (hi as u32 - lo as u32) + 1;
-            ports_per_host = match ports_per_host.checked_add(span) {
+            let mut ports_per_host: u32 = 0;
+            let mut i = 0usize;
+            while i < r.range_count as usize {
+                let lo = r.port_lo[i];
+                let hi = r.port_hi[i];
+                if lo == 0 || hi < lo {
+                    return TTOS_ERR_INVAL;
+                }
+                let span = (hi as u32 - lo as u32) + 1;
+                ports_per_host = match ports_per_host.checked_add(span) {
+                    Some(v) => v,
+                    None => return TTOS_ERR_INVAL,
+                };
+                i += 1;
+            }
+            match ports_per_host.checked_mul(r.host_count as u32) {
                 Some(v) => v,
                 None => return TTOS_ERR_INVAL,
-            };
-            i += 1;
+            }
+        };
+
+        if probes_total == 0 || probes_total > TTNET_SCAN_PROBES_MAX {
+            return TTOS_ERR_INVAL;
         }
-        match ports_per_host.checked_mul(r.host_count as u32) {
-            Some(v) => v,
-            None => return TTOS_ERR_INVAL,
+
+        if self.core.scanner.running {
+            return TTOS_ERR_AGAIN;
         }
-    };
+        if !self.core.net_ready() {
+            return TTOS_ERR_NETDOWN;
+        }
 
-    if probes_total == 0 || probes_total > TTNET_SCAN_PROBES_MAX {
-        return TTOS_ERR_INVAL;
+        self.core.scanner.clear_results();
+        self.core.scanner.owner = owner;
+        self.core.scanner.req = r;
+        self.core.scanner.probes_total = probes_total;
+        self.core.scanner.probes_done = 0;
+        self.core.scanner.open_count = 0;
+        self.core.scanner.cur_host_idx = 0;
+        self.core.scanner.cur_range_idx = 0;
+        self.core.scanner.cur_port = if r.mode == TTNET_SCAN_TCP {
+            r.port_lo[0]
+        } else {
+            0
+        };
+        self.core.scanner.finished_dispatch = false;
+        self.core.scanner.results_len = 0;
+        self.core.scanner.running = true;
+
+        TTOS_OK
     }
 
-    let st = unsafe { STATE.get_mut() };
-    if st.core.scanner.running {
-        return TTOS_ERR_AGAIN;
+    fn scan_release_inner(&mut self, owner: u32, clear: bool) -> i32 {
+        if owner == 0 || self.core.scanner.owner != owner {
+            return TTOS_ERR_NOENT;
+        }
+        self.stop_scanner();
+        if clear {
+            self.core.scanner.clear_results();
+            self.core.scanner.owner = 0;
+        }
+        TTOS_OK
     }
-    if !st.core.net_ready() {
-        return TTOS_ERR_NETDOWN;
-    }
+}
 
-    st.core.scanner.req = r;
-    st.core.scanner.probes_total = probes_total;
-    st.core.scanner.probes_done = 0;
-    st.core.scanner.open_count = 0;
-    st.core.scanner.cur_host_idx = 0;
-    st.core.scanner.cur_range_idx = 0;
-    st.core.scanner.cur_port = if r.mode == TTNET_SCAN_TCP {
-        r.port_lo[0]
-    } else {
-        0
-    };
-    st.core.scanner.finished_dispatch = false;
-    st.core.scanner.results_len = 0;
-    st.core.scanner.running = true;
-
-    TTOS_OK
+#[no_mangle]
+pub extern "C" fn ttnet_scan_start(req: *const TtnetScanReq) -> i32 {
+    ttnet_scan_acquire(TTNET_OWNER_SEC, req)
 }
 
 #[no_mangle]
 pub extern "C" fn ttnet_scan_stop() {
-    let st = unsafe { STATE.get_mut() };
-    st.stop_scanner();
+    let _ = ttnet_scan_release(TTNET_OWNER_SEC, false);
 }
 
 #[no_mangle]
@@ -3392,19 +3571,12 @@ pub extern "C" fn ttnet_scan_results(
 
 #[no_mangle]
 pub extern "C" fn ttnet_cap_start(filter: *const TtnetCapFilter) {
-    let st = unsafe { STATE.get_mut() };
-    let f = if filter.is_null() {
-        None
-    } else {
-        Some(unsafe { *filter })
-    };
-    st.core.capture.start(f);
+    let _ = ttnet_cap_acquire(TTNET_OWNER_SEC, filter);
 }
 
 #[no_mangle]
 pub extern "C" fn ttnet_cap_stop() {
-    let st = unsafe { STATE.get_mut() };
-    st.core.capture.stop();
+    let _ = ttnet_cap_release(TTNET_OWNER_SEC, false);
 }
 
 #[no_mangle]
@@ -3416,7 +3588,10 @@ pub extern "C" fn ttnet_cap_running() -> bool {
 #[no_mangle]
 pub extern "C" fn ttnet_cap_clear() {
     let st = unsafe { STATE.get_mut() };
-    st.core.capture.clear();
+    let owner = st.core.capture.owner();
+    if owner == 0 || owner == TTNET_OWNER_SEC {
+        st.core.capture.clear();
+    }
 }
 
 #[no_mangle]
@@ -3441,4 +3616,415 @@ pub extern "C" fn ttnet_cap_data(seq: u32, out: *mut u8, cap: usize) -> i32 {
         unsafe { slice::from_raw_parts_mut(out, cap) }
     };
     st.core.capture.data(seq, dst)
+}
+
+// =========================================================================
+// IPv4 Configuration (abi/kernel_rust.h A.5b, spec rev 7 §8.5)
+// =========================================================================
+
+impl NetState {
+    fn abort_active_tcp_for_reconfig(&mut self) {
+        if let Some(sockets) = self.sockets.as_mut() {
+            let mut i = 0;
+            while i < TTOS_NET_SOCK_MAX {
+                if self.core.users[i].in_use && self.core.users[i].proto == TTOS_NET_TCP as u8 {
+                    if let Some(psh) = self.core.users[i].pending_smol {
+                        sockets.get_mut::<tcp::Socket>(psh).abort();
+                        let _ = sockets.remove(psh);
+                        unsafe { buffers::free_user_tcp(self.core.users[i].pending_pool) };
+                        self.core.users[i].pending_smol = None;
+                        self.core.users[i].pending_pool = 0;
+                        self.core.users[i].pending_peer_addr = [0; 4];
+                        self.core.users[i].pending_peer_port = 0;
+                        self.core.users[i].pending_tcp_state = TTOS_TCP_CLOSED;
+                    }
+                    if matches!(
+                        self.core.users[i].mode,
+                        UserSockMode::Connected | UserSockMode::Connecting
+                    ) {
+                        if let Some(sh) = self.core.users[i].smol_handle {
+                            sockets.get_mut::<tcp::Socket>(sh).abort();
+                        }
+                        self.core.users[i].tcp_state = TTOS_TCP_CLOSED;
+                        self.core.users[i].mode = UserSockMode::Reset;
+                    }
+                }
+                i += 1;
+            }
+            let mut c = 0;
+            while c < MAX_CLOSING_SLOTS {
+                if self.core.closing[c].in_use {
+                    if let Some(sh) = self.core.closing[c].smol_handle {
+                        sockets.get_mut::<tcp::Socket>(sh).abort();
+                        let _ = sockets.remove(sh);
+                        unsafe { buffers::free_user_tcp(self.core.closing[c].pool_idx) };
+                    }
+                    self.core.closing[c] = ClosingSlot::empty();
+                }
+                c += 1;
+            }
+        }
+        self.stop_scanner();
+    }
+
+    fn apply_ipcfg_inner(&mut self, cfg: &TtnetIpcfg, mark_dirty_on_persist: bool) -> i32 {
+        if let Err(e) = ipcfg::validate_ipcfg(cfg) {
+            return e;
+        }
+        if !self.core.nic_present {
+            return TTOS_ERR_NETDOWN;
+        }
+
+        // Normalize persisted snapshot if requested
+        let make_saved = |c: &TtnetIpcfg| -> TtnetIpcfg {
+            if c.mode == TTNET_IPCFG_STATIC {
+                TtnetIpcfg {
+                    mode: TTNET_IPCFG_STATIC,
+                    prefix_len: c.prefix_len,
+                    persist: 1,
+                    source: TTNET_IPCFG_SRC_DB,
+                    ip: c.ip,
+                    gateway: c.gateway,
+                    dns: c.dns,
+                }
+            } else {
+                TtnetIpcfg {
+                    mode: TTNET_IPCFG_DHCP,
+                    prefix_len: 0,
+                    persist: 1,
+                    source: TTNET_IPCFG_SRC_DB,
+                    ip: [0; 4],
+                    gateway: [0; 4],
+                    dns: [0; 4],
+                }
+            }
+        };
+
+        // Precedence: CMDLINE wins over DB (USER always overrides)
+        if cfg.source == TTNET_IPCFG_SRC_DB && self.core.ipcfg_source == TTNET_IPCFG_SRC_CMDLINE {
+            if cfg.persist == 1 {
+                self.core.saved_ipcfg = Some(make_saved(cfg));
+            }
+            klog::log_str("TTOS_NET_STATIC skipped=db");
+            return TTOS_OK;
+        }
+
+        self.abort_active_tcp_for_reconfig();
+
+        let (Some(iface), Some(sockets)) = (self.iface.as_mut(), self.sockets.as_mut()) else {
+            return TTOS_ERR_NETDOWN;
+        };
+
+        if cfg.mode == TTNET_IPCFG_STATIC {
+            // Stop / remove DHCP socket
+            if let Some(dhcp_h) = self.core.dhcp_handle.take() {
+                let _ = sockets.remove(dhcp_h);
+            }
+
+            iface.update_ip_addrs(|addrs| {
+                addrs.clear();
+                let _ = addrs.push(IpCidr::Ipv4(Ipv4Cidr::new(
+                    Ipv4Address::from(cfg.ip),
+                    cfg.prefix_len,
+                )));
+            });
+
+            if cfg.gateway != [0, 0, 0, 0] {
+                let _ = iface
+                    .routes_mut()
+                    .add_default_ipv4_route(Ipv4Address::from(cfg.gateway));
+            } else {
+                iface.routes_mut().remove_default_ipv4_route();
+            }
+
+            if let Some(dns_h) = self.core.dns_handle {
+                let dns_sock = sockets.get_mut::<dns::Socket>(dns_h);
+                if cfg.dns != [0, 0, 0, 0] {
+                    let srv = [IpAddress::Ipv4(Ipv4Address::from(cfg.dns))];
+                    dns_sock.update_servers(&srv);
+                } else {
+                    dns_sock.update_servers(&[]);
+                }
+            }
+
+            self.core.ip = cfg.ip;
+            self.core.prefix_len = cfg.prefix_len;
+            self.core.gateway = cfg.gateway;
+            self.core.dns = cfg.dns;
+            self.core.configured = true;
+            self.core.dhcp_state = TTOS_NET_DHCP_STATIC;
+            self.core.ipcfg_source = cfg.source;
+
+            let mut lb = LogBuf::new();
+            lb.push_str("TTOS_NET_STATIC ip=");
+            lb.push_ipv4(cfg.ip);
+            lb.push_str("/");
+            lb.push_u32(cfg.prefix_len as u32);
+            lb.push_str(" gw=");
+            lb.push_ipv4(cfg.gateway);
+            lb.push_str(" dns=");
+            lb.push_ipv4(cfg.dns);
+            klog::log_bytes(lb.as_bytes());
+        } else {
+            // DHCP mode
+            iface.update_ip_addrs(|addrs| addrs.clear());
+            iface.routes_mut().remove_default_ipv4_route();
+            if let Some(dns_h) = self.core.dns_handle {
+                sockets.get_mut::<dns::Socket>(dns_h).update_servers(&[]);
+            }
+
+            if let Some(dhcp_h) = self.core.dhcp_handle {
+                sockets.get_mut::<dhcpv4::Socket>(dhcp_h).reset();
+            } else {
+                let dhcp_h = sockets.add(dhcpv4::Socket::new());
+                self.core.dhcp_handle = Some(dhcp_h);
+            }
+
+            self.core.ip = [0; 4];
+            self.core.prefix_len = 0;
+            self.core.gateway = [0; 4];
+            self.core.dns = [0; 4];
+            self.core.configured = false;
+            self.core.dhcp_state = TTOS_NET_DHCP_RUNNING;
+            self.core.ipcfg_source = cfg.source;
+
+            klog::log_str("TTOS_NET_STATIC mode=dhcp");
+        }
+
+        if cfg.persist == 1 {
+            self.core.saved_ipcfg = Some(make_saved(cfg));
+            if mark_dirty_on_persist {
+                sandbox::mark_db_dirty();
+            }
+        }
+
+        TTOS_OK
+    }
+}
+
+#[no_mangle]
+pub extern "C" fn ttnet_set_ipcfg(cfg: *const TtnetIpcfg) -> i32 {
+    if cfg.is_null() {
+        return TTOS_ERR_INVAL;
+    }
+    let c = unsafe { *cfg };
+    let st = unsafe { STATE.get_mut() };
+    st.apply_ipcfg_inner(&c, true)
+}
+
+#[no_mangle]
+pub extern "C" fn ttnet_get_ipcfg(out: *mut TtnetIpcfg) {
+    if out.is_null() {
+        return;
+    }
+    let st = unsafe { STATE.get_mut() };
+    let mode = if st.core.dhcp_state == TTOS_NET_DHCP_STATIC {
+        TTNET_IPCFG_STATIC
+    } else {
+        TTNET_IPCFG_DHCP
+    };
+    let info = TtnetIpcfg {
+        mode,
+        prefix_len: st.core.prefix_len,
+        persist: if st.core.saved_ipcfg.is_some() { 1 } else { 0 },
+        source: st.core.ipcfg_source,
+        ip: st.core.ip,
+        gateway: st.core.gateway,
+        dns: st.core.dns,
+    };
+    unsafe {
+        *out = info;
+    }
+}
+
+// =========================================================================
+// Ring-3 Network Tools & Socket Readiness (abi/kernel_rust.h A.5c, rev 9)
+// =========================================================================
+
+#[no_mangle]
+pub extern "C" fn ttnet_sock_poll(pid: u32, h: i32) -> i32 {
+    let st = unsafe { STATE.get_mut() };
+    st.sock_poll_inner(pid, h)
+}
+
+#[no_mangle]
+pub extern "C" fn ttnet_cap_acquire(owner: u32, filter: *const TtnetCapFilter) -> i32 {
+    let f = if filter.is_null() {
+        None
+    } else {
+        Some(unsafe { *filter })
+    };
+    let st = unsafe { STATE.get_mut() };
+    st.core.capture.acquire(owner, f)
+}
+
+#[no_mangle]
+pub extern "C" fn ttnet_cap_release(owner: u32, clear: bool) -> i32 {
+    let st = unsafe { STATE.get_mut() };
+    st.core.capture.release(owner, clear)
+}
+
+#[no_mangle]
+pub extern "C" fn ttnet_cap_owner() -> u32 {
+    let st = unsafe { STATE.get_mut() };
+    st.core.capture.owner()
+}
+
+#[no_mangle]
+pub extern "C" fn ttnet_scan_acquire(owner: u32, req: *const TtnetScanReq) -> i32 {
+    if owner == 0 || req.is_null() {
+        return TTOS_ERR_INVAL;
+    }
+    let r = unsafe { *req };
+    let st = unsafe { STATE.get_mut() };
+    st.scan_acquire_inner(owner, r)
+}
+
+#[no_mangle]
+pub extern "C" fn ttnet_scan_release(owner: u32, clear: bool) -> i32 {
+    let st = unsafe { STATE.get_mut() };
+    st.scan_release_inner(owner, clear)
+}
+
+#[no_mangle]
+pub extern "C" fn ttnet_scan_owner() -> u32 {
+    let st = unsafe { STATE.get_mut() };
+    st.core.scanner.owner
+}
+
+// =========================================================================
+// Crate-Internal Hooks for sandbox.db & Zero-Trace Wipe
+// =========================================================================
+
+pub fn count_persistent_rules() -> u32 {
+    let st = unsafe { STATE.get_mut() };
+    st.core.fw.count_persistent()
+}
+
+pub fn list_persistent_rules(out: &mut [TtnetFwRule]) -> usize {
+    let st = unsafe { STATE.get_mut() };
+    st.core.fw.list_persistent(out)
+}
+
+pub fn add_rule_from_db(raw: &TtnetFwRule) {
+    let st = unsafe { STATE.get_mut() };
+    let mut r = *raw;
+    r.flags = TTNET_FW_F_PERSIST;
+    let _ = st.core.fw.add_rule(&r);
+}
+
+pub fn has_saved_ipcfg() -> bool {
+    let st = unsafe { STATE.get_mut() };
+    st.core.saved_ipcfg.is_some()
+}
+
+pub fn get_saved_ipcfg() -> Option<TtnetIpcfg> {
+    let st = unsafe { STATE.get_mut() };
+    st.core.saved_ipcfg
+}
+
+pub fn apply_db_ipcfg(cfg: &TtnetIpcfg) {
+    let st = unsafe { STATE.get_mut() };
+    let mut norm = *cfg;
+    norm.persist = 1;
+    norm.source = TTNET_IPCFG_SRC_DB;
+    if st.core.nic_present {
+        let _ = st.apply_ipcfg_inner(&norm, false);
+    } else {
+        st.core.saved_ipcfg = Some(norm);
+    }
+}
+
+/// Zero-trace wipe of all net_sec state & buffers without stack temporaries (spec rev 7 §8.11).
+pub fn wipe() {
+    let st = unsafe { STATE.get_mut() };
+    st.sockets = None;
+    st.iface = None;
+
+    unsafe {
+        buffers::wipe();
+    }
+
+    zero_bytes(&mut st.rx_buf);
+    zero_bytes(&mut st.tx_buf);
+
+    st.core.capture.wipe();
+    st.core.fw.wipe();
+
+    // Scanner results, request & probes
+    st.core.scanner.clear_results();
+    let mut sp = 0;
+    while sp < MAX_SCAN_PARALLEL {
+        unsafe {
+            zero_raw(
+                (&mut st.core.scanner.probes[sp]) as *mut ScanProbe as *mut u8,
+                core::mem::size_of::<ScanProbe>(),
+            );
+        }
+        st.core.scanner.probes[sp].phase = ScanProbePhase::Idle;
+        sp += 1;
+    }
+    st.core.scanner.running = false;
+    st.core.scanner.owner = 0;
+
+    // User, closing, ping, DNS slots
+    let mut u = 0;
+    while u < TTOS_NET_SOCK_MAX {
+        unsafe {
+            zero_raw(
+                (&mut st.core.users[u]) as *mut UserSlot as *mut u8,
+                core::mem::size_of::<UserSlot>(),
+            );
+        }
+        st.core.users[u].in_use = false;
+        st.core.users[u].smol_handle = None;
+        st.core.users[u].pending_smol = None;
+        u += 1;
+    }
+    let mut c = 0;
+    while c < MAX_CLOSING_SLOTS {
+        unsafe {
+            zero_raw(
+                (&mut st.core.closing[c]) as *mut ClosingSlot as *mut u8,
+                core::mem::size_of::<ClosingSlot>(),
+            );
+        }
+        st.core.closing[c].in_use = false;
+        st.core.closing[c].smol_handle = None;
+        c += 1;
+    }
+    let mut p = 0;
+    while p < MAX_PING_OWNERS {
+        st.core.pings[p] = PingEntry::empty();
+        p += 1;
+    }
+    let mut d = 0;
+    while d < MAX_DNS_OWNERS {
+        st.core.dns_owners[d] = DnsOwnerEntry::empty();
+        d += 1;
+    }
+
+    zero_bytes(&mut st.core.mac);
+    zero_bytes(&mut st.core.nic_name);
+    zero_bytes(&mut st.core.ip);
+    zero_bytes(&mut st.core.gateway);
+    zero_bytes(&mut st.core.dns);
+    if let Some(ref mut saved) = st.core.saved_ipcfg {
+        unsafe {
+            zero_raw(
+                saved as *mut TtnetIpcfg as *mut u8,
+                core::mem::size_of::<TtnetIpcfg>(),
+            );
+        }
+    }
+    st.core.saved_ipcfg = None;
+    st.core.nic_present = false;
+    st.core.configured = false;
+    st.core.dhcp_state = TTOS_NET_DHCP_OFF;
+    st.core.prefix_len = 0;
+    st.core.ipcfg_source = TTNET_IPCFG_SRC_USER;
+    st.core.dhcp_handle = None;
+    st.core.dns_handle = None;
+    st.core.ping_icmp_handle = None;
+    st.core.scan_icmp_handle = None;
 }

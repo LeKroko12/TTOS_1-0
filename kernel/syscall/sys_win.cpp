@@ -59,7 +59,7 @@ int64_t sys_win_create(Task* t, uint64_t desc_u, uint64_t info_u) {
     if (drc != TTOS_OK) {
         return drc;
     }
-    if (desc.flags != 0) {
+    if ((desc.flags & ~TTOS_WIN_F_RESIZABLE) != 0) {  // spec rev 9 §6.13 Nr. 6
         return TTOS_ERR_INVAL;
     }
     desc.title[sizeof(desc.title) - 1] = '\0';

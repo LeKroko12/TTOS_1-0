@@ -1,4 +1,7 @@
 #include "apps/common/util.hpp"
+#include "fs/vfs.hpp"
+#include "mm/heap.hpp"
+#include "ttos/abi/types.h"
 
 namespace ttos::apps::util {
 
@@ -15,7 +18,16 @@ struct CommandQueue {
 };
 
 CommandQueue g_term_queue{};
-CommandQueue g_ai_queue{};
+
+struct TermHandoffQueue {
+    char   lines[QUEUE_CAP][ITEM_CAP];
+    char   senders[QUEUE_CAP][32];
+    size_t head;
+    size_t tail;
+    size_t count;
+};
+
+TermHandoffQueue g_term_handoff_queue{};
 
 struct ScanQueue {
     char   targets[QUEUE_CAP][64];
@@ -61,12 +73,34 @@ bool dequeue_term_command(char* out, size_t cap) {
     return pop_queue(g_term_queue, out, cap);
 }
 
-void enqueue_ai_query(const char* text) {
-    push_queue(g_ai_queue, text);
+void enqueue_term_handoff(const char* line, const char* sender) {
+    if (!line || line[0] == '\0') {
+        return;
+    }
+    if (g_term_handoff_queue.count == QUEUE_CAP) {
+        g_term_handoff_queue.head = (g_term_handoff_queue.head + 1) % QUEUE_CAP;
+        --g_term_handoff_queue.count;
+    }
+    str_copy(g_term_handoff_queue.lines[g_term_handoff_queue.tail], ITEM_CAP, line);
+    str_copy(g_term_handoff_queue.senders[g_term_handoff_queue.tail], 32,
+             (sender && sender[0] != '\0') ? sender : "Desktop");
+    g_term_handoff_queue.tail = (g_term_handoff_queue.tail + 1) % QUEUE_CAP;
+    ++g_term_handoff_queue.count;
 }
 
-bool dequeue_ai_query(char* out, size_t cap) {
-    return pop_queue(g_ai_queue, out, cap);
+bool dequeue_term_handoff(char* line_out, size_t line_cap, char* sender_out, size_t sender_cap) {
+    if (g_term_handoff_queue.count == 0 || !line_out || line_cap == 0) {
+        return false;
+    }
+    str_copy(line_out, line_cap, g_term_handoff_queue.lines[g_term_handoff_queue.head]);
+    if (sender_out && sender_cap > 0) {
+        str_copy(sender_out, sender_cap, g_term_handoff_queue.senders[g_term_handoff_queue.head]);
+    }
+    mem_zero(g_term_handoff_queue.lines[g_term_handoff_queue.head], ITEM_CAP);
+    mem_zero(g_term_handoff_queue.senders[g_term_handoff_queue.head], 32);
+    g_term_handoff_queue.head = (g_term_handoff_queue.head + 1) % QUEUE_CAP;
+    --g_term_handoff_queue.count;
+    return true;
 }
 
 void enqueue_sec_scan(const char* target, const char* ports) {
@@ -96,6 +130,60 @@ bool dequeue_sec_scan(char* target_out, size_t target_cap, char* ports_out, size
     g_scan_queue.head = (g_scan_queue.head + 1) % QUEUE_CAP;
     --g_scan_queue.count;
     return true;
+}
+
+bool resolve_default_model_name(char* out, size_t cap) {
+    if (!out || cap == 0) {
+        return false;
+    }
+    out[0] = '\0';
+
+    char def_buf[48];
+    int64_t dn = ttos::fs::Vfs::read_all("/models/default", def_buf, sizeof(def_buf));
+    if (dn > 0) {
+        size_t s = 0;
+        size_t e = static_cast<size_t>(dn);
+        while (s < e && is_space(def_buf[s])) {
+            ++s;
+        }
+        while (e > s && is_space(def_buf[e - 1])) {
+            --e;
+        }
+        if (e > s) {
+            size_t take = (e - s < cap - 1) ? (e - s) : (cap - 1);
+            mem_copy(out, def_buf + s, take);
+            out[take] = '\0';
+            return true;
+        }
+    }
+
+    auto* ents = static_cast<ttos::fs::VfsDirEntry*>(
+        kmalloc(sizeof(ttos::fs::VfsDirEntry) * 16));
+    if (!ents) {
+        return false;
+    }
+    size_t cnt = 0;
+    bool found = false;
+    if (ttos::fs::Vfs::list("/models", ents, 16, &cnt) == TTOS_OK) {
+        for (size_t i = 0; i < cnt; ++i) {
+            if (ents[i].file_type != ttos::fs::VFS_TYPE_DIR) {
+                continue;
+            }
+            char mpath[128];
+            size_t p = str_copy(mpath, sizeof(mpath), "/models/");
+            p = str_append(mpath, p, sizeof(mpath), ents[i].name);
+            str_append(mpath, p, sizeof(mpath), "/model.bin");
+            ttos::fs::VfsStat st{};
+            if (ttos::fs::Vfs::stat(mpath, &st) == TTOS_OK &&
+                st.file_type != ttos::fs::VFS_TYPE_DIR) {
+                str_copy(out, cap, ents[i].name);
+                found = true;
+                break;
+            }
+        }
+    }
+    kfree(ents);
+    return found;
 }
 
 } // namespace ttos::apps::util

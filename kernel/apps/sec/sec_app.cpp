@@ -10,11 +10,24 @@
 #include "ttos/abi/kernel_rust.h"
 #include "ttos/abi/net.h"
 #include "ttos/abi/proc.h"
+#include "ttos/abi/sys.h"
 #include "ttos/abi/types.h"
 
 namespace ttos::apps {
 
 namespace {
+
+void format_foreign_owner(uint32_t owner, char* out, size_t cap) {
+    char app[32]{};
+    if (!ttos::proc::name_of(owner, app, sizeof(app)) || app[0] == '\0') {
+        util::str_copy(app, sizeof(app), "proc");
+    }
+    size_t p = util::str_copy(out, cap, "Belegt von ");
+    p = util::str_append(out, p, cap, app);
+    p = util::str_append(out, p, cap, " (PID ");
+    p = util::str_append_uint(out, p, cap, owner);
+    util::str_append_char(out, p, cap, ')');
+}
 
 using ttos::drivers::DateTime;
 using ttos::drivers::KeyEvent;
@@ -60,6 +73,7 @@ const char* const SIDEBAR_LABELS[7] = {
 
 struct SecStorage {
     ttos_proc_info_t    procs[32];
+    ttsb_db_entry_t     sb_db[TTSB_DB_ENTRIES_MAX];
     ttos_net_conn_t     conns[TTOS_NET_CONN_MAX];
     ttnet_fw_rule_t     fw_rules[TTNET_FW_RULES_MAX];
     ttnet_fw_event_t    fw_events[TTNET_FW_EVENTS_MAX];
@@ -183,6 +197,7 @@ private:
     size_t proc_count_;
     int    sel_proc_;
     size_t proc_scroll_;
+    size_t sb_db_count_;
 
     // 1: Verbindungen
     size_t conn_count_;
@@ -199,6 +214,7 @@ private:
     uint8_t  fw_dir_;
     uint8_t  fw_action_;
     uint8_t  fw_proto_;
+    bool     fw_persist_;
     int      fw_focus_; // -1 none, 0=port, 1=app, 2=pid
     LineEdit fw_port_;
     LineEdit fw_app_;
@@ -214,6 +230,7 @@ private:
     size_t              scan_result_count_;
     int                 sel_scan_;
     size_t              scan_scroll_;
+    uint32_t            prev_scan_owner_;
 
     // 4: Sniffer
     uint8_t  cap_proto_;
@@ -264,6 +281,7 @@ private:
     Rect     sb_proc_list_rect(const Rect& b) const;
     Rect     sb_cap_panel_rect(const Rect& b) const;
     Rect     sb_revoke_btn_rect(const Rect& p, size_t vis_row) const;
+    Rect     sb_perm_btn_rect(const Rect& p) const;
 
     // 1: Verbindungen
     void     refresh_conns();
@@ -280,6 +298,7 @@ private:
     Rect     fw_action_btn_rect(const Rect& b) const;
     Rect     fw_proto_btn_rect(const Rect& b) const;
     Rect     fw_port_rect(const Rect& b) const;
+    Rect     fw_persist_rect(const Rect& b) const;
     Rect     fw_app_rect(const Rect& b) const;
     Rect     fw_pid_rect(const Rect& b) const;
     Rect     fw_add_btn_rect(const Rect& b) const;
@@ -363,6 +382,7 @@ SecApp::SecApp()
       proc_count_(0),
       sel_proc_(0),
       proc_scroll_(0),
+      sb_db_count_(0),
       conn_count_(0),
       sel_conn_(-1),
       conn_scroll_(0),
@@ -375,12 +395,14 @@ SecApp::SecApp()
       fw_dir_(TTNET_DIR_IN),
       fw_action_(TTNET_FW_ALLOW),
       fw_proto_(TTOS_NET_TCP),
+      fw_persist_(false),
       fw_focus_(-1),
       scan_mode_(TTNET_SCAN_TCP),
       scan_focus_(-1),
       scan_result_count_(0),
       sel_scan_(-1),
       scan_scroll_(0),
+      prev_scan_owner_(0),
       cap_proto_(0),
       cap_focus_(-1),
       cap_count_(0),
@@ -421,7 +443,8 @@ SecApp::SecApp()
 }
 
 SecApp::~SecApp() {
-    ttnet_cap_stop();
+    ttnet_cap_release(TTNET_OWNER_SEC, true);
+    ttnet_scan_release(TTNET_OWNER_SEC, true);
     if (st_) {
         util::secure_zero(st_, sizeof(SecStorage));
         kfree(st_);
@@ -450,6 +473,9 @@ Rect SecApp::sb_revoke_btn_rect(const Rect& p, size_t vis_row) const {
     int ry = p.y + 42 + static_cast<int>(vis_row) * 34;
     return Rect{p.x + p.w - 114, ry + 3, 100, 22};
 }
+Rect SecApp::sb_perm_btn_rect(const Rect& p) const {
+    return Rect{p.x + p.w - 174, p.y + p.h - 32, 164, 24};
+}
 
 Rect SecApp::conn_abort_btn_rect(const Rect& b) const { return Rect{b.x + b.w - 266, b.y + 4, 104, 26}; }
 Rect SecApp::conn_block_btn_rect(const Rect& b) const { return Rect{b.x + b.w - 154, b.y + 4, 146, 26}; }
@@ -457,11 +483,12 @@ Rect SecApp::conn_table_rect(const Rect& b) const     { return Rect{b.x, b.y + 3
 
 Rect SecApp::fw_ks_toggle_rect(const Rect& b) const   { return Rect{b.x + 114, b.y + 8, 44, 24}; }
 Rect SecApp::fw_rules_rect(const Rect& b) const       { return Rect{b.x, b.y + 72, b.w, 140}; }
-Rect SecApp::fw_remove_btn_rect(const Rect& b) const  { return Rect{b.x + b.w - 108, b.y + 76, 98, 22}; }
+Rect SecApp::fw_remove_btn_rect(const Rect& b) const  { return Rect{b.x + b.w - 98, b.y + 76, 88, 22}; }
 Rect SecApp::fw_dir_btn_rect(const Rect& b) const     { return Rect{b.x + 10, b.y + 224, 68, 24}; }
 Rect SecApp::fw_action_btn_rect(const Rect& b) const  { return Rect{b.x + 84, b.y + 224, 108, 24}; }
 Rect SecApp::fw_proto_btn_rect(const Rect& b) const   { return Rect{b.x + 198, b.y + 224, 80, 24}; }
 Rect SecApp::fw_port_rect(const Rect& b) const        { return Rect{b.x + 332, b.y + 224, 72, 24}; }
+Rect SecApp::fw_persist_rect(const Rect& b) const     { return Rect{b.x + 418, b.y + 225, 130, 22}; }
 Rect SecApp::fw_app_rect(const Rect& b) const         { return Rect{b.x + 48, b.y + 256, 170, 24}; }
 Rect SecApp::fw_pid_rect(const Rect& b) const         { return Rect{b.x + 266, b.y + 256, 72, 24}; }
 Rect SecApp::fw_add_btn_rect(const Rect& b) const     { return Rect{b.x + b.w - 178, b.y + 256, 168, 24}; }
@@ -512,6 +539,7 @@ void SecApp::refresh_procs() {
     uint32_t prev_pid = (sel_proc_ >= 0 && static_cast<size_t>(sel_proc_) < proc_count_)
         ? st_->procs[sel_proc_].pid : 0;
     proc_count_ = proc::list(st_->procs, 32);
+    sb_db_count_ = ttsb_db_list(st_->sb_db, TTSB_DB_ENTRIES_MAX);
     sel_proc_ = 0;
     for (size_t i = 0; i < proc_count_; ++i) {
         if (st_->procs[i].pid == prev_pid) {
@@ -555,6 +583,13 @@ void SecApp::refresh_fw() {
 
 void SecApp::refresh_scan() {
     if (!st_) return;
+    uint32_t owner = ttnet_scan_owner();
+    if (owner != 0 && owner != TTNET_OWNER_SEC) {
+        util::mem_zero(&scan_status_, sizeof(scan_status_));
+        scan_result_count_ = 0;
+        sel_scan_ = -1;
+        return;
+    }
     ttnet_scan_status(&scan_status_);
     scan_result_count_ = ttnet_scan_results(st_->scan_results, 0, TTNET_SCAN_RESULTS_MAX);
     if (sel_scan_ >= static_cast<int>(scan_result_count_)) {
@@ -565,6 +600,7 @@ void SecApp::refresh_scan() {
 void SecApp::drain_pending_scans() {
     char target[64];
     char ports[128];
+    bool changed = false;
     while (util::dequeue_sec_scan(target, sizeof(target), ports, sizeof(ports))) {
         active_tab_ = 3;
         scan_mode_ = TTNET_SCAN_TCP;
@@ -574,12 +610,26 @@ void SecApp::drain_pending_scans() {
         } else {
             scan_ports_.set_text("22,80,443,8080");
         }
-        start_scan();
+        changed = true;
+    }
+    if (changed) {
+        Wm::notify(NotifyLevel::INFO, "Scan vorbereitet - Start im Scanner");
+        if (win_) {
+            win_->invalidate();
+        }
     }
 }
 
 void SecApp::refresh_cap() {
     if (!st_) return;
+    uint32_t owner = ttnet_cap_owner();
+    if (owner != 0 && owner != TTNET_OWNER_SEC) {
+        cap_count_ = 0;
+        sel_cap_ = -1;
+        cap_data_len_ = 0;
+        cap_data_seq_ = 0;
+        return;
+    }
     bool follow_tail = (sel_cap_ < 0);
     uint32_t sel_seq = (sel_cap_ >= 0 && static_cast<size_t>(sel_cap_) < cap_count_)
         ? st_->cap_list[sel_cap_].seq : 0;
@@ -632,6 +682,7 @@ void SecApp::submit_fw_rule() {
     rule.dir    = fw_dir_;
     rule.action = fw_action_;
     rule.proto  = fw_proto_;
+    rule.flags  = fw_persist_ ? TTNET_FW_F_PERSIST : 0;
     rule.port   = static_cast<uint16_t>(port_v);
     rule.pid    = static_cast<uint32_t>(pid_v);
     util::str_copy(rule.app, sizeof(rule.app), fw_app_.text());
@@ -763,7 +814,15 @@ void SecApp::start_scan() {
         }
     }
 
-    int32_t rc = ttnet_scan_start(&req);
+    uint32_t owner = ttnet_scan_owner();
+    if (owner != 0 && owner != TTNET_OWNER_SEC) {
+        char msg[80];
+        format_foreign_owner(owner, msg, sizeof(msg));
+        Wm::notify(NotifyLevel::WARN, msg);
+        return;
+    }
+
+    int32_t rc = ttnet_scan_acquire(TTNET_OWNER_SEC, &req);
     if (rc < 0) {
         Wm::notify(NotifyLevel::ERROR, Vfs::strerror(rc));
         return;
@@ -860,6 +919,13 @@ void SecApp::export_scan() {
 }
 
 void SecApp::start_capture() {
+    uint32_t owner = ttnet_cap_owner();
+    if (owner != 0 && owner != TTNET_OWNER_SEC) {
+        char msg[80];
+        format_foreign_owner(owner, msg, sizeof(msg));
+        Wm::notify(NotifyLevel::WARN, msg);
+        return;
+    }
     ttnet_cap_filter_t f{};
     f.proto = cap_proto_;
     if (cap_ip_.text()[0] != '\0') {
@@ -877,7 +943,11 @@ void SecApp::start_capture() {
         }
         f.port = static_cast<uint16_t>(pv);
     }
-    ttnet_cap_start(&f);
+    int32_t rc = ttnet_cap_acquire(TTNET_OWNER_SEC, &f);
+    if (rc < 0) {
+        Wm::notify(NotifyLevel::ERROR, Vfs::strerror(rc));
+        return;
+    }
     sel_cap_ = -1;
     cap_data_len_ = 0;
     cap_data_seq_ = 0;
@@ -1176,7 +1246,8 @@ bool SecApp::on_close_request() {
         Wm::notify(NotifyLevel::WARN, "Ungespeicherte Aenderungen - erneut schliessen zum Verwerfen");
         return false;
     }
-    ttnet_cap_stop();
+    ttnet_cap_release(TTNET_OWNER_SEC, true);
+    ttnet_scan_release(TTNET_OWNER_SEC, true);
     return true;
 }
 
@@ -1268,11 +1339,11 @@ void SecApp::paint_sandbox(Canvas& c, const Rect& b) {
     uint64_t gran = ttsb_granted(p.pid);
 
     size_t vis_row = 0;
-    for (unsigned bit = 0; bit < 9; ++bit) {
+    for (unsigned bit = 0; bit < 13; ++bit) {
         uint64_t cap = 1ULL << bit;
         if (!(decl & cap) && !(gran & cap)) continue;
         int ry = cp.y + 42 + static_cast<int>(vis_row) * 34;
-        if (ry + 30 > cp.y + cp.h) break;
+        if (ry + 30 > cp.y + cp.h - 40) break;
 
         uint8_t kw[24]{};
         size_t kwlen = ttsb_cap_keyword(cap, kw, sizeof(kw) - 1);
@@ -1296,6 +1367,65 @@ void SecApp::paint_sandbox(Canvas& c, const Rect& b) {
     if (vis_row == 0) {
         ui::draw_label(c, cp.x + 14, cp.y + 46, "Keine Capabilities deklariert.", true, false);
     }
+
+    // Persistent rights footer for the selected process (match by path /bin/<name>.elf or app)
+    ui::draw_separator(c, cp.x + 6, cp.y + cp.h - 40, cp.w - 12);
+    char cand_path[64];
+    size_t cpp = util::str_copy(cand_path, sizeof(cand_path), "/bin/");
+    cpp = util::str_append(cand_path, cpp, sizeof(cand_path), p.name);
+    util::str_append(cand_path, cpp, sizeof(cand_path), ".elf");
+
+    const ttsb_db_entry_t* db_match = nullptr;
+    for (size_t i = 0; i < sb_db_count_; ++i) {
+        if (util::str_eq(st_->sb_db[i].path, cand_path)) {
+            db_match = &st_->sb_db[i];
+            break;
+        }
+    }
+    if (!db_match) {
+        for (size_t i = 0; i < sb_db_count_; ++i) {
+            const char* base = util::basename_ptr(st_->sb_db[i].path);
+            char stem[32];
+            util::str_copy(stem, sizeof(stem), base);
+            size_t sl = util::str_len(stem);
+            if (sl > 4 && util::ends_with_ci(stem, ".elf")) {
+                stem[sl - 4] = '\0';
+            }
+            if (util::str_eq(stem, p.name) || util::str_eq(st_->sb_db[i].app, p.name)) {
+                db_match = &st_->sb_db[i];
+                break;
+            }
+        }
+    }
+
+    auto append_kw_list = [](char* out, size_t pos, size_t cap, uint64_t mask) -> size_t {
+        if (mask == 0) {
+            return util::str_append(out, pos, cap, "-");
+        }
+        bool first = true;
+        for (unsigned bit = 0; bit < 13; ++bit) {
+            uint64_t b = 1ULL << bit;
+            if (!(mask & b)) continue;
+            uint8_t kw[24]{};
+            size_t kwlen = ttsb_cap_keyword(b, kw, sizeof(kw) - 1);
+            kw[kwlen] = '\0';
+            if (!first) pos = util::str_append_char(out, pos, cap, ',');
+            pos = util::str_append(out, pos, cap, reinterpret_cast<const char*>(kw));
+            first = false;
+        }
+        return first ? util::str_append(out, pos, cap, "-") : pos;
+    };
+
+    char perm_line[160];
+    size_t plp = util::str_copy(perm_line, sizeof(perm_line), "Dauerhaft erlaubt: ");
+    plp = append_kw_list(perm_line, plp, sizeof(perm_line), db_match ? db_match->allow : 0);
+    plp = util::str_append(perm_line, plp, sizeof(perm_line), "  abgelehnt: ");
+    append_kw_list(perm_line, plp, sizeof(perm_line), db_match ? db_match->deny : 0);
+
+    c.push_clip(cp.x + 12, cp.y + cp.h - 34, cp.w - 196, 26);
+    ui::draw_label(c, cp.x + 12, cp.y + cp.h - 28, perm_line, true, false);
+    c.pop_clip();
+    ui::draw_button(c, sb_perm_btn_rect(cp), "Dauerhafte Rechte", ButtonKind::SECONDARY, true);
 }
 
 void SecApp::paint_conns(Canvas& c, const Rect& b) {
@@ -1407,23 +1537,25 @@ void SecApp::paint_firewall(Canvas& c, const Rect& b) {
     ui::draw_button(c, fw_remove_btn_rect(b), "Entfernen", ButtonKind::DANGER, can_rm);
 
     int col_nr  = rr.x + 8;
-    int col_dir = rr.x + 44;
-    int col_act = rr.x + 92;
-    int col_pro = rr.x + 178;
-    int col_prt = rr.x + 226;
-    int col_app = rr.x + 282;
-    int col_pid = rr.x + 412;
-    int col_hit = rr.x + 464;
+    int col_dir = rr.x + 38;
+    int col_act = rr.x + 84;
+    int col_pro = rr.x + 156;
+    int col_prt = rr.x + 204;
+    int col_app = rr.x + 254;
+    int col_pid = rr.x + 360;
+    int col_hit = rr.x + 404;
+    int col_per = rr.x + 458;
 
     int rhy = rr.y + 6;
-    ui::draw_label(c, col_nr,  rhy, "Nr",       true, true);
-    ui::draw_label(c, col_dir, rhy, "Richt.",   true, true);
-    ui::draw_label(c, col_act, rhy, "Aktion",   true, true);
-    ui::draw_label(c, col_pro, rhy, "Proto",    true, true);
-    ui::draw_label(c, col_prt, rhy, "Port",     true, true);
-    ui::draw_label(c, col_app, rhy, "App",      true, true);
-    ui::draw_label(c, col_pid, rhy, "PID",      true, true);
-    ui::draw_label(c, col_hit, rhy, "Treffer",  true, true);
+    ui::draw_label(c, col_nr,  rhy, "Nr",        true, true);
+    ui::draw_label(c, col_dir, rhy, "Richt.",    true, true);
+    ui::draw_label(c, col_act, rhy, "Aktion",    true, true);
+    ui::draw_label(c, col_pro, rhy, "Proto",     true, true);
+    ui::draw_label(c, col_prt, rhy, "Port",      true, true);
+    ui::draw_label(c, col_app, rhy, "App",       true, true);
+    ui::draw_label(c, col_pid, rhy, "PID",       true, true);
+    ui::draw_label(c, col_hit, rhy, "Treffer",   true, true);
+    ui::draw_label(c, col_per, rhy, "Dauerhaft", true, true);
     ui::draw_separator(c, rr.x + 6, rr.y + 26, rr.w - 12);
 
     int rlist_y = rr.y + 30;
@@ -1454,11 +1586,13 @@ void SecApp::paint_firewall(Canvas& c, const Rect& b) {
                    rl.action == TTNET_FW_ALLOW ? COLOR_STATUS_OK : COLOR_DANGER, false);
             c.text(col_pro, y + 1, fw_proto_name(rl.proto), theme.text_secondary, false);
             c.text(col_prt, y + 1, prt_s, theme.text_primary, false);
-            c.push_clip(col_app, y, 124, TBL_ROW_H);
+            c.push_clip(col_app, y, 100, TBL_ROW_H);
             c.text(col_app, y + 1, rl.app[0] ? rl.app : "*", theme.text_primary, false);
             c.pop_clip();
             c.text(col_pid, y + 1, pid_s, theme.text_secondary, false);
             c.text(col_hit, y + 1, hit_s, theme.text_secondary, false);
+            c.text(col_per, y + 1, (rl.flags & TTNET_FW_F_PERSIST) ? "ja" : "nein",
+                   (rl.flags & TTNET_FW_F_PERSIST) ? COLOR_STATUS_OK : theme.text_secondary, false);
         }
     }
     ui::draw_scrollbar(c, Rect{rr.x + rr.w - 12, rlist_y, 8, rr.h - 34}, rule_count_, rvis, rule_scroll_);
@@ -1473,6 +1607,7 @@ void SecApp::paint_firewall(Canvas& c, const Rect& b) {
     ui::draw_button(c, fw_proto_btn_rect(b), fw_proto_name(fw_proto_), ButtonKind::SECONDARY, true);
     ui::draw_label(c, b.x + 286, b.y + 228, "Port:", true, false);
     ui::draw_line_edit(c, fw_port_rect(b), fw_port_, focused && fw_focus_ == 0, "0", false);
+    ui::draw_checkbox(c, b.x + 418, b.y + 227, fw_persist_, "dauerhaft");
 
     ui::draw_label(c, b.x + 10, b.y + 260, "App:", true, false);
     ui::draw_line_edit(c, fw_app_rect(b), fw_app_, focused && fw_focus_ == 1, "z.B. python", false);
@@ -1547,23 +1682,31 @@ void SecApp::paint_scanner(Canvas& c, const Rect& b) {
     ui::draw_label(c, b.x + 10, b.y + 44, "Timeout ms:", true, false);
     ui::draw_line_edit(c, scan_timeout_rect(b), scan_timeout_, focused && scan_focus_ == 2, "300", false);
 
-    bool running = (scan_status_.running != 0);
-    ui::draw_button(c, scan_start_rect(b), "Start", ButtonKind::PRIMARY, !running);
-    ui::draw_button(c, scan_stop_rect(b), "Stopp", ButtonKind::DANGER, running);
-    ui::draw_button(c, scan_export_rect(b), "Export", ButtonKind::SECONDARY, scan_result_count_ > 0);
+    uint32_t scan_owner = ttnet_scan_owner();
+    bool foreign = (scan_owner != 0 && scan_owner != TTNET_OWNER_SEC);
+    bool running = !foreign && (scan_status_.running != 0);
+    ui::draw_button(c, scan_start_rect(b), "Start", ButtonKind::PRIMARY, !running && !foreign);
+    ui::draw_button(c, scan_stop_rect(b), "Stopp", ButtonKind::DANGER, running && !foreign);
+    ui::draw_button(c, scan_export_rect(b), "Export", ButtonKind::SECONDARY, !foreign && scan_result_count_ > 0);
 
-    ui::draw_progress(c, Rect{b.x + 10, b.y + 76, 390, 14},
-                      scan_status_.probes_done,
-                      scan_status_.probes_total > 0 ? scan_status_.probes_total : 1,
-                      theme.accent);
-    char prog_s[64];
-    size_t pp = util::str_append_uint(prog_s, 0, sizeof(prog_s), scan_status_.probes_done);
-    pp = util::str_append(prog_s, pp, sizeof(prog_s), "/");
-    pp = util::str_append_uint(prog_s, pp, sizeof(prog_s), scan_status_.probes_total);
-    pp = util::str_append(prog_s, pp, sizeof(prog_s), " (");
-    pp = util::str_append_uint(prog_s, pp, sizeof(prog_s), scan_status_.open_count);
-    util::str_append(prog_s, pp, sizeof(prog_s), " offen)");
-    ui::draw_label(c, b.x + 412, b.y + 75, prog_s, true, false);
+    if (foreign) {
+        char owner_msg[80];
+        format_foreign_owner(scan_owner, owner_msg, sizeof(owner_msg));
+        c.text(b.x + 10, b.y + 75, owner_msg, COLOR_STATUS_WARN, true);
+    } else {
+        ui::draw_progress(c, Rect{b.x + 10, b.y + 76, 390, 14},
+                          scan_status_.probes_done,
+                          scan_status_.probes_total > 0 ? scan_status_.probes_total : 1,
+                          theme.accent);
+        char prog_s[64];
+        size_t pp = util::str_append_uint(prog_s, 0, sizeof(prog_s), scan_status_.probes_done);
+        pp = util::str_append(prog_s, pp, sizeof(prog_s), "/");
+        pp = util::str_append_uint(prog_s, pp, sizeof(prog_s), scan_status_.probes_total);
+        pp = util::str_append(prog_s, pp, sizeof(prog_s), " (");
+        pp = util::str_append_uint(prog_s, pp, sizeof(prog_s), scan_status_.open_count);
+        util::str_append(prog_s, pp, sizeof(prog_s), " offen)");
+        ui::draw_label(c, b.x + 412, b.y + 75, prog_s, true, false);
+    }
 
     // Results table
     Rect tr = scan_table_rect(b);
@@ -1628,7 +1771,9 @@ void SecApp::paint_scanner(Canvas& c, const Rect& b) {
 void SecApp::paint_sniffer(Canvas& c, const Rect& b) {
     const ThemePalette& theme = c.theme();
     bool focused = win_ ? win_->focused() : true;
-    bool running = ttnet_cap_running();
+    uint32_t cap_owner = ttnet_cap_owner();
+    bool foreign = (cap_owner != 0 && cap_owner != TTNET_OWNER_SEC);
+    bool running = !foreign && ttnet_cap_running();
 
     ui::draw_label(c, b.x + 4, b.y + 10, "Proto:", true, false);
     ui::draw_button(c, cap_proto_rect(b), fw_proto_name(cap_proto_), ButtonKind::SECONDARY, true);
@@ -1636,9 +1781,9 @@ void SecApp::paint_sniffer(Canvas& c, const Rect& b) {
     ui::draw_line_edit(c, cap_ip_rect(b), cap_ip_, focused && cap_focus_ == 0, "alle", false);
     ui::draw_label(c, b.x + 310, b.y + 10, "Port:", true, false);
     ui::draw_line_edit(c, cap_port_rect(b), cap_port_, focused && cap_focus_ == 1, "0", false);
-    ui::draw_button(c, cap_start_rect(b), "Start", ButtonKind::PRIMARY, !running);
-    ui::draw_button(c, cap_stop_rect(b),  "Stopp", ButtonKind::DANGER, running);
-    ui::draw_button(c, cap_clear_rect(b), "Leeren", ButtonKind::SECONDARY, true);
+    ui::draw_button(c, cap_start_rect(b), "Start", ButtonKind::PRIMARY, !running && !foreign);
+    ui::draw_button(c, cap_stop_rect(b),  "Stopp", ButtonKind::DANGER, running && !foreign);
+    ui::draw_button(c, cap_clear_rect(b), "Leeren", ButtonKind::SECONDARY, !foreign);
 
     // Upper packet list
     Rect cl = cap_list_rect(b);
@@ -1667,7 +1812,11 @@ void SecApp::paint_sniffer(Canvas& c, const Rect& b) {
     size_t vis = (cl.h > 30) ? static_cast<size_t>((cl.h - 30) / TBL_ROW_H) : 1;
     if (cap_scroll_ > cap_count_) cap_scroll_ = 0;
 
-    if (st_) {
+    if (foreign) {
+        char owner_msg[80];
+        format_foreign_owner(cap_owner, owner_msg, sizeof(owner_msg));
+        c.text(cl.x + 12, list_y + 6, owner_msg, COLOR_STATUS_WARN, true);
+    } else if (st_) {
         for (size_t i = 0; i < vis && (cap_scroll_ + i) < cap_count_; ++i) {
             size_t idx = cap_scroll_ + i;
             const ttnet_cap_meta_t& m = st_->cap_list[idx];
@@ -2082,23 +2231,40 @@ void SecApp::on_mouse(const MouseEvent& ev) {
             }
             return;
         }
-        if (sel_proc_ >= 0 && static_cast<size_t>(sel_proc_) < proc_count_ && st_->procs[sel_proc_].pid != 0) {
+        if (sel_proc_ >= 0 && static_cast<size_t>(sel_proc_) < proc_count_) {
             Rect cp = sb_cap_panel_rect(b);
-            uint32_t pid = st_->procs[sel_proc_].pid;
-            uint64_t decl = ttsb_declared(pid);
-            uint64_t gran = ttsb_granted(pid);
-            size_t vis_row = 0;
-            for (unsigned bit = 0; bit < 9; ++bit) {
-                uint64_t cap = 1ULL << bit;
-                if (!(decl & cap) && !(gran & cap)) continue;
-                if ((gran & cap) && ui::rect_contains(sb_revoke_btn_rect(cp, vis_row), ev.x, ev.y)) {
-                    ttsb_resolve(pid, cap, false);
-                    refresh_procs();
-                    Wm::notify(NotifyLevel::INFO, "Capability widerrufen");
-                    if (win_) win_->invalidate();
-                    return;
+            if (ui::rect_contains(sb_perm_btn_rect(cp), ev.x, ev.y)) {
+                static ttos_desk_handoff_t s_settings_handoff;
+                util::mem_zero(&s_settings_handoff, sizeof(s_settings_handoff));
+                util::str_copy(s_settings_handoff.app_id, sizeof(s_settings_handoff.app_id), "settings");
+                s_settings_handoff.kind = TTOS_HANDOFF_SETTINGS_TAB;
+                const char* tab_name = "Sicherheit";
+                size_t tlen = util::str_len(tab_name);
+                s_settings_handoff.text_len = static_cast<uint32_t>(tlen);
+                util::mem_copy(s_settings_handoff.text, tab_name, tlen);
+                Wm::handoff(0, s_settings_handoff);
+                util::secure_zero(&s_settings_handoff, sizeof(s_settings_handoff));
+                return;
+            }
+            if (st_->procs[sel_proc_].pid != 0) {
+                uint32_t pid = st_->procs[sel_proc_].pid;
+                uint64_t decl = ttsb_declared(pid);
+                uint64_t gran = ttsb_granted(pid);
+                size_t vis_row = 0;
+                for (unsigned bit = 0; bit < 13; ++bit) {
+                    uint64_t cap = 1ULL << bit;
+                    if (!(decl & cap) && !(gran & cap)) continue;
+                    int ry = cp.y + 42 + static_cast<int>(vis_row) * 34;
+                    if (ry + 30 > cp.y + cp.h - 40) break;
+                    if ((gran & cap) && ui::rect_contains(sb_revoke_btn_rect(cp, vis_row), ev.x, ev.y)) {
+                        ttsb_resolve(pid, cap, false);
+                        refresh_procs();
+                        Wm::notify(NotifyLevel::INFO, "Capability widerrufen");
+                        if (win_) win_->invalidate();
+                        return;
+                    }
+                    ++vis_row;
                 }
-                ++vis_row;
             }
         }
     } else if (active_tab_ == 1 && st_) {
@@ -2193,6 +2359,8 @@ void SecApp::on_mouse(const MouseEvent& ev) {
         } else if (ui::rect_contains(fw_port_rect(b), ev.x, ev.y)) {
             fw_focus_ = 0;
             ui::line_edit_click(fw_port_, fw_port_rect(b), ev.x);
+        } else if (ui::rect_contains(fw_persist_rect(b), ev.x, ev.y)) {
+            fw_persist_ = !fw_persist_;
         } else if (ui::rect_contains(fw_app_rect(b), ev.x, ev.y)) {
             fw_focus_ = 1;
             ui::line_edit_click(fw_app_, fw_app_rect(b), ev.x);
@@ -2213,6 +2381,8 @@ void SecApp::on_mouse(const MouseEvent& ev) {
         }
         if (win_) win_->invalidate();
     } else if (active_tab_ == 3) {
+        uint32_t scan_owner = ttnet_scan_owner();
+        bool scan_foreign = (scan_owner != 0 && scan_owner != TTNET_OWNER_SEC);
         scan_focus_ = -1;
         if (ui::rect_contains(scan_target_rect(b), ev.x, ev.y)) {
             scan_focus_ = 0;
@@ -2225,13 +2395,13 @@ void SecApp::on_mouse(const MouseEvent& ev) {
             ui::line_edit_click(scan_timeout_, scan_timeout_rect(b), ev.x);
         } else if (ui::rect_contains(scan_mode_rect(b), ev.x, ev.y)) {
             scan_mode_ = (scan_mode_ == TTNET_SCAN_TCP) ? TTNET_SCAN_PING : TTNET_SCAN_TCP;
-        } else if (ui::rect_contains(scan_start_rect(b), ev.x, ev.y) && !scan_status_.running) {
+        } else if (ui::rect_contains(scan_start_rect(b), ev.x, ev.y) && !scan_status_.running && !scan_foreign) {
             start_scan();
             return;
-        } else if (ui::rect_contains(scan_stop_rect(b), ev.x, ev.y) && scan_status_.running) {
-            ttnet_scan_stop();
+        } else if (ui::rect_contains(scan_stop_rect(b), ev.x, ev.y) && scan_status_.running && !scan_foreign) {
+            ttnet_scan_release(TTNET_OWNER_SEC, false);
             refresh_scan();
-        } else if (ui::rect_contains(scan_export_rect(b), ev.x, ev.y) && scan_result_count_ > 0) {
+        } else if (ui::rect_contains(scan_export_rect(b), ev.x, ev.y) && !scan_foreign && scan_result_count_ > 0) {
             export_scan();
         } else {
             Rect tr = scan_table_rect(b);
@@ -2244,6 +2414,9 @@ void SecApp::on_mouse(const MouseEvent& ev) {
         }
         if (win_) win_->invalidate();
     } else if (active_tab_ == 4) {
+        uint32_t cap_owner = ttnet_cap_owner();
+        bool cap_foreign = (cap_owner != 0 && cap_owner != TTNET_OWNER_SEC);
+        bool cap_running = !cap_foreign && ttnet_cap_running();
         cap_focus_ = -1;
         if (ui::rect_contains(cap_proto_rect(b), ev.x, ev.y)) {
             if (cap_proto_ == 0) cap_proto_ = TTOS_NET_TCP;
@@ -2257,13 +2430,17 @@ void SecApp::on_mouse(const MouseEvent& ev) {
         } else if (ui::rect_contains(cap_port_rect(b), ev.x, ev.y)) {
             cap_focus_ = 1;
             ui::line_edit_click(cap_port_, cap_port_rect(b), ev.x);
-        } else if (ui::rect_contains(cap_start_rect(b), ev.x, ev.y) && !ttnet_cap_running()) {
+        } else if (ui::rect_contains(cap_start_rect(b), ev.x, ev.y) && !cap_running && !cap_foreign) {
             start_capture();
             return;
-        } else if (ui::rect_contains(cap_stop_rect(b), ev.x, ev.y) && ttnet_cap_running()) {
-            ttnet_cap_stop();
-        } else if (ui::rect_contains(cap_clear_rect(b), ev.x, ev.y)) {
-            ttnet_cap_clear();
+        } else if (ui::rect_contains(cap_stop_rect(b), ev.x, ev.y) && cap_running && !cap_foreign) {
+            ttnet_cap_release(TTNET_OWNER_SEC, false);
+        } else if (ui::rect_contains(cap_clear_rect(b), ev.x, ev.y) && !cap_foreign) {
+            if (cap_running) {
+                ttnet_cap_clear();
+            } else {
+                ttnet_cap_release(TTNET_OWNER_SEC, true);
+            }
             cap_count_ = 0;
             sel_cap_ = -1;
             cap_data_len_ = 0;
@@ -2419,7 +2596,9 @@ void SecApp::on_key(const KeyEvent& ev) {
         }
         if (scan_focus_ >= 0) {
             if (ev.special == KeySpecial::ENTER) {
-                if (!scan_status_.running) start_scan();
+                uint32_t owner = ttnet_scan_owner();
+                bool foreign = (owner != 0 && owner != TTNET_OWNER_SEC);
+                if (!scan_status_.running && !foreign) start_scan();
                 return;
             }
             LineEdit* ed = (scan_focus_ == 0) ? &scan_target_ : ((scan_focus_ == 1) ? &scan_ports_ : &scan_timeout_);
@@ -2437,7 +2616,9 @@ void SecApp::on_key(const KeyEvent& ev) {
         }
         if (cap_focus_ >= 0) {
             if (ev.special == KeySpecial::ENTER) {
-                if (!ttnet_cap_running()) start_capture();
+                uint32_t owner = ttnet_cap_owner();
+                bool foreign = (owner != 0 && owner != TTNET_OWNER_SEC);
+                if (!foreign && !ttnet_cap_running()) start_capture();
                 return;
             }
             LineEdit* ed = (cap_focus_ == 0) ? &cap_ip_ : &cap_port_;
@@ -2517,9 +2698,10 @@ void SecApp::on_key(const KeyEvent& ev) {
             }
             hex_nibble_ = 0;
             moved = true;
-        } else if (!ev.ctrl && !ev.alt && ev.ch != '\0') {
+        } else if (!ev.ctrl && !ev.alt && (ev.cp != 0 || ev.ch != '\0')) {
+            uint32_t cp = ev.cp ? ev.cp : static_cast<uint8_t>(ev.ch);
             if (!hex_ascii_col_) {
-                int hv_n = hex_val(ev.ch);
+                int hv_n = (cp < 0x80U) ? hex_val(static_cast<char>(cp)) : -1;
                 if (hv_n >= 0) {
                     uint8_t cur = st_->hex_buf[hex_cursor_];
                     if (hex_nibble_ == 0) {
@@ -2533,8 +2715,8 @@ void SecApp::on_key(const KeyEvent& ev) {
                     close_warned_ = false;
                     moved = true;
                 }
-            } else if (static_cast<uint8_t>(ev.ch) >= 0x20U && static_cast<uint8_t>(ev.ch) <= 0x7EU) {
-                st_->hex_buf[hex_cursor_] = static_cast<uint8_t>(ev.ch);
+            } else if (cp >= 0x20U && cp <= 0x7EU) {
+                st_->hex_buf[hex_cursor_] = static_cast<uint8_t>(cp);
                 if (hex_cursor_ + 1 < hex_len_) ++hex_cursor_;
                 close_warned_ = false;
                 moved = true;
@@ -2569,7 +2751,10 @@ void SecApp::on_tick(uint64_t now_ms) {
         if (active_tab_ == 3) {
             bool was_running = (scan_status_.running != 0);
             refresh_scan();
-            if (was_running || scan_status_.running) {
+            uint32_t scan_owner = ttnet_scan_owner();
+            bool foreign = (scan_owner != 0 && scan_owner != TTNET_OWNER_SEC);
+            if (was_running || scan_status_.running || foreign || scan_owner != prev_scan_owner_) {
+                prev_scan_owner_ = scan_owner;
                 if (win_) win_->invalidate();
             }
         } else if (active_tab_ == 4) {

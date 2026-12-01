@@ -1,7 +1,7 @@
 /*
  * TTOS 1.0 - TT-UI: retained-mode widget toolkit for ring-3 programs (C11)
  *
- * FROZEN INTERFACE (owner: architect, spec rev 4 §7.6).
+ * FROZEN INTERFACE (owner: architect, spec rev 7 §7.6, rev 9 §7.24, rev 10 §7.26).
  * Implementation: wm (userspace/tt_ui/src/), linked into every user program.
  * Consumers: C programs in userspace/apps/, MicroPython module `tt_ui`
  * (sched_abi, userspace/runtimes/micropython/port/), QuickJS (M5c).
@@ -12,8 +12,8 @@
  *   - TT-UI owns the surface: it repaints dirty widgets and presents only the
  *     dirty rectangle. Colours follow the system theme (ttos_sysinfo_t.theme_dark),
  *     re-read on TTOS_EV_REDRAW and TTOS_EV_FOCUS_IN.
- *   - Text is UTF-8. Rendering is ASCII (8x16 font): ae/oe/ue/Ae/Oe/Ue/ss
- *     for the German umlauts and sharp s, '?' for every other non-ASCII code point.
+ *   - Text is UTF-8, rendered with the 8x16 font of spec rev 7 §6.10 (ASCII,
+ *     Latin-1, selected symbols); other code points are drawn as U+FFFD.
  *   - All callbacks run synchronously inside ttui_run()/ttui_pump(), on the
  *     caller's stack, one at a time. Callbacks may call every ttui_* function,
  *     including ttui_close() and ttui_add_*(), but not ttui_run()/ttui_pump().
@@ -128,13 +128,24 @@ int64_t ttui_set_text(ttui_window_t* win, ttui_id_t id, const char* text);
 /* Copies the text (UTF-8 as stored, NUL-terminated, truncated to cap-1).
  * Returns the full length. Textbox returns its whole content. */
 int64_t ttui_get_text(const ttui_window_t* win, ttui_id_t id, char* buf, size_t cap);
-int64_t ttui_append_text(ttui_window_t* win, ttui_id_t id, const char* text);   /* textbox only */
+int64_t ttui_append_text(ttui_window_t* win, ttui_id_t id, const char* text);   /* textbox or editor */
 /* progress: 0..100 (clamped); checkbox: 0/1. */
 int64_t ttui_set_value(ttui_window_t* win, ttui_id_t id, int32_t value);
 int64_t ttui_get_value(const ttui_window_t* win, ttui_id_t id);
 int64_t ttui_set_visible(ttui_window_t* win, ttui_id_t id, bool visible);
 int64_t ttui_set_enabled(ttui_window_t* win, ttui_id_t id, bool enabled);
-int64_t ttui_focus(ttui_window_t* win, ttui_id_t id);          /* input or button */
+int64_t ttui_focus(ttui_window_t* win, ttui_id_t id);          /* input, button, list, textbox or editor */
+
+/* ---- clipboard (spec rev 7 §7.6; syscall TTOS_SYS_CLIPBOARD, focus rule §4.7) -- */
+/* label/button/input/checkbox/textbox text -> clipboard. 0 or TTOS_ERR_*. */
+int64_t ttui_copy(ttui_window_t* win, ttui_id_t id);
+/* input only: copy, then clear (no on_submit). */
+int64_t ttui_cut(ttui_window_t* win, ttui_id_t id);
+/* input only: insert the first clipboard line at the cursor; returns inserted bytes. */
+int64_t ttui_paste(ttui_window_t* win, ttui_id_t id);
+int64_t ttui_clipboard_set(const char* text, size_t len);
+/* returns the full size; NUL-terminates if cap > size. */
+int64_t ttui_clipboard_get(char* buf, size_t cap);
 
 /* ---- canvas drawing (clipped to the canvas, colours 0xRRGGBB) --------------- */
 
@@ -156,5 +167,144 @@ int64_t ttui_run(ttui_window_t* win);
  * (TTOS_POLL_NONBLOCK = 0) for the first event or due timer, then handles
  * everything pending. Returns the number of handled events/timers (>= 0). */
 int64_t ttui_pump(int64_t timeout_ms);
+
+/* ==== rev 9 additions (spec rev 9 §7.24) ===================================== */
+
+#define TTUI_LIST          8
+#define TTUI_TABS          9
+#define TTUI_SCROLL       10
+#define TTUI_MENU_BUTTON  11
+
+#define TTUI_WIN_RESIZABLE   0x01u
+#define TTUI_ANCHOR_LEFT     0x01u
+#define TTUI_ANCHOR_TOP      0x02u
+#define TTUI_ANCHOR_RIGHT    0x04u
+#define TTUI_ANCHOR_BOTTOM   0x08u
+
+#define TTUI_LIST_MAX_COLS     8
+#define TTUI_LIST_MAX_ROWS  1024
+#define TTUI_CELL_MAX        127   /* bytes per list cell                         */
+#define TTUI_TABS_MAX          8
+#define TTUI_MENU_MAX_ITEMS   16
+#define TTUI_MAX_DEPTH         4   /* parent nesting                              */
+
+#define TTUI_FD_OPEN  1
+#define TTUI_FD_SAVE  2
+#define TTUI_FD_DIR   3
+
+typedef void (*ttui_list_fn)(ttui_window_t* win, ttui_id_t id, int32_t row, void* user);
+typedef void (*ttui_menu_fn)(ttui_window_t* win, int32_t item, void* user);      /* -1 = cancelled */
+typedef void (*ttui_text_fn)(ttui_window_t* win, const char* text_or_null, void* user);
+typedef void (*ttui_choice_fn)(ttui_window_t* win, int32_t button, void* user);  /* -1 = Esc/close */
+typedef void (*ttui_resize_fn)(ttui_window_t* win, int32_t width, int32_t height, void* user);
+
+/* windows & layout */
+ttui_window_t* ttui_window_create_ex(const char* title, int32_t width, int32_t height, uint32_t flags);
+int64_t   ttui_on_resize(ttui_window_t* win, ttui_resize_fn fn, void* user);
+int64_t   ttui_set_rect(ttui_window_t* win, ttui_id_t id, int32_t x, int32_t y, int32_t w, int32_t h);
+int64_t   ttui_set_anchor(ttui_window_t* win, ttui_id_t id, uint32_t anchors);
+/* parent 0 = window; TTUI_TABS (page = tab index) or TTUI_SCROLL (page 0) */
+int64_t   ttui_set_parent(ttui_window_t* win, ttui_id_t id, ttui_id_t parent, int32_t page);
+
+/* lists / tables */
+ttui_id_t ttui_add_list(ttui_window_t* win, int32_t x, int32_t y, int32_t width, int32_t height,
+                        ttui_list_fn on_select, ttui_list_fn on_activate, void* user);
+int64_t   ttui_list_set_columns(ttui_window_t* win, ttui_id_t id, const char* const* titles,
+                                const int32_t* widths, int32_t count);
+int64_t   ttui_list_add_row(ttui_window_t* win, ttui_id_t id, const char* const* cells, int64_t data); /* row */
+int64_t   ttui_list_set_cell(ttui_window_t* win, ttui_id_t id, int32_t row, int32_t col, const char* text);
+int64_t   ttui_list_get_cell(const ttui_window_t* win, ttui_id_t id, int32_t row, int32_t col,
+                             char* buf, size_t cap);                                   /* full length */
+int64_t   ttui_list_get_data(const ttui_window_t* win, ttui_id_t id, int32_t row, int64_t* out);
+int64_t   ttui_list_remove_row(ttui_window_t* win, ttui_id_t id, int32_t row);
+int64_t   ttui_list_clear(ttui_window_t* win, ttui_id_t id);
+int64_t   ttui_list_count(const ttui_window_t* win, ttui_id_t id);
+int64_t   ttui_list_selected(const ttui_window_t* win, ttui_id_t id);   /* row, TTOS_ERR_NOENT = none */
+int64_t   ttui_list_select(ttui_window_t* win, ttui_id_t id, int32_t row);   /* -1 clears */
+int64_t   ttui_list_sort(ttui_window_t* win, ttui_id_t id, int32_t col, bool ascending);
+int64_t   ttui_list_on_context(ttui_window_t* win, ttui_id_t id, ttui_list_fn fn, void* user);
+
+/* tabs (value = active tab), scroll areas (value = offset) */
+ttui_id_t ttui_add_tabs(ttui_window_t* win, int32_t x, int32_t y, int32_t width, int32_t height,
+                        const char* const* labels, int32_t count, ttui_event_fn on_change, void* user);
+ttui_id_t ttui_add_scroll(ttui_window_t* win, int32_t x, int32_t y, int32_t width, int32_t height);
+int64_t   ttui_scroll_set_content(ttui_window_t* win, ttui_id_t id, int32_t content_height);
+int64_t   ttui_scroll_to(ttui_window_t* win, ttui_id_t id, int32_t offset);
+
+/* menus: "-" = separator, leading '!' = disabled; items are copied */
+int64_t   ttui_popup_menu(ttui_window_t* win, int32_t x, int32_t y, const char* const* items,
+                          int32_t count, ttui_menu_fn on_pick, void* user);
+ttui_id_t ttui_add_menu_button(ttui_window_t* win, const char* text, int32_t x, int32_t y, int32_t width,
+                               const char* const* items, int32_t count, ttui_menu_fn on_pick, void* user);
+
+/* modal dialogs (own TT-UI window, one per parent window) */
+int64_t   ttui_file_dialog(ttui_window_t* win, int mode, const char* title, const char* start_dir,
+                           const char* extensions_or_null, ttui_text_fn on_done, void* user);
+int64_t   ttui_confirm(ttui_window_t* win, const char* title, const char* text,
+                       const char* const* buttons, int32_t count, ttui_choice_fn on_done, void* user);
+int64_t   ttui_input_dialog(ttui_window_t* win, const char* title, const char* label,
+                            const char* initial, ttui_text_fn on_done, void* user);
+
+/* text selection (input, textbox), byte offsets on code point boundaries */
+int64_t   ttui_get_selection(const ttui_window_t* win, ttui_id_t id, size_t* start, size_t* end);
+int64_t   ttui_set_selection(ttui_window_t* win, ttui_id_t id, size_t start, size_t end);
+
+/* event loop integration (QuickJS main loop, spec rev 9 §7.25) */
+size_t    ttui_poll_items(ttos_poll_item_t* out, size_t max);   /* one WINDOW item per open window */
+int64_t   ttui_next_timer_ms(void);                             /* 0 = due, -1 = no timer */
+
+/* ==== rev 10 additions (spec rev 10 §7.26) ==================================== */
+
+#define TTUI_EDITOR       12
+#define TTUI_EDITOR_MAX   49152u     /* bytes of text (= TTOS_FILE_MAX)                  */
+
+#define TTUI_ED_READONLY  0x01u
+#define TTUI_ED_WRAP      0x02u      /* soft wrap, only together with TTUI_ED_READONLY    */
+#define TTUI_ED_NO_GUTTER 0x04u      /* no line-number column                             */
+
+#define TTUI_LANG_NONE    0u
+#define TTUI_LANG_PY      1u
+#define TTUI_LANG_JS      2u         /* also TypeScript                                   */
+#define TTUI_LANG_C       3u         /* also C++                                          */
+#define TTUI_LANG_RS      4u
+#define TTUI_LANG_TTSH    5u
+
+#define TTUI_HL_TEXT      0u         /* highlight classes, one per byte                   */
+#define TTUI_HL_KEYWORD   1u
+#define TTUI_HL_STRING    2u
+#define TTUI_HL_COMMENT   3u
+#define TTUI_HL_NUMBER    4u
+#define TTUI_HL_PREPROC   5u
+#define TTUI_HL_ACCENT    6u
+
+#define TTUI_WATCH_MAX    8
+
+/* classes[0..len) is preset to TTUI_HL_TEXT; len <= 1024 */
+typedef void (*ttui_highlight_fn)(const char* line, size_t len, uint8_t* classes, void* user);
+/* level-triggered; revents = TTOS_POLL_* bits; NVAL removes the watch after the call */
+typedef void (*ttui_watch_fn)(int32_t watch_id, uint32_t revents, void* user);
+
+/* editor */
+ttui_id_t ttui_add_editor(ttui_window_t* win, int32_t x, int32_t y, int32_t width, int32_t height,
+                          uint32_t flags, ttui_event_fn on_change, void* user);
+int64_t   ttui_editor_set_text(ttui_window_t* win, ttui_id_t id, const char* text, size_t len);
+int64_t   ttui_editor_get_text(const ttui_window_t* win, ttui_id_t id, char* buf, size_t cap); /* full length */
+int64_t   ttui_editor_insert(ttui_window_t* win, ttui_id_t id, const char* text, size_t len);
+int64_t   ttui_editor_set_cursor(ttui_window_t* win, ttui_id_t id, int32_t line, int32_t col);
+int64_t   ttui_editor_get_cursor(const ttui_window_t* win, ttui_id_t id, int32_t* line, int32_t* col);
+int64_t   ttui_editor_line_count(const ttui_window_t* win, ttui_id_t id);
+int64_t   ttui_editor_set_flags(ttui_window_t* win, ttui_id_t id, uint32_t flags);
+int64_t   ttui_editor_set_language(ttui_window_t* win, ttui_id_t id, uint32_t lang);
+int64_t   ttui_editor_set_highlighter(ttui_window_t* win, ttui_id_t id, ttui_highlight_fn fn, void* user);
+int64_t   ttui_editor_modified(const ttui_window_t* win, ttui_id_t id);                /* 1 / 0 */
+int64_t   ttui_editor_set_modified(ttui_window_t* win, ttui_id_t id, bool modified);
+int64_t   ttui_editor_scroll_to_end(ttui_window_t* win, ttui_id_t id);
+
+/* built-in highlighter (TTUI_LANG_*), fills classes[0..len); 0 */
+int64_t   ttui_highlight_line(uint32_t lang, const char* line, size_t len, uint8_t* classes);
+
+/* extra NET_POLL sources of ttui_pump/ttui_run: TTOS_POLL_SOCKET or TTOS_POLL_AI */
+int32_t   ttui_watch(uint32_t kind, int64_t handle, uint32_t events, ttui_watch_fn fn, void* user);
+int64_t   ttui_unwatch(int32_t watch_id);
 
 TTOS_EXTERN_C_END

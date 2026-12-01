@@ -2,6 +2,13 @@
 
 #include <stdint.h>
 
+// User-access windows for SMAP (spec rev 7 §4.3 E15, §4.5), boot.asm.
+// begin sets RFLAGS.AC, end clears it (pushfq/popfq, no stac/clac, so they
+// also work on CPUs without SMAP). Only kernel/syscall/usercopy.cpp opens
+// windows, with IF = 0 and nothing but copy loops inside.
+extern "C" void arch_user_access_begin(void);
+extern "C" void arch_user_access_end(void);
+
 namespace ttos::arch {
 
 inline void outb(uint16_t port, uint8_t val) {

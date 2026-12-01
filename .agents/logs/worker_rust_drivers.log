@@ -1,57 +1,22 @@
-root agent idle; waiting for 1 background task(s) to finish
-I am running the host unit test suite (`rustc --test`) for BLAKE3 vectors, firewall classification, capture ring, and AI bridge parser. I will report the results once it finishes.
-Running the compiled `host_tests.exe` binary now.
-Compiling and running optimized host tests (`rustc -O --test`). I will report the outcome shortly.
-Paket **§13.3 (`rust_drivers`)** aus `.agents/state/architecture_spec.md` (Revision 6) wurde vollständig umgesetzt und verifiziert.
+Paket **§13.3 (`rust_drivers`, M7c / Spec Rev 10)** wurde vollständig umgesetzt und geprüft.
 
-### 1. Geänderte und neu angelegte Dateien
+### 1. Neue Ring-3-App `/bin/tt_settings.elf` (§7.21, §7.30)
+- **[app.manifest](file:///C:/Users/bened/Documents/GitHub/TTOS_1-0/userspace/apps/tt_settings/app.manifest):** `name=tt_settings`, `caps=gui,sysinfo,vault,ai,sys_admin`, `system=1`, `description=TT-Settings` (`declared=0x1542`, `declared & 0x66f = 0x442` nach §9.11 Nr. 5).
+- **[main.c](file:///C:/Users/bened/Documents/GitHub/TTOS_1-0/userspace/apps/tt_settings/main.c):**
+  - Veränderbares Fenster `TT-Settings` (`760 × 520`, `TTUI_WIN_RESIZABLE`) mit `TTUI_TABS` und den 8 Reitern `Darstellung`, `Tastatur`, `TTFS & Tresor`, `Sicherheit`, `Netzwerk`, `KI`, `System`, `Ueber` (insgesamt 63 Widgets ≤ `TTUI_MAX_WIDGETS` 64).
+  - Alle 8 Reiter nach §7.30 Nr. 2–9 umgesetzt (`ttos_cfg_get`, `SET_THEME`, `SET_KBD_LAYOUT`, `FS_CTL STATS`/`VAULT_*`, `TTFS_LOCK` mit `ttui_confirm`, `TTFS_PASSWORD`, `VAULT_PASSWORD`, `SB_DB_LIST`/`REMOVE`, `NET_INFO`, `NET_ADMIN KILLSWITCH`, `SET_IPCFG` mit Vorab-Syntaxprüfung -> Toast `Ungueltige Eingabe`, `AI_INFO`, `SET_AI_ROUTE`, `AI_MODELS`, `DESKTOP PERF`, `ttos_power` mit `ttui_confirm`). Keine eigene Passwortabfrage.
+  - 1-s-Timer (`ttui_add_timer`) aktualisiert nur den aktiven Reiter; `Sicherheit` lädt `SB_DB_LIST` beim ersten Öffnen und bei `[ Aktualisieren ]`. Fehler -> Toast (`ttos_strerror`), `TTOS_ERR_PERM` -> `Abgelehnt`.
+  - Handoff `SETTINGS_TAB` beim Start und im Event-Loop nach `TTOS_EV_HANDOFF` via `ttos_desk_take_handoff` (`TTFS` → `TTFS & Tresor`), Log `[tt_settings] tab=<handoff-name>` über `ttos_log`.
+  - Alle Status-/Fehlerzeilen ausschließlich über `ttos_log` (`[tt_settings] ready tab=Darstellung` nach dem ersten `WIN_PRESENT`, `[tt_settings] FAIL <grund>` bei Startfehlern); alle großen Structs (`ttos_desk_handoff_t`, `ttos_sb_entry_t[32]`, `ttos_ai_model_t[16]`) liegen in `.bss`.
 
-**FROZEN-Dateien (wörtlich nach Spec §2.8 & §8.4):**
-- [kernel_rust.h](file:///C:/Users/bened/Documents/GitHub/TTOS_1-0/kernel/include/ttos/abi/kernel_rust.h) – `#include "ttos/abi/net.h"`, R4-Ergänzung, alle Netz-/Firewall-/Scanner-/Capture-/AI-Typen & Static-Asserts, Section A.4b, A.5, A.6 sowie Section B `c_net_*` und `c_com2_*`.
-- [Cargo.toml](file:///C:/Users/bened/Documents/GitHub/TTOS_1-0/rust_modules/Cargo.toml) – Workspace/Crate `ttos_rust` (`staticlib`, `smoltcp = "=0.12.0"` ohne `alloc`).
-- [config.toml](file:///C:/Users/bened/Documents/GitHub/TTOS_1-0/rust_modules/.cargo/config.toml) – Offline-Vendoring auf `vendor/` und `x86_64-unknown-none`-RUSTFLAGS (`-sse,-sse2`, `code-model=kernel`, `relocation-model=static`).
+### 2. Prüfung der Rust-Seite (§8 R22/R23, §13.3 Nr. 2)
+- **`ttnet_set_killswitch(false, pid)`** ([net_sec/mod.rs](file:///C:/Users/bened/Documents/GitHub/TTOS_1-0/rust_modules/net_sec/mod.rs#L3221-L3294)): setzt `killswitch`, reaktiviert `ai_bridge` bei `true -> false` und loggt unbedingt `TTOS_NET_KILLSWITCH on=0 by=<pid>`.
+- **`ttsb_resolve(pid, bit, false)`** ([sandbox/mod.rs](file:///C:/Users/bened/Documents/GitHub/TTOS_1-0/rust_modules/sandbox/mod.rs#L454-L515)): setzt `entry.denied |= mask` und löscht `entry.granted &= !mask`, sodass `ttsb_check` für die gesamte Prozesslebensdauer `TTSB_DENY` liefert.
+- **`ttfs_rust_change_password` / `ttfs_rust_vault_change_password`** ([ttfs/mod.rs](file:///C:/Users/bened/Documents/GitHub/TTOS_1-0/rust_modules/ttfs/mod.rs#L1891-L1987), [ttfs/mod.rs](file:///C:/Users/bened/Documents/GitHub/TTOS_1-0/rust_modules/ttfs/mod.rs#L2216-L2318)): validieren altes Passwort, re-wrappen mit frischem Salt/Nonce, nullen Schlüsselmaterial und halten den Sperr-/Zustand konsistent (Vault-Änderung funktioniert sowohl gesperrt als auch entsperrt ohne Änderung von `vault_state`).
+- **Ergebnis:** Keine Abweichung gefunden; `rust_modules/**`, FROZEN-Header, `Cargo.toml`, `Cargo.lock`, `.cargo/` und `vendor/` blieben unverändert.
 
-**Vendoring (§2.8):**
-- [vendor_crates.py](file:///C:/Users/bened/Documents/GitHub/TTOS_1-0/scripts/vendor_crates.py) – inkl. FROZEN-Signatur `verify_offline(rust_dir: Path, lock_file: Path) -> list[tuple[str, str]]`.
-- [Cargo.lock](file:///C:/Users/bened/Documents/GitHub/TTOS_1-0/rust_modules/Cargo.lock) und `rust_modules/vendor/` – 8 unveränderte Crates (`smoltcp 0.12.0`, `bitflags 1.3.2`, `byteorder 1.5.0`, `cfg-if 1.0.5`, `hash32 0.3.1`, `heapless 0.8.0`, `managed 0.8.0`, `stable_deref_trait 1.2.1`).
-- [runtimes.lock](file:///C:/Users/bened/Documents/GitHub/TTOS_1-0/userspace/runtimes/runtimes.lock) – ausschließlich die 8 `crate:<name> <version> sha256=<hex>`-Zeilen angehängt (bestehende Zeilen unverändert).
-
-**Rust-Kernelmodule (`rust_modules/**`):**
-- [abi.rs](file:///C:/Users/bened/Documents/GitHub/TTOS_1-0/rust_modules/abi.rs) – Spiegelung aller neuen Typen/Konstanten aus `abi/{types,net,kernel_rust}.h` mit `#[repr(C)]` und `const`-Größen-/Offset-Prüfungen.
-- [lib.rs](file:///C:/Users/bened/Documents/GitHub/TTOS_1-0/rust_modules/lib.rs) & [klog.rs](file:///C:/Users/bened/Documents/GitHub/TTOS_1-0/rust_modules/klog.rs) – Einbindung von `net_sec` und `ai_bridge` sowie `LogBuf`-Hilfsmethoden (`push_u16`, `push_ipv4`).
-- [net_sec/mod.rs](file:///C:/Users/bened/Documents/GitHub/TTOS_1-0/rust_modules/net_sec/mod.rs), [buffers.rs](file:///C:/Users/bened/Documents/GitHub/TTOS_1-0/rust_modules/net_sec/buffers.rs), [parse.rs](file:///C:/Users/bened/Documents/GitHub/TTOS_1-0/rust_modules/net_sec/parse.rs), [firewall.rs](file:///C:/Users/bened/Documents/GitHub/TTOS_1-0/rust_modules/net_sec/firewall.rs), [capture.rs](file:///C:/Users/bened/Documents/GitHub/TTOS_1-0/rust_modules/net_sec/capture.rs) – statischer smoltcp-0.12.0-Stack (40 `SocketStorage`-Plätze, statische `.bss`-Pufferpools, eigene `phy::Device`-Schicht über `c_net_rx`/`c_net_tx` mit E11-Budgets ≤ 32 RX/TX), DHCPv4, TCP/UDP-Sockets (inkl. Listen/Accept mit Reserveplätzen, UDP-Kürzliche-Gegenstellen, geordnetes Close mit 5000 ms Timeout, `reset`, `conn_abort`, `proc_exited`), ICMP-Ping (`0x5454`), DNS-A, Port-/Ping-Scanner (`0x5455`, Banner-Grabbing, max. 256 Ergebnisse), Capture-Ring (64×1514 B, Filter, `cap_clear` nullt), 13-Stufen-Stealth-Firewall (§9.7) und Kill-Switch (§9.8).
-- [ai_bridge/mod.rs](file:///C:/Users/bened/Documents/GitHub/TTOS_1-0/rust_modules/ai_bridge/mod.rs) & [parser.rs](file:///C:/Users/bened/Documents/GitHub/TTOS_1-0/rust_modules/ai_bridge/parser.rs) – COM2-Protokoll 1 (`HELLO`/`PING`/`Q`/`C`, `HELLO BRIDGE 1 <model>`/`PONG`/`T`/`E`), statische Staging-/Antwortpuffer (4,25 KiB / 16384 B), Timeouts (15 s / 120 s), Kill-Switch-Kopplung und alle `ttai_*`-Exporte.
-- [crypto/blake3.rs](file:///C:/Users/bened/Documents/GitHub/TTOS_1-0/rust_modules/crypto/blake3.rs), [crypto/mod.rs](file:///C:/Users/bened/Documents/GitHub/TTOS_1-0/rust_modules/crypto/mod.rs), [ttfs/mod.rs](file:///C:/Users/bened/Documents/GitHub/TTOS_1-0/rust_modules/ttfs/mod.rs) – `ttcrypto_blake3` (reine `u32`-Arithmetik, Verkettungsstack ≤ 54), `ttcrypto_chacha20` (RFC 8439 + 32-Bit-Zählerüberlaufprüfung), `ttcrypto_random` (RDRAND + gemeinsam genutzter ChaCha20-DRBG mit `ttfs`), `ttcrypto_selftest` mit allen Pflichtvektoren.
-- [sandbox/mod.rs](file:///C:/Users/bened/Documents/GitHub/TTOS_1-0/rust_modules/sandbox/mod.rs) – Regel 4 verweigert nur noch `FS_SYSTEM` (`NET` ist `ASK`), `ttsb_resolve`-Maske schließt nur noch `FS_SYSTEM` aus, `ttsb_cap_describe(NET) = "Netzwerk und KI-Host-Bridge nutzen"`, crate-internes `sandbox::app_name(pid)`.
-
-**VFS (§5.4):**
-- [vfs.cpp](file:///C:/Users/bened/Documents/GitHub/TTOS_1-0/kernel/fs/vfs.cpp) – `Vfs::strerror` um `NETDOWN` bis `BLOCKED` mit den exakten ASCII-Texten ergänzt.
-
----
-
-### 2. Ausgabe der Selbstprüfung
-
-- **Cargo Offline-Check & Build (in `%TEMP%`, nichts nach `build/`):**
-  - `cd rust_modules && cargo check --frozen --release --target x86_64-unknown-none --target-dir <TEMP>/ttos_rs_final` → **OK (0 Fehler, 0 Warnungen)**.
-  - `cargo build --frozen --release --target x86_64-unknown-none` → `libttos_rust.a` erzeugt; `llvm-nm` bestätigt **alle 74 exportierten Symbole** (inkl. aller A.4b-, A.5-, A.6-Symbole) und ausschließlich die 9 erwarteten Section-B-Referenzen (`c_block_*`, `c_net_*`, `c_com2_*`, `ttos_k_*`).
-  - `llvm-objdump` auf `ttos_rust-*.o` und `smoltcp-*.o`: **0 XMM/YMM-Instruktionen** (Regel R12 bestätigt).
-- **Crate-Vendoring & Python-Syntax:**
-  - `python -m py_compile scripts/vendor_crates.py` → **OK**.
-  - `python scripts/vendor_crates.py --verify` → `[vendor] OK: 8 crates verified`.
-- **C/C++-Syntaxprüfung (`clang`/`clang++ -Wall -Wextra -fsyntax-only`):**
-  - `kernel/fs/vfs.cpp` (C++20, Kernel-Flags) → **OK (0 Warnungen)**.
-  - `kernel/include/ttos/abi/kernel_rust.h` (C11 & C++20) → **OK**.
-- **Host-Logiktests (in `%TEMP%\ttos_rs_tests`):**
-  - `[PASS] blake3_vectors (empty, abc, 1024, 1025, 4100-chunk, 4100-byte)` (inkl. der offiziellen Längen 1024 und 1025 sowie 4100-B-Stückkonsistenz).
-  - `[PASS] firewall_13_steps_and_outbound` (alle 13 Eingehend-Stufen, Stealth, Ausgehend-Einfügereihenfolge, Duplikat-/Regelprüfung, Kill-Switch-Ereignis).
-  - `[PASS] capture_ring` (Filter, Metadaten, Rohdaten, `cap_clear`).
-  - `[PASS] ai_bridge_parser` (`HELLO`, `PONG`, überlange Zeile > 80 B, gestreamte `T`-Chunks + `E OK`, `E ERR`).
-  - `[PASS] crypto_selftest_chacha20_random` (`TTOS_CRYPTO_OK sha256=ok blake3=ok chacha20=ok`, ChaCha20 In-Place & Zählerüberlauf, `ttcrypto_random`).
-  - `[PASS] sandbox_m6_policy_and_app_name` (`NET` = `ASK`, `FS_SYSTEM` = `DENY`, Selftest-Prüfung 9 ohne `net` bleibt `DENY`, `app_name`).
-  *(Hinweis: Direktes Ausführen von `.exe` aus `%TEMP%` wurde durch Windows-Richtlinie mit „Zugriff verweigert“ blockiert; die Host-Tests wurden daher mit `rustc --crate-type=cdylib` im selben `%TEMP%`-Ordner kompiliert und über Python `ctypes` vollständig ausgeführt.)*
-
----
-
-### 3. Offene Change Requests (CRs)
-
-Keine offenen CRs (`cr_rust_drivers.md` nicht erforderlich).
+### 3. Selbstprüfung & Bericht (§2.5, §13.3 Nr. 3)
+- Übersetzung von `userspace/apps/tt_settings/main.c` nach `%LOCALAPPDATA%\TTOS_1-0\hosttest\rust_drivers\m7c` mit `-Wall -Wextra -Werror -Wframe-larger-than=1024`: **0 Warnungen, 0 Fehler**.
+- Vollständiger Link (`tt_settings.elf`, 779 352 B) gegen `libttos` + `libm` + `TT-UI` (`userspace/libttos/user.ld`): **erfolgreich**, keine `stdout`/`console`-Schreibsymbole in `main.o`.
+- Manifest-Grant-Maske rechnerisch geprüft: `declared=0x1542`, `declared & 0x66f = 0x442`.
+- Nichts nach `build/` geschrieben; Dokumentation im Abschnitt **M7c** von [cr_rust_drivers.md](file:///C:/Users/bened/Documents/GitHub/TTOS_1-0/.agents/state/cr_rust_drivers.md#L42-L71) ergänzt.

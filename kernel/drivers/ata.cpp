@@ -221,6 +221,11 @@ void Ata::zero_ram_disk() {
     }
 }
 
+void Ata::wipe() {
+    zero_ram_disk();
+    asm volatile("" ::: "memory");
+}
+
 } // namespace ttos::drivers
 
 extern "C" {

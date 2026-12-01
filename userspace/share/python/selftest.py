@@ -196,6 +196,24 @@ def check_16_file_json():
     return "ok"
 
 
+def check_17_clipboard():
+    ttos.clipboard_set("py-clip \u00e4")
+    assert ttos.clipboard_get() == "py-clip \u00e4"
+    tt_ui.clipboard_set("x")
+    assert tt_ui.clipboard_get() == "x"
+    w = tt_ui.Window("c", 200, 100)
+    i = w.add_input()
+    i.set_text("abc")
+    i.copy()
+    assert ttos.clipboard_get() == "abc"
+    j = w.add_input(y=40)
+    assert j.paste() == 3
+    assert j.get_text() == "abc"
+    w.close()
+    ttos.clipboard_clear()
+    assert ttos.clipboard_get() == ""
+
+
 TESTS = [
     (1, "int", check_1_int),
     (2, "float", check_2_float),
@@ -213,6 +231,7 @@ TESTS = [
     (14, "json", check_14_json),
     (15, "re", check_15_re),
     (16, "file_json", check_16_file_json),
+    (17, "clipboard", check_17_clipboard),
 ]
 
 

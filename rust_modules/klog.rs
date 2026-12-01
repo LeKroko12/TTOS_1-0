@@ -3,6 +3,7 @@
 extern "C" {
     fn ttos_k_log(msg_ptr: *const u8, msg_len: usize);
     fn ttos_k_uptime_ms() -> u64;
+    fn ttos_k_unix_time() -> u64;
 }
 
 /// Logs raw ASCII bytes through the kernel serial logger (`[TTOS][RUST] ...`).
@@ -26,6 +27,12 @@ pub fn log_str(msg: &str) {
 #[inline]
 pub fn uptime_ms() -> u64 {
     unsafe { ttos_k_uptime_ms() }
+}
+
+/// Returns wall-clock unix seconds (0 if unknown).
+#[inline]
+pub fn unix_time() -> u64 {
+    unsafe { ttos_k_unix_time() }
 }
 
 /// Fixed-size stack buffer for panic-free, allocation-free log formatting.
@@ -72,6 +79,46 @@ impl LogBuf {
 
     pub fn push_u16(&mut self, val: u16) {
         self.push_u32(val as u32);
+    }
+
+    pub fn push_u64(&mut self, mut val: u64) {
+        if val == 0 {
+            self.push_bytes(b"0");
+            return;
+        }
+        let mut tmp = [0u8; 20];
+        let mut i = tmp.len();
+        while val > 0 && i > 0 {
+            i -= 1;
+            tmp[i] = b'0' + (val % 10) as u8;
+            val /= 10;
+        }
+        self.push_bytes(&tmp[i..]);
+    }
+
+    pub fn push_i32(&mut self, val: i32) {
+        if val < 0 {
+            self.push_bytes(b"-");
+            self.push_u32(val.unsigned_abs());
+        } else {
+            self.push_u32(val as u32);
+        }
+    }
+
+    pub fn push_hex_u64(&mut self, mut val: u64) {
+        if val == 0 {
+            self.push_bytes(b"0");
+            return;
+        }
+        const HEX: &[u8; 16] = b"0123456789abcdef";
+        let mut tmp = [0u8; 16];
+        let mut i = tmp.len();
+        while val > 0 && i > 0 {
+            i -= 1;
+            tmp[i] = HEX[(val & 0xF) as usize];
+            val >>= 4;
+        }
+        self.push_bytes(&tmp[i..]);
     }
 
     pub fn push_ipv4(&mut self, ip: [u8; 4]) {

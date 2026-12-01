@@ -14,11 +14,23 @@
 
 /*
  * TTOS 1.0 - Syscall dispatcher, sandbox/prompt flow, process & system syscalls
- * (spec §4.3 E7, §4.4, §4.5, §9.4). Network syscalls 29..44 live in sys_net.cpp.
+ * (spec §4.3 E7, §4.4, §4.5, §9.4). Network syscalls 29..44 live in sys_net.cpp,
+ * CLIPBOARD (28) in sys_clip.cpp, MAP_FILE / AI_STREAM / AI_SERVE (45..47) in
+ * sys_ai.cpp, NET_POLL and the ring-3 network tools (48..54) in sys_netraw.cpp,
+ * administration, DESKTOP and FS_CTL (55..63) in sys_admin.cpp, SYS_CONFIG and
+ * NET_ADMIN (64, 65) in sys_config.cpp. The vault flow
+ * of all path syscalls (spec rev 9 §4.14) is require_path_cap() below.
  */
 
-static_assert(TTOS_SYS_TIME == 27 && TTOS_SYS_NET_SOCKET == 29 && TTOS_SYS_COUNT == 45,
-              "syscall numbering (spec rev 6 4.4; 28 stays reserved)");
+static_assert(TTOS_SYS_TIME == 27 && TTOS_SYS_CLIPBOARD == 28 && TTOS_SYS_NET_SOCKET == 29 &&
+                  TTOS_SYS_MAP_FILE == 45 && TTOS_SYS_AI_STREAM == 46 && TTOS_SYS_AI_SERVE == 47,
+              "syscall numbering (spec rev 8 4.4)");
+static_assert(TTOS_SYS_NET_POLL == 48 && TTOS_SYS_NET_FW_LIST == 55 && TTOS_SYS_SB_DB_LIST == 58 &&
+                  TTOS_SYS_POWER == 61 && TTOS_SYS_DESKTOP == 62 && TTOS_SYS_FS_CTL == 63,
+              "syscall numbering (spec rev 9 4.4)");
+static_assert(TTOS_SYS_SYS_CONFIG == 64 && TTOS_SYS_NET_ADMIN == 65,
+              "syscall numbering (spec rev 10 4.4)");
+static_assert(TTOS_SYS_COUNT == 66, "TTOS_SYS_COUNT (spec rev 10 4.4)");
 
 namespace ttos::sys {
 
@@ -155,22 +167,31 @@ int64_t sys_wait(Task* t, uint64_t pid_u, uint64_t status_u, uint64_t flags) {
 }
 
 int64_t sys_kill(Task* t, uint64_t pid_u) {
-    int64_t cap_rc = detail::require_cap(t, TTOS_CAP_PROC);
-    if (cap_rc != TTOS_OK) {
-        return cap_rc;
-    }
-
+    // Spec rev 9 §4.12 with the coordination decision of cr_shell_ui.md no. 1
+    // (documented in cr_sched_abi.md): own child -> cap PROC as before, foreign
+    // process -> cap SYS_ADMIN only (prompt), PROC is not required in addition.
     const uint32_t target_pid = static_cast<uint32_t>(pid_u);
     if (target_pid == proc::KERNEL_PID) {
         return TTOS_ERR_PERM;
     }
-    Task* child = proc::detail::task_by_pid(target_pid);
-    if (!child) {
+    Task* target = proc::detail::task_by_pid(target_pid);
+    if (!target) {
         return TTOS_ERR_SRCH;
     }
-    if (child->parent_pid != t->pid) {
-        return TTOS_ERR_PERM;
+    if (target->parent_pid == t->pid) {
+        const int64_t cap_rc = detail::require_cap(t, TTOS_CAP_PROC);
+        if (cap_rc != TTOS_OK) {
+            return cap_rc;
+        }
+        return proc::kill(target_pid);   // own child: unchanged (rev 6 §4.4)
     }
+    // Foreign process: SYS_ADMIN through the prompt flow. Without a declared
+    // sys_admin the result stays PERM.
+    const int64_t cap_rc = detail::require_cap(t, TTOS_CAP_SYS_ADMIN);
+    if (cap_rc != TTOS_OK) {
+        return cap_rc;
+    }
+    Serial::info("TTOS_PROC_KILL pid=%u by=%u", target_pid, t->pid);
     return proc::kill(target_pid);
 }
 
@@ -325,7 +346,8 @@ int64_t block_until(Task* t, uint64_t deadline_ms) {
 
 int64_t require_cap(Task* t, uint64_t cap) {
     // Resume pending permission prompt if one is open for this capability (spec §9.4.3).
-    if (t->restart.valid && t->restart.prompt_id > 0 && t->restart.prompt_cap == cap) {
+    if (t->restart.valid && t->restart.prompt_id > 0 && t->restart.vault_mode == 0 &&
+        t->restart.prompt_cap == cap) {
         const int32_t state = Wm::prompt_state(t->restart.prompt_id);
         if (state == 0) {
             return block_until(t, 0);
@@ -334,6 +356,12 @@ int64_t require_cap(Task* t, uint64_t cap) {
         t->restart.prompt_cap = 0;
         if (state == 1) {
             ttsb_resolve(t->pid, cap, true);
+        } else if (state == 3) {
+            // "Immer erlauben" (spec rev 7 §6.6, §9.4): grant for this process and
+            // store the decision permanently. A failing ttsb_persist (e.g. no
+            // identity, DB full) is ignored: the grant stays "once".
+            ttsb_resolve(t->pid, cap, true);
+            (void)ttsb_persist(t->pid, cap, true);
         } else {
             ttsb_resolve(t->pid, cap, false);
             return TTOS_ERR_PERM;
@@ -360,13 +388,95 @@ int64_t require_cap(Task* t, uint64_t cap) {
     }
     t->restart.prompt_id = pid_prompt;
     t->restart.prompt_cap = cap;
+    t->restart.vault_mode = 0;
+    return block_until(t, 0);
+}
+
+void restart_reset(Task* t) {
+    t->restart.valid = false;
+    t->restart.prompt_id = 0;
+    t->restart.prompt_cap = 0;
+    t->restart.vault_mode = 0;
+    t->restart.deadline_ms = 0;
+    t->restart.net_started = false;
+    t->restart.ai_req_id = 0;
+}
+
+int64_t vault_popup(Task* t, uint32_t mode) {
+    // Resume the popup of this syscall (restart context: popup id + mode, E18).
+    if (t->restart.valid && t->restart.prompt_id > 0 && t->restart.vault_mode != 0) {
+        const int32_t state = Wm::prompt_state(t->restart.prompt_id);
+        if (state == 0) {
+            return block_until(t, 0);
+        }
+        const uint32_t open_mode = t->restart.vault_mode;
+        t->restart.prompt_id = 0;
+        t->restart.prompt_cap = 0;
+        t->restart.vault_mode = 0;
+        if (state == 1) {
+            // Password ok / vault set up. ACCESS and SETUP grant the cap for the
+            // lifetime of the process (never stored permanently, §9.11).
+            // The password-change modes (rev 10 §6.15) leave the caps alone.
+            if (open_mode == VAULT_MODE_ACCESS || open_mode == VAULT_MODE_SETUP) {
+                ttsb_resolve(t->pid, TTOS_CAP_VAULT, true);
+            }
+            return TTOS_OK;
+        }
+        // Denied, timeout, too many wrong passwords or dead process. A denied
+        // ACCESS popup counts like any denied prompt for the process (§4.14 no. 8).
+        if (open_mode == VAULT_MODE_ACCESS) {
+            ttsb_resolve(t->pid, TTOS_CAP_VAULT, false);
+        }
+        return TTOS_ERR_PERM;
+    }
+
+    const int32_t id = Wm::vault_prompt_open(t->pid, t->name, mode);
+    if (!t->restart.valid) {
+        t->restart.valid = true;
+        t->restart.start_ms = Timer::uptime_ms();
+        t->restart.deadline_ms = 0;
+    }
+    if (id <= 0) {
+        // LIMIT (popup queue full): wait and retry like a normal prompt (E7).
+        return block_until(t, 0);
+    }
+    t->restart.prompt_id = id;
+    t->restart.prompt_cap = (mode == VAULT_MODE_TTFS_CHANGE) ? TTOS_CAP_SYS_ADMIN : TTOS_CAP_VAULT;
+    t->restart.vault_mode = mode;
     return block_until(t, 0);
 }
 
 int64_t require_path_cap(Task* t, const char* norm_path, bool write) {
     const size_t nlen = proc::detail::str_len(norm_path, TTOS_PATH_MAX);
     const uint64_t cap = ttsb_cap_for_path(reinterpret_cast<const uint8_t*>(norm_path), nlen, write);
-    return require_cap(t, cap);
+    if (cap != TTOS_CAP_VAULT) {
+        return require_cap(t, cap);   // unchanged (rev 7 §9.4)
+    }
+
+    // Vault flow (spec rev 9 §4.14). A popup opened by this syscall decides first.
+    if (t->restart.valid && t->restart.prompt_id > 0 && t->restart.vault_mode != 0) {
+        const int64_t rc = vault_popup(t, t->restart.vault_mode);
+        if (rc != TTOS_OK) {
+            return rc;   // SYS_BLOCK or PERM
+        }
+        // Result 1: VAULT granted (ACCESS) and the vault is open; checked below.
+    }
+    if (!Vfs::is_unlocked()) {
+        return TTOS_ERR_LOCKED;                                     // 2.
+    }
+    const int32_t d = ttsb_check(t->pid, TTOS_CAP_VAULT);           // 3.
+    if (d == TTSB_DENY) {
+        return TTOS_ERR_PERM;
+    }
+    const int st = Vfs::vault_state();                              // 4.
+    if (st == Vfs::VAULT_NONE) {
+        return require_cap(t, TTOS_CAP_VAULT);                      // plain prompt, no password
+    }
+    if (d == TTSB_ALLOW && st == Vfs::VAULT_UNLOCKED) {             // 5.
+        return TTOS_OK;
+    }
+    // 6.-8.: kernel vault popup with password field.
+    return vault_popup(t, (d == TTSB_ALLOW) ? VAULT_MODE_UNLOCK : VAULT_MODE_ACCESS);
 }
 
 } // namespace detail
@@ -386,12 +496,7 @@ void dispatch(arch::InterruptFrame* frame) {
         if (t->restart.ai_req_id > 0) {
             ttai_cancel(t->restart.ai_req_id);   // abandoned AI_ASK keeps no bridge slot
         }
-        t->restart.valid = false;
-        t->restart.prompt_id = 0;
-        t->restart.prompt_cap = 0;
-        t->restart.deadline_ms = 0;
-        t->restart.net_started = false;
-        t->restart.ai_req_id = 0;
+        detail::restart_reset(t);
     }
 
     const uint64_t a1 = frame->rdi;
@@ -430,7 +535,7 @@ void dispatch(arch::InterruptFrame* frame) {
         case TTOS_SYS_CAP_REQUEST:   res = sys_cap_request(t, a1); break;
         case TTOS_SYS_LOG:           res = sys_log(t, a1, a2); break;
         case TTOS_SYS_TIME:          res = sys_time(); break;
-        // 28 is reserved for CLIPBOARD (M7) and falls through to NOSYS.
+        case TTOS_SYS_CLIPBOARD:     res = detail::sys_clipboard(t, a1, a2, a3); break;
         case TTOS_SYS_NET_SOCKET:    res = detail::sys_net_socket(t, a1); break;
         case TTOS_SYS_NET_BIND:      res = detail::sys_net_bind(t, a1, a2); break;
         case TTOS_SYS_NET_LISTEN:    res = detail::sys_net_listen(t, a1); break;
@@ -447,7 +552,28 @@ void dispatch(arch::InterruptFrame* frame) {
         case TTOS_SYS_NET_PING:      res = detail::sys_net_ping(t, a1, a2); break;
         case TTOS_SYS_NET_KILLSWITCH: res = detail::sys_net_killswitch(t, a1); break;
         case TTOS_SYS_AI_ASK:        res = detail::sys_ai_ask(t, a1, a2, a3, a4, a5); break;
-        default:                     res = TTOS_ERR_NOSYS; break;   // 28 and nr >= TTOS_SYS_COUNT
+        case TTOS_SYS_MAP_FILE:      res = detail::sys_map_file(t, a1, a2, a3); break;
+        case TTOS_SYS_AI_STREAM:     res = detail::sys_ai_stream(t, a1, a2, a3, a4, a5); break;
+        case TTOS_SYS_AI_SERVE:      res = detail::sys_ai_serve(t, a1, a2, a3, a4, a5); break;
+        case TTOS_SYS_NET_POLL:      res = detail::sys_net_poll(t, a1, a2, a3); break;
+        case TTOS_SYS_NET_CAP_START: res = detail::sys_net_cap_start(t, a1); break;
+        case TTOS_SYS_NET_CAP_READ:  res = detail::sys_net_cap_read(t, a1, a2, a3); break;
+        case TTOS_SYS_NET_CAP_STOP:  res = detail::sys_net_cap_stop(t, a1); break;
+        case TTOS_SYS_NET_SCAN_START: res = detail::sys_net_scan_start(t, a1); break;
+        case TTOS_SYS_NET_SCAN_STATUS: res = detail::sys_net_scan_status(t, a1, a2); break;
+        case TTOS_SYS_NET_SCAN_RESULTS: res = detail::sys_net_scan_results(t, a1, a2, a3); break;
+        case TTOS_SYS_NET_FW_LIST:   res = detail::sys_net_fw_list(t, a1, a2, a3); break;
+        case TTOS_SYS_NET_FW_ADD:    res = detail::sys_net_fw_add(t, a1); break;
+        case TTOS_SYS_NET_FW_REMOVE: res = detail::sys_net_fw_remove(t, a1); break;
+        case TTOS_SYS_SB_DB_LIST:    res = detail::sys_sb_db_list(t, a1, a2); break;
+        case TTOS_SYS_SB_DB_SET:     res = detail::sys_sb_db_set(t, a1); break;
+        case TTOS_SYS_SB_DB_REMOVE:  res = detail::sys_sb_db_remove(t, a1, a2); break;
+        case TTOS_SYS_POWER:         res = detail::sys_power(t, a1); break;
+        case TTOS_SYS_DESKTOP:       res = detail::sys_desktop(t, a1, a2, a3, a4); break;
+        case TTOS_SYS_FS_CTL:        res = detail::sys_fs_ctl(t, a1, a2, a3); break;
+        case TTOS_SYS_SYS_CONFIG:    res = detail::sys_sys_config(t, a1, a2, a3, a4); break;
+        case TTOS_SYS_NET_ADMIN:     res = detail::sys_net_admin(t, a1, a2, a3, a4); break;
+        default:                     res = TTOS_ERR_NOSYS; break;   // nr >= TTOS_SYS_COUNT
     }
 
     if (res == SYS_NORETURN) {
@@ -461,12 +587,7 @@ void dispatch(arch::InterruptFrame* frame) {
         return;
     }
 
-    t->restart.valid = false;
-    t->restart.prompt_id = 0;
-    t->restart.prompt_cap = 0;
-    t->restart.deadline_ms = 0;
-    t->restart.net_started = false;
-    t->restart.ai_req_id = 0;
+    detail::restart_reset(t);
     frame->rax = static_cast<uint64_t>(res);
 }
 

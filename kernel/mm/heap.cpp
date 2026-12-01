@@ -239,6 +239,30 @@ size_t Heap::used_bytes() { return used_bytes_; }
 size_t Heap::free_bytes() { return (total_bytes_ >= used_bytes_) ? (total_bytes_ - used_bytes_) : 0; }
 size_t Heap::alloc_count() { return alloc_count_; }
 
+size_t Heap::wipe_free() {
+    if (!ready_) {
+        return 0;
+    }
+    HeapIrqGuard guard;
+    size_t cleared = 0;
+    for (BlockHeader* blk = head_; blk != nullptr; blk = blk->next) {
+        if (blk->magic != HEAP_MAGIC) {
+            break;   // corrupted list: stop instead of writing through it
+        }
+        if (!blk->free || blk->size == 0) {
+            continue;
+        }
+        uint8_t* payload = reinterpret_cast<uint8_t*>(blk) + sizeof(BlockHeader);
+        size_t count = blk->size;
+        asm volatile("rep stosb"
+                     : "+D"(payload), "+c"(count)
+                     : "a"(0)
+                     : "memory");
+        cleared += blk->size;
+    }
+    return cleared;
+}
+
 } // namespace ttos::mm
 
 extern "C" {

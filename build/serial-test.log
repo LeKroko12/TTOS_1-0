@@ -1,42 +1,51 @@
 [TTOS][INFO] ============================================================
-[TTOS][INFO] TTOS 1.0 Kernel Booting (M6: Network & Security)
+[TTOS][INFO] TTOS 1.0 Kernel Booting
 [TTOS][INFO] ============================================================
+[TTOS][ OK ] TTOS_BUILD kind=dev version=1.0.0 spec=10
 [TTOS][ OK ] Limine base revision verified.
 [TTOS][INFO] Bootloader: Limine 8.7.0
-[TTOS][INFO] Kernel cmdline: mode=stealth selftest=1 nettest=55673 aitest=1
+[TTOS][INFO] Kernel cmdline: mode=stealth selftest=1 nettest=56210 testunlock=1 persist=1 poweroff=1
 [TTOS][INFO] Boot Mode: STEALTH (RAM-Only Privacy) + selftest
 [TTOS][ OK ] GDT & 64-bit TSS initialized (Ring 0/3 + IST1).
 [TTOS][ OK ] IDT & 8259 PIC initialized (incl. syscall gate 0x80).
-[TTOS][ OK ] PMM initialized: 495 MiB usable, 495 MiB free (HHDM=0xffff800000000000)
-[TTOS][ OK ] VMM initialized: PML4=0x000000001ff85000, NX=enabled, SMEP=unsupported
+[TTOS][ OK ] PMM initialized: 492 MiB usable, 492 MiB free (HHDM=0xffff800000000000)
+[TTOS][ OK ] VMM initialized: PML4=0x000000001ff87000, NX=enabled, SMEP=enabled, SMAP=enabled
 [TTOS][ OK ] Kernel Heap verified: 1023 KiB ready.
 [TTOS][ OK ] CPU: x87/SSE enabled for user mode (FXSAVE).
-[TTOS][ OK ] RTC: 2026-11-29 07:33:31
-[TTOS][ OK ] TTOS_INITRD_OK files=59
+[TTOS][ OK ] TTOS_CPU nx=1 smep=1 smap=1
+[TTOS][ OK ] RTC: 2026-11-30 21:49:52
+[TTOS][ OK ] TTOS_INITRD_OK files=82
+[TTOS][ OK ] TTOS_MODELS_OK files=6 models=1 bytes=1075200
 [TTOS][ OK ] TTOS_TTFS_OK mode=stealth disk=0 unlocked=1
 [TTOS][ OK ] TTOS_SANDBOX_OK
 [TTOS][RUST] TTOS_CRYPTO_OK sha256=ok blake3=ok chacha20=ok
 [TTOS][ OK ] Linear Framebuffer initialized: 1280x800 @ 32 bpp (pitch=5120)
-[TTOS][ OK ] PIT Timer initialized at 1000 Hz.
+[TTOS][ OK ] PIT Timer initialized at 1000 Hz, TSC 2918102 kHz.
 [TTOS][ OK ] PS/2 Keyboard initialized (Layout: DE-QWERTZ).
 [TTOS][ OK ] PS/2 Mouse & Graphical Cursor initialized.
-[TTOS][INFO] PCI: 6 functions, e1000 found.
+[TTOS][ OK ] TTOS_ACPI_OK rev=0 sci=9 pm1a_cnt=0x604 s5=0 reset=0
+[TTOS][INFO] PCI: 6 functions scanned.
 [TTOS][ OK ] TTOS_NET_OK nic=e1000 mac=52:54:00:12:34:56 irq=11
-[TTOS][ OK ] TTOS_COM2_OK port=0x2f8 irq=3
+[TTOS][WARN] TTOS_COM2_NONE
+[TTOS][RUST] TTOS_AI_ROUTE route=local source=default local=idle
+[TTOS][INFO] TTOS_SBDB_LOAD none
 [TTOS][ OK ] TTOS_FPU_OK mode=fxsave
 [TTOS][ OK ] TTOS_SCHED_OK
 [TTOS][ OK ] TTOS_WM_OK windows=16 apps=7
 [TTOS][ OK ] TTOS_BOOT_OK
 [TTOS][INFO] TTOS_PROC_SPAWN pid=1 name=selftest
-[TTOS][RUST] TTOS_AI_BRIDGE state=connected model=ttos-test
 [TTOS][USER] [pid 1] [selftest] 1 getpid ok
 [TTOS][USER] [pid 1] [selftest] 2 uptime ok
+[TTOS][ OK ] TTOS_DESKTOP_READY ms=19
 [TTOS][USER] [pid 1] [selftest] 3 sleep_ms ok
 [pid 1] [selftest] stdout write ok
 [TTOS][USER] [pid 1] [selftest] 4 write_stdout ok
 [TTOS][USER] [pid 1] [selftest] 5 mmap_malloc ok
 [TTOS][USER] [pid 1] [selftest] 6 initrd_elf ok
 [TTOS][USER] [pid 1] [selftest] 7 deny_fs_system ok
+[TTOS][INFO] TTOS_PROMPT_OPEN id=1 pid=1 app=selftest cap=vault
+[TTOS][RUST] TTOS_NET_DHCP ip=10.0.2.15/24 gw=10.0.2.2 dns=10.0.2.3
+[TTOS][INFO] TTOS_PROMPT pid=1 cap=vault result=timeout
 [TTOS][USER] [pid 1] [selftest] 8 deny_vault ok
 [TTOS][USER] [pid 1] [selftest] 9 deny_cap_net ok
 [TTOS][USER] [pid 1] [selftest] 10 ttfs_roundtrip ok
@@ -70,7 +79,6 @@
 [pid 6] fpustress 2 ok
 [TTOS][INFO] TTOS_PROC_EXIT pid=6 code=0
 [TTOS][USER] [pid 1] [selftest] 17 fpu_isolation ok
-[TTOS][RUST] TTOS_NET_DHCP ip=10.0.2.15/24 gw=10.0.2.2 dns=10.0.2.3
 [TTOS][USER] [pid 1] [selftest] 18 time ok
 [TTOS][USER] [pid 1] [selftest] 19 tt_ui ok
 [TTOS][INFO] TTOS_PROC_PREGRANT pid=7 caps=0x1
@@ -78,7 +86,7 @@
 [pid 7] mathtest ok 186
 [TTOS][INFO] TTOS_PROC_EXIT pid=7 code=0
 [TTOS][USER] [pid 1] [selftest] 20 libm ok
-[TTOS][INFO] TTOS_PROC_PREGRANT pid=8 caps=0xcf
+[TTOS][INFO] TTOS_PROC_PREGRANT pid=8 caps=0x6cf
 [TTOS][INFO] TTOS_PROC_SPAWN pid=8 name=python
 [pid 8] [py] 1 int ok
 [pid 8] [py] 2 float ok
@@ -96,11 +104,12 @@
 [pid 8] [py] 14 json ok
 [pid 8] [py] 15 re ok
 [pid 8] [py] 16 file_json ok
+[pid 8] [py] 17 clipboard ok
 [pid 8] PY_SELFTEST OK
 [TTOS][INFO] TTOS_PROC_EXIT pid=8 code=0
 [TTOS][USER] [pid 1] [selftest] 21 python ok
 [TTOS][USER] [pid 1] [selftest] 22 stdio_file ok
-[TTOS][INFO] TTOS_PROC_PREGRANT pid=9 caps=0xcf
+[TTOS][INFO] TTOS_PROC_PREGRANT pid=9 caps=0x6cf
 [TTOS][INFO] TTOS_PROC_SPAWN pid=9 name=qjs
 [pid 9] [js] 1 numbers ok
 [pid 9] [js] 2 bigint ok
@@ -120,10 +129,11 @@
 [pid 9] [js] 16 date ok
 [pid 9] [js] 17 tt_ui ok
 [pid 9] [js] 18 args ok
+[pid 9] [js] 19 clipboard ok
 [pid 9] JS_SELFTEST OK
 [TTOS][INFO] TTOS_PROC_EXIT pid=9 code=0
 [TTOS][USER] [pid 1] [selftest] 23 js ok
-[TTOS][INFO] TTOS_PROC_PREGRANT pid=10 caps=0xcf
+[TTOS][INFO] TTOS_PROC_PREGRANT pid=10 caps=0x6cf
 [TTOS][INFO] TTOS_PROC_SPAWN pid=10 name=qjs
 [pid 10] [ts] 1 annotations ok
 [pid 10] [ts] 2 types ok
@@ -138,10 +148,10 @@
 [pid 10] TS_SELFTEST OK
 [TTOS][INFO] TTOS_PROC_EXIT pid=10 code=0
 [TTOS][USER] [pid 1] [selftest] 24 ts ok
-[TTOS][INFO] TTOS_PROC_PREGRANT pid=11 caps=0xcf
+[TTOS][INFO] TTOS_PROC_PREGRANT pid=11 caps=0x6cf
 [TTOS][INFO] TTOS_PROC_SPAWN pid=11 name=qjs
 [TTOS][INFO] TTOS_PROC_EXIT pid=11 code=0
-[TTOS][INFO] TTOS_PROC_PREGRANT pid=12 caps=0xcf
+[TTOS][INFO] TTOS_PROC_PREGRANT pid=12 caps=0x6cf
 [TTOS][INFO] TTOS_PROC_SPAWN pid=12 name=qjs
 [pid 12] TypeScript: enum wird nicht unterstuetzt (/share/js/tests/ts_enum.ts:3:1)
 [TTOS][INFO] TTOS_PROC_EXIT pid=12 code=4
@@ -169,53 +179,229 @@
 [TTOS][INFO] TTOS_PROC_PREGRANT pid=17 caps=0xc1
 [TTOS][INFO] TTOS_PROC_SPAWN pid=17 name=nettest
 [TTOS][USER] [pid 17] TTOS_NET_PROBE_IN port=7777
-[TTOS][RUST] TTOS_FW_BLOCK dir=in proto=tcp dport=7777 src=10.0.2.2:55679 reason=default_deny
+[TTOS][RUST] TTOS_FW_BLOCK dir=in proto=tcp dport=7777 src=10.0.2.2:60030 reason=default_deny
 [pid 17] [nettest] inbound ok
 [TTOS][INFO] TTOS_PROC_EXIT pid=17 code=0
 [TTOS][USER] [pid 1] [selftest] 30 fw_inbound ok
-[TTOS][INFO] TTOS_PROC_PREGRANT pid=18 caps=0xcf
+[TTOS][INFO] TTOS_PROC_PREGRANT pid=18 caps=0x6cf
 [TTOS][INFO] TTOS_PROC_SPAWN pid=18 name=python
 [pid 18] [pynet] 1 info ok
 [pid 18] [pynet] 2 tcp ok
 [pid 18] [pynet] 3 udp ok
 [pid 18] [pynet] 4 getaddrinfo ok
-[TTOS][RUST] TTOS_FW_BLOCK dir=in proto=tcp dport=7777 src=10.0.2.2:55684 reason=no_socket
-[TTOS][RUST] TTOS_FW_BLOCK dir=in proto=tcp dport=7777 src=10.0.2.2:55685 reason=no_socket
-[TTOS][RUST] TTOS_FW_BLOCK dir=in proto=tcp dport=55779 src=10.0.2.2:55673 reason=no_socket
-[TTOS][RUST] TTOS_FW_BLOCK dir=in proto=tcp dport=7777 src=10.0.2.2:55679 reason=no_socket
-[TTOS][RUST] TTOS_FW_BLOCK dir=in proto=tcp dport=7777 src=10.0.2.2:55684 reason=no_socket
-[TTOS][RUST] TTOS_FW_BLOCK dir=in proto=tcp dport=7777 src=10.0.2.2:55685 reason=no_socket
+[TTOS][RUST] TTOS_FW_BLOCK dir=in proto=tcp dport=7777 src=10.0.2.2:57505 reason=no_socket
+[TTOS][RUST] TTOS_FW_BLOCK dir=in proto=tcp dport=7777 src=10.0.2.2:57506 reason=no_socket
+[TTOS][RUST] TTOS_FW_BLOCK dir=in proto=tcp dport=57119 src=10.0.2.2:56210 reason=no_socket
+[TTOS][RUST] TTOS_FW_BLOCK dir=in proto=tcp dport=7777 src=10.0.2.2:60030 reason=no_socket
+[TTOS][RUST] TTOS_FW_BLOCK dir=in proto=tcp dport=7777 src=10.0.2.2:57505 reason=no_socket
+[TTOS][RUST] TTOS_FW_BLOCK dir=in proto=tcp dport=7777 src=10.0.2.2:57506 reason=no_socket
 [pid 18] [pynet] 5 errors ok
 [pid 18] [pynet] 6 ping ok
 [pid 18] [pynet] 7 conns ok
 [pid 18] PY_NET_OK
 [TTOS][INFO] TTOS_PROC_EXIT pid=18 code=0
 [TTOS][USER] [pid 1] [selftest] 31 py_socket ok
-[TTOS][INFO] TTOS_PROC_PREGRANT pid=19 caps=0xcf
+[TTOS][INFO] TTOS_PROC_PREGRANT pid=19 caps=0x6cf
 [TTOS][INFO] TTOS_PROC_SPAWN pid=19 name=qjs
 [pid 19] [jsnet] 1 info ok
 [pid 19] [jsnet] 2 tcp ok
 [pid 19] [jsnet] 3 udp ok
 [pid 19] [jsnet] 4 resolve ok
-[TTOS][RUST] TTOS_FW_BLOCK dir=in proto=tcp dport=55779 src=10.0.2.2:55673 reason=no_socket
-[TTOS][RUST] TTOS_FW_BLOCK dir=in proto=tcp dport=52726 src=10.0.2.2:55673 reason=no_socket
-[TTOS][RUST] TTOS_FW_BLOCK dir=in proto=tcp dport=7777 src=10.0.2.2:55679 reason=no_socket
+[TTOS][RUST] TTOS_FW_BLOCK dir=in proto=tcp dport=57119 src=10.0.2.2:56210 reason=no_socket
+[TTOS][RUST] TTOS_FW_BLOCK dir=in proto=tcp dport=53322 src=10.0.2.2:56210 reason=no_socket
+[TTOS][RUST] TTOS_FW_BLOCK dir=in proto=tcp dport=7777 src=10.0.2.2:60030 reason=no_socket
+[TTOS][RUST] TTOS_FW_BLOCK dir=in proto=tcp dport=7777 src=10.0.2.2:57505 reason=no_socket
 [pid 19] [jsnet] 5 errors ok
 [pid 19] [jsnet] 6 closed ok
 [pid 19] JS_NET_OK
 [TTOS][INFO] TTOS_PROC_EXIT pid=19 code=0
 [TTOS][USER] [pid 1] [selftest] 32 js_socket ok
+[TTOS][USER] [pid 1] [selftest] 33 ai_bridge skip
+[TTOS][USER] [pid 1] [selftest] 41 sys_m7b ok
+[TTOS][USER] [pid 1] [selftest] 42 tt_ui_ext ok
 [TTOS][INFO] TTOS_PROC_PREGRANT pid=20 caps=0xc1
 [TTOS][INFO] TTOS_PROC_SPAWN pid=20 name=nettest
-[pid 20] [nettest] ai ok
+[pid 20] [nettest] poll ok
 [TTOS][INFO] TTOS_PROC_EXIT pid=20 code=0
-[TTOS][USER] [pid 1] [selftest] 33 ai_bridge ok
+[TTOS][USER] [pid 1] [selftest] 43 net_poll ok
 [TTOS][INFO] TTOS_PROC_PREGRANT pid=21 caps=0xc1
 [TTOS][INFO] TTOS_PROC_SPAWN pid=21 name=nettest
-[TTOS][RUST] TTOS_AI_BRIDGE state=blocked
-[TTOS][RUST] TTOS_NET_KILLSWITCH on=1 by=21
-[pid 21] [nettest] kill ok
+[TTOS][INFO] TTOS_PROMPT_OPEN id=2 pid=21 app=nettest cap=net_raw
+[TTOS][INFO] TTOS_PROMPT pid=21 cap=net_raw result=deny
+[pid 21] [nettest] raw deny ok
 [TTOS][INFO] TTOS_PROC_EXIT pid=21 code=0
+[TTOS][INFO] TTOS_PROC_PREGRANT pid=22 caps=0xc1
+[TTOS][INFO] TTOS_PROC_SPAWN pid=22 name=nettest
+[TTOS][INFO] TTOS_PROMPT_OPEN id=3 pid=22 app=nettest cap=net_raw
+[TTOS][INFO] TTOS_PROMPT pid=22 cap=net_raw result=allow
+[TTOS][INFO] TTOS_NETRAW cap start pid=22
+[pid 22] [nettest] raw capture ok records=2
+[TTOS][INFO] TTOS_NETRAW cap stop pid=22 release=1
+[TTOS][INFO] TTOS_NETRAW scan start pid=22 hosts=1 mode=ping
+[TTOS][INFO] TTOS_NETRAW scan start pid=22 hosts=1 mode=tcp
+[pid 22] [nettest] raw scan ok up=1 open=1
+[pid 22] [nettest] raw allow ok
+[TTOS][INFO] TTOS_PROC_EXIT pid=22 code=0
+[TTOS][USER] [pid 1] [selftest] 44 net_raw ok
+[TTOS][INFO] TTOS_PROC_PREGRANT pid=23 caps=0x6cf
+[TTOS][INFO] TTOS_PROC_SPAWN pid=23 name=qjs
+[pid 23] [jsasync] 1 connect ok
+[pid 23] [jsasync] 2 echo ok
+[pid 23] [jsasync] 3 parallel ok
+[pid 23] [jsasync] 4 udp ok
+[TTOS][RUST] TTOS_FW_BLOCK dir=in proto=tcp dport=53322 src=10.0.2.2:56210 reason=no_socket
+[pid 23] [jsasync] 5 timeout ok
+[pid 23] [jsasync] 6 limit ok
+[pid 23] [jsasync] 7 accept ok
+[pid 23] [jsasync] 8 loop ok
+[pid 23] JS_ASYNC_OK
+[TTOS][INFO] TTOS_PROC_EXIT pid=23 code=0
+[TTOS][USER] [pid 1] [selftest] 45 js_async ok
+[TTOS][USER] [pid 1] [selftest] 49 sys_m7c ok
+[TTOS][USER] [pid 1] [selftest] 50 tt_ui_editor ok
+[TTOS][INFO] TTOS_PROC_PREGRANT pid=24 caps=0x6cf
+[TTOS][INFO] TTOS_PROC_SPAWN pid=24 name=python
+[pid 24] [pyui] ok
+[TTOS][INFO] TTOS_PROC_EXIT pid=24 code=0
+[TTOS][INFO] TTOS_PROC_PREGRANT pid=25 caps=0x6cf
+[TTOS][INFO] TTOS_PROC_SPAWN pid=25 name=qjs
+[pid 25] [jsui] widgets ok
+[pid 25] [jsui] run_async ok
+[pid 25] [jsui] ok
+[TTOS][INFO] TTOS_PROC_EXIT pid=25 code=0
+[TTOS][USER] [pid 1] [selftest] 51 ui_ext ok
+[TTOS][INFO] TTOS_PROC_PREGRANT pid=26 caps=0xc1
+[TTOS][INFO] TTOS_PROC_SPAWN pid=26 name=admintest
+[TTOS][INFO] TTOS_PROMPT_OPEN id=4 pid=26 app=admintest cap=sys_admin
+[TTOS][INFO] TTOS_PROMPT pid=26 cap=sys_admin result=deny
+[pid 26] [admintest] deny ok
+[TTOS][INFO] TTOS_PROC_EXIT pid=26 code=0
+[TTOS][RUST] TTOS_FW_BLOCK dir=in proto=tcp dport=58719 src=10.0.2.2:56210 reason=no_socket
+[TTOS][INFO] TTOS_PROC_PREGRANT pid=27 caps=0xc1
+[TTOS][INFO] TTOS_PROC_SPAWN pid=27 name=admintest
+[TTOS][INFO] TTOS_PROMPT_OPEN id=5 pid=27 app=admintest cap=sys_admin
+[TTOS][INFO] TTOS_PROMPT pid=27 cap=sys_admin result=allow
+[TTOS][INFO] TTOS_CONFIG theme=dark by=27
+[TTOS][INFO] TTOS_CONFIG theme=light by=27
+[TTOS][INFO] TTOS_CONFIG kbd=us by=27
+[TTOS][INFO] TTOS_CONFIG kbd=de by=27
+[TTOS][RUST] TTOS_AI_ROUTE route=local source=user persist=0
+[TTOS][INFO] TTOS_CONFIG ai_route=local persist=0 by=27
+[TTOS][RUST] TTOS_NET_KILLSWITCH on=1 by=27
+[TTOS][RUST] TTOS_NET_KILLSWITCH on=0 by=27
+[TTOS][INFO] TTOS_SB_REVOKE pid=27 caps=0x80 by=27
+[pid 27] [admintest] allow ok
+[TTOS][INFO] TTOS_PROC_EXIT pid=27 code=0
+[TTOS][INFO] TTOS_PROC_PREGRANT pid=28 caps=0xc1
+[TTOS][INFO] TTOS_PROC_SPAWN pid=28 name=admintest
+[pid 28] [admintest] ttfs ok stealth
+[TTOS][INFO] TTOS_PROC_EXIT pid=28 code=0
+[TTOS][USER] [pid 1] [selftest] 52 admin ok
+[TTOS][INFO] TTOS_PROC_PREGRANT pid=29 caps=0xc1
+[TTOS][INFO] TTOS_PROC_SPAWN pid=29 name=nettest
+[TTOS][RUST] TTOS_NET_KILLSWITCH on=1 by=29
+[pid 29] [nettest] kill ok
+[TTOS][INFO] TTOS_PROC_EXIT pid=29 code=0
 [TTOS][USER] [pid 1] [selftest] 34 killswitch ok
+[TTOS][USER] [pid 1] [selftest] 35 clipboard ok
+[TTOS][USER] [pid 1] [selftest] 36 net_static skip
+[TTOS][USER] [pid 1] [selftest] 37 sbdb_persist skip
+[TTOS][INFO] TTOS_PROC_PREGRANT pid=30 caps=0x401
+[TTOS][INFO] TTOS_PROC_SPAWN pid=30 name=llm
+[pid 30] [llm] model=stories260K dim=64 layers=5 heads=8 kv_heads=4 vocab=512 seq=512
+[pid 30] [llm] ids=432,383,286,261,376,298,315,421,395,317,426,338,401,396,267,337,410,408,419,292,411,322,265,282,295,433,426,385,328,432,358,394,261,370,432,352,266,268,388,426,338,391,266,267,337,335,312,432,398,312,286,267,414,270,333,415,426,13,438,310
+[pid 30] [llm] text=", there was a little girl named Lily. She loved to play outside in the park. One day, she saw a big, red ball. She wanted to play with it, but it was too high.\nLily"
+[pid 30] [llm] tokens=60 bytes=164 ms=126 tok_s=476.1
+[pid 30] [llm] selftest ok
+[TTOS][INFO] TTOS_PROC_EXIT pid=30 code=0
+[TTOS][USER] [pid 1] [selftest] 38 llm_cli ok
+[TTOS][INFO] TTOS_PROC_SPAWN pid=31 name=llm
+[TTOS][INFO] TTOS_LLM_SERVICE start pid=31
+[TTOS][RUST] TTOS_LLM_READY model=stories260K
+[TTOS][RUST] TTOS_AI_LOCAL done id=1 pieces=60 bytes=164 ms=131
+[TTOS][USER] [pid 1] [llm-stream] chunks=8 bytes=164 match=1
+[TTOS][RUST] TTOS_AI_LOCAL cancel id=2
+[TTOS][RUST] TTOS_AI_LOCAL done id=3 pieces=4 bytes=13 ms=15
+[TTOS][USER] [pid 1] [selftest] 39 ai_local_stream ok
+[TTOS][USER] [pid 1] [ai-route] route=local source=user stealth=1 local=ready
+[TTOS][RUST] TTOS_AI_LOCAL done id=4 pieces=60 bytes=164 ms=134
+[TTOS][USER] [pid 1] [ai-route] default=ok
+[TTOS][RUST] TTOS_AI_LOCAL done id=5 pieces=256 bytes=541 ms=795
+[TTOS][USER] [pid 1] [ai-route] ask=ok bytes=541
+[TTOS][USER] [pid 1] [selftest] 40 ai_route ok
+[TTOS][USER] [pid 1] [kbd] ready
+[TTOS][USER] [pid 1] [kbd] cps=e4,f6,fc,df,c4,d6,dc,20ac,a7,b0,61,31
+[TTOS][USER] [pid 1] [kbd] utf8=ok
+[TTOS][USER] [pid 1] [selftest] 46 utf8_input ok
+[TTOS][INFO] TTOS_PROC_SYSGRANT pid=32 app=tt_monitor caps=0x442
+[TTOS][INFO] TTOS_PROC_SPAWN pid=32 name=tt_monitor
+[TTOS][INFO] TTOS_APP_OPEN id=monitor pid=32
+[TTOS][INFO] TTOS_PROC_SYSGRANT pid=33 app=tt_files caps=0x66e
+[TTOS][INFO] TTOS_PROC_SPAWN pid=33 name=tt_files
+[TTOS][INFO] TTOS_APP_OPEN id=files pid=33
+[TTOS][INFO] TTOS_APP_WINDOW id=monitor pid=32 win=18
+[TTOS][INFO] TTOS_APP_WINDOW id=files pid=33 win=19
+[TTOS][USER] [pid 32] [tt_monitor] ready
+[TTOS][USER] [pid 33] [tt_files] ready path=/share
+[TTOS][USER] [pid 1] [selftest] 47 ring3_apps ok monitor=32 files=33
+[TTOS][INFO] TTOS_HANDOFF app=ai kind=4 from=1
+[TTOS][INFO] TTOS_PROC_SYSGRANT pid=34 app=tt_ai caps=0x64e
+[TTOS][INFO] TTOS_PROC_SPAWN pid=34 name=tt_ai
+[TTOS][INFO] TTOS_APP_OPEN id=ai pid=34
+[TTOS][INFO] TTOS_APP_WINDOW id=ai pid=34 win=20
+[TTOS][USER] [pid 34] [tt_ai] ready
+[TTOS][RUST] TTOS_AI_LOCAL done id=6 pieces=60 bytes=164 ms=145
+[TTOS][USER] [pid 34] [tt_ai] answer route=local chunks=9 bytes=164 fnv=1f7c8488
+[TTOS][USER] [pid 1] [selftest] 53 tt_ai_stream ok ai=34
+[TTOS][INFO] TTOS_PROC_SYSGRANT pid=35 app=tt_settings caps=0x442
+[TTOS][INFO] TTOS_PROC_SPAWN pid=35 name=tt_settings
+[TTOS][INFO] TTOS_APP_OPEN id=settings pid=35
+[TTOS][INFO] TTOS_APP_WINDOW id=settings pid=35 win=21
+[TTOS][USER] [pid 35] [tt_settings] ready tab=Darstellung
+[TTOS][INFO] TTOS_HANDOFF app=settings kind=3 from=1
+[TTOS][USER] [pid 35] [tt_settings] tab=KI
+[TTOS][USER] [pid 1] [selftest] 55 tt_settings ok settings=35
+[TTOS][INFO] TTOS_PROC_SYSGRANT pid=36 app=tt_code caps=0x24e
+[TTOS][INFO] TTOS_PROC_SPAWN pid=36 name=tt_code
+[TTOS][INFO] TTOS_APP_OPEN id=code pid=36
+[TTOS][INFO] TTOS_APP_WINDOW id=code pid=36 win=22
+[TTOS][USER] [pid 36] [tt_code] ready path=/tmp/m7c_run.py
+[TTOS][USER] [pid 36] [tt_code] saved path=/tmp/m7c_run.py bytes=70
+[TTOS][USER] [pid 36] [tt_code] run path=/tmp/m7c_run.py
+[TTOS][INFO] TTOS_APP_OPEN id=term
+[TTOS][INFO] TTOS_PROC_SPAWN pid=37 name=python
+[TTOS][INFO] TTOS_PROMPT_OPEN id=6 pid=37 app=python cap=fs_read
+[TTOS][INFO] TTOS_PROMPT pid=37 cap=fs_read result=allow
+[TTOS][USER] [pid 37] [m7c] run ok
+[TTOS][INFO] TTOS_PROC_EXIT pid=37 code=0
+[TTOS][USER] [pid 1] [selftest] 54 tt_code ok code=36
+[TTOS][USER] [pid 1] [selftest] 48 vault_popup skip
+[TTOS][USER] [pid 1] [selftest] 56 vault_passwd skip
 [TTOS][INFO] TTOS_PROC_EXIT pid=1 code=0
 [TTOS][ OK ] TTOS_USER_OK
+[TTOS][INFO] Selftest finished (exit code 0).
+[TTOS][RUST] TTOS_AI_ROUTE route=local source=user persist=1
+[TTOS][ OK ] TTOS_SBDB_SAVE ok grants=2 rules=1 netcfg=0 bytes=808
+[TTOS][RUST] TTOS_VAULT setup
+[TTOS][RUST] TTOS_VAULT lock
+[TTOS][RUST] TTOS_VAULT unlock=fail
+[TTOS][RUST] TTOS_VAULT unlock=ok
+[TTOS][RUST] TTOS_VAULT lock
+[TTOS][ OK ] TTOS_VAULT_TEST phase=1 ok
+[TTOS][ OK ] TTOS_SHUTDOWN action=poweroff reason=selftest mode=stealth
+[TTOS][INFO] TTOS_WM_PERF frames=118 fps=5 avg_us=6650 max_us=22439
+[TTOS][INFO] TTOS_APP_EXIT id=code pid=36
+[TTOS][INFO] TTOS_PROC_EXIT pid=36 code=-9
+[TTOS][INFO] TTOS_APP_EXIT id=settings pid=35
+[TTOS][INFO] TTOS_PROC_EXIT pid=35 code=-9
+[TTOS][INFO] TTOS_APP_EXIT id=ai pid=34
+[TTOS][INFO] TTOS_PROC_EXIT pid=34 code=-9
+[TTOS][INFO] TTOS_APP_EXIT id=files pid=33
+[TTOS][INFO] TTOS_PROC_EXIT pid=33 code=-9
+[TTOS][INFO] TTOS_APP_EXIT id=monitor pid=32
+[TTOS][INFO] TTOS_PROC_EXIT pid=32 code=-9
+[TTOS][INFO] TTOS_PROC_EXIT pid=31 code=-9
+[TTOS][RUST] TTOS_NET_KILLSWITCH on=1 by=0
+[TTOS][RUST] TTOS_RUST_WIPE ok
+[TTOS][ OK ] TTOS_ZERO_TRACE ok free_frames=125446 heap_free=1047856 ramdisk=1
+[TTOS][ OK ] TTOS_POWEROFF method=acpi slp_typ=0

@@ -1,0 +1,4 @@
+name=tt_ai
+caps=gui,fs_read,fs_write,clipboard,sysinfo,net,ai,sys_admin
+system=1
+description=TT-AI

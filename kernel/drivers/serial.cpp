@@ -224,6 +224,23 @@ uint64_t Serial::com2_rx_dropped() {
     return g_rx_dropped;
 }
 
+void Serial::wipe_com2() {
+    if (g_com2_present) {
+        com2_out(UART_IER, 0x00);   // no further RX/TX interrupts
+    }
+    volatile uint8_t* rx = g_com2_rx;
+    volatile uint8_t* tx = g_com2_tx;
+    for (uint32_t i = 0; i < COM2_RING_SIZE; ++i) {
+        rx[i] = 0;
+        tx[i] = 0;
+    }
+    g_rx_head = 0;
+    g_rx_tail = 0;
+    g_tx_head = 0;
+    g_tx_tail = 0;
+    compiler_barrier();
+}
+
 bool Serial::init() {
     outb(COM1_PORT + 1, 0x00); // Disable interrupts
     outb(COM1_PORT + 3, 0x80); // Enable DLAB (set baud rate divisor)

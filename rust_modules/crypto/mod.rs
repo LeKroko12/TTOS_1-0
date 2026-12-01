@@ -1062,3 +1062,14 @@ pub extern "C" fn ttcrypto_selftest() -> bool {
     klog::log_str("TTOS_CRYPTO_OK sha256=ok blake3=ok chacha20=ok");
     true
 }
+
+/// Zero-trace wipe of the shared DRBG state and selftest scratch buffer (spec rev 7 §8.11).
+pub fn wipe() {
+    let drbg = unsafe { SHARED_DRBG.get_mut() };
+    zero_bytes(&mut drbg.key);
+    unsafe {
+        core::ptr::write_volatile(&mut drbg.counter, 0);
+    }
+    let buf = unsafe { SELFTEST_B3_BUF.get_mut() };
+    zero_bytes(buf);
+}

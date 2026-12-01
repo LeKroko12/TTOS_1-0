@@ -29,6 +29,11 @@ public:
     static uint64_t used_bytes();
     static uint64_t free_bytes();
     static uint64_t zeroed_pages_count();
+    // Zero-trace shutdown (spec rev 7 §5.1): zero-fills every frame that is
+    // free in the bitmap (HHDM, rep stosq) and returns their number. Frames
+    // that were never USABLE (bootloader-reclaimable, kernel, modules, ACPI)
+    // are never free and stay untouched.
+    static uint64_t wipe_free();
 
 private:
     static void set_frame(uint64_t frame);

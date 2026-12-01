@@ -1,0 +1,4 @@
+name=tt_settings
+caps=gui,sysinfo,vault,ai,sys_admin
+system=1
+description=TT-Settings

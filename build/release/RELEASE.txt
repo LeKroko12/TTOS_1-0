@@ -1,0 +1,10 @@
+TTOS 1.0.0
+kind=release
+spec=10
+build_time=2026-11-30T20:51:58Z
+git=eecf10c
+size ttos-1.0-release.iso=12128256
+size ttos.elf=4282376
+size initrd.tar=3020800
+model stories260K params=260K sha256=b0a507e7ad0f626624f17112325e66691f9076d622e1d3274d103d00299f2696 license=MIT
+engine llama2.c 350e04fe35433e6d2941dce5a1f53308f87058eb license=MIT

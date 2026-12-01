@@ -3,7 +3,9 @@
 #include "fs/vfs.hpp"
 #include "gui/wm.hpp"
 #include "mm/heap.hpp"
+#include "ttos/abi/ai.h"
 #include "ttos/abi/kernel_rust.h"
+#include "ttos/abi/sys.h"
 #include "ttos/abi/types.h"
 
 namespace ttos::apps {
@@ -16,6 +18,35 @@ using ttos::gui::Wm;
 
 constexpr size_t HOME_SCAN_NODE_LIMIT = 200;
 constexpr size_t DIR_LIST_CAP         = 64;
+
+struct InlineAnswerState {
+    AnswerState state;
+    int32_t     req_id;
+    size_t      read_off;
+    size_t      buf_len;
+    size_t      chunks;
+    bool        truncated;
+    char        question[256];
+    char        buf[4096];
+};
+
+InlineAnswerState g_answer{};
+ttos_desk_handoff_t g_launcher_handoff{};
+
+const char* error_text_for_submit(int32_t err) {
+    switch (err) {
+        case TTOS_ERR_AGAIN:   return "KI belegt, bitte gleich nochmal";
+        case TTOS_ERR_NOENT:   return "Lokale Engine nicht verfuegbar.";
+        case TTOS_ERR_NETDOWN: return "Host-Bridge nicht verbunden.";
+        case TTOS_ERR_PERM:    return "Host-Route gesperrt (Einstellung: lokal).";
+        default:               return Vfs::strerror(err);
+    }
+}
+
+void reset_answer_state() {
+    util::mem_zero(&g_answer, sizeof(g_answer));
+    g_answer.state = AnswerState::IDLE;
+}
 
 void init_result(LaunchResult& r, LaunchKind kind, const char* title, const char* subtitle, const char* target) {
     util::mem_zero(&r, sizeof(r));
@@ -72,6 +103,30 @@ void match_apps(const char* q, LaunchResult* out, size_t limit, size_t& count) {
         if (util::str_contains_ci(app->id, q) || util::str_contains_ci(app->title, q)) {
             init_result(out[count++], LaunchKind::APP, app->title, "Built-in App", app->id);
         }
+    }
+}
+
+constexpr const char* TARGET_POWEROFF = "__poweroff";
+constexpr const char* TARGET_REBOOT   = "__reboot";
+
+void match_power_actions(const char* q, LaunchResult* out, size_t limit, size_t& count) {
+    if (!q || q[0] == '\0' || count >= limit) {
+        return;
+    }
+    size_t qlen = util::str_len(q);
+    bool hit_poweroff = util::str_starts_with_ci(q, "herunter") ||
+                        util::str_starts_with_ci(q, "shutdown") ||
+                        (qlen >= 3 && (util::str_starts_with_ci("herunterfahren", q) ||
+                                       util::str_starts_with_ci("shutdown", q)));
+    bool hit_reboot   = util::str_starts_with_ci(q, "neustart") ||
+                        util::str_starts_with_ci(q, "reboot") ||
+                        (qlen >= 3 && (util::str_starts_with_ci("neustart", q) ||
+                                       util::str_starts_with_ci("reboot", q)));
+    if (hit_poweroff && count < limit) {
+        init_result(out[count++], LaunchKind::APP, "Herunterfahren", "System ausschalten", TARGET_POWEROFF);
+    }
+    if (hit_reboot && count < limit) {
+        init_result(out[count++], LaunchKind::APP, "Neustart", "System neu starten", TARGET_REBOOT);
     }
 }
 
@@ -220,24 +275,14 @@ size_t launcher_query(const char* query, LaunchResult* out, size_t max) {
         }
     } else {
         match_apps(q, out, limit, count);
+        match_power_actions(q, out, limit, count);
         match_bin_programs(q, out, limit, count);
         match_home_files(q, out, limit, count);
     }
 
     if (count < max) {
         char subtitle[64];
-        if (ttai_state() == TTAI_STATE_CONNECTED) {
-            uint8_t model[49]{};
-            size_t mlen = ttai_model(model, sizeof(model) - 1);
-            if (mlen >= sizeof(model)) {
-                mlen = sizeof(model) - 1;
-            }
-            model[mlen] = '\0';
-            size_t sp = util::str_copy(subtitle, sizeof(subtitle), "Host-KI: ");
-            util::str_append(subtitle, sp, sizeof(subtitle), reinterpret_cast<const char*>(model));
-        } else {
-            util::str_copy(subtitle, sizeof(subtitle), "Offline-Assistent");
-        }
+        launcher_answer_status(subtitle, sizeof(subtitle));
         init_result(out[count++], LaunchKind::ASSISTANT, "TT-AI fragen", subtitle, ai_query);
     }
 
@@ -247,7 +292,13 @@ size_t launcher_query(const char* query, LaunchResult* out, size_t max) {
 void launcher_activate(const LaunchResult& result) {
     switch (result.kind) {
         case LaunchKind::APP:
-            Wm::launch(result.target, nullptr);
+            if (util::str_eq(result.target, TARGET_POWEROFF)) {
+                Wm::show_power_dialog(false);
+            } else if (util::str_eq(result.target, TARGET_REBOOT)) {
+                Wm::show_power_dialog(true);
+            } else {
+                Wm::launch(result.target, nullptr);
+            }
             break;
         case LaunchKind::FILE:
             Wm::open_path(result.target);
@@ -259,11 +310,261 @@ void launcher_activate(const LaunchResult& result) {
             util::enqueue_term_command(result.target);
             Wm::launch("term", nullptr);
             break;
-        case LaunchKind::ASSISTANT:
-            util::enqueue_ai_query(result.target);
-            Wm::launch("ai", nullptr);
+        case LaunchKind::ASSISTANT: {
+            size_t tlen = util::str_len(result.target);
+            if (tlen == 0) {
+                Wm::launch("ai", nullptr);
+            } else {
+                if (tlen > TTOS_AI_PROMPT_MAX) {
+                    tlen = TTOS_AI_PROMPT_MAX;
+                }
+                util::mem_zero(&g_launcher_handoff, sizeof(g_launcher_handoff));
+                util::str_copy(g_launcher_handoff.app_id, sizeof(g_launcher_handoff.app_id), "ai");
+                g_launcher_handoff.kind     = TTOS_HANDOFF_AI_QUERY;
+                g_launcher_handoff.flags    = 0;
+                g_launcher_handoff.text_len = static_cast<uint32_t>(tlen);
+                g_launcher_handoff.split    = 0;
+                util::mem_copy(g_launcher_handoff.text, result.target, tlen);
+                Wm::handoff(0, g_launcher_handoff);
+                util::secure_zero(&g_launcher_handoff, sizeof(g_launcher_handoff));
+            }
             break;
+        }
     }
+}
+
+bool launcher_answer_start(const char* text) {
+    if (!text) {
+        return false;
+    }
+    const char* p = text;
+    while (*p != '\0' && util::is_space(*p)) {
+        ++p;
+    }
+    if (*p == '?') {
+        ++p;
+        while (*p != '\0' && util::is_space(*p)) {
+            ++p;
+        }
+    }
+    char trimmed[256];
+    size_t qlen = util::str_copy(trimmed, sizeof(trimmed), p);
+    while (qlen > 0 && util::is_space(trimmed[qlen - 1])) {
+        trimmed[--qlen] = '\0';
+    }
+    if (qlen == 0 || util::is_ai_system_command(trimmed)) {
+        return false;
+    }
+
+    launcher_answer_cancel();
+    util::str_copy(g_answer.question, sizeof(g_answer.question), trimmed);
+
+    ttos_ai_params_t params{};
+    params.route             = TTOS_AI_ROUTE_DEFAULT;
+    params.max_tokens        = 0;
+    params.temperature_milli = TTOS_AI_TEMP_DEFAULT;
+    params.top_p_milli       = 0;
+    params.seed              = 0;
+    params.model[0]          = '\0';
+
+    int32_t id = ttai_submit_ex(0, &params, reinterpret_cast<const uint8_t*>(trimmed), qlen);
+    if (id > 0) {
+        g_answer.state     = AnswerState::RUNNING;
+        g_answer.req_id    = id;
+        g_answer.read_off  = 0;
+        g_answer.buf_len   = 0;
+        g_answer.chunks    = 0;
+        g_answer.truncated = false;
+        g_answer.buf[0]    = '\0';
+    } else {
+        g_answer.state    = AnswerState::ERROR;
+        g_answer.req_id   = 0;
+        g_answer.read_off = 0;
+        g_answer.buf_len  = util::str_copy(g_answer.buf, sizeof(g_answer.buf), error_text_for_submit(id));
+    }
+    return true;
+}
+
+AnswerState launcher_answer_poll(char* out, size_t cap) {
+    if (g_answer.state == AnswerState::RUNNING && g_answer.req_id > 0) {
+        if (!g_answer.truncated) {
+            while (g_answer.buf_len < sizeof(g_answer.buf) - 1) {
+                uint8_t chunk[512];
+                size_t avail = (sizeof(g_answer.buf) - 1) - g_answer.buf_len;
+                size_t to_read = (avail < sizeof(chunk)) ? avail : sizeof(chunk);
+                int32_t status = TTAI_REQ_RUNNING;
+                int64_t n = ttai_read(g_answer.req_id, g_answer.read_off, chunk, to_read, &status);
+                if (n < 0) {
+                    g_answer.state   = AnswerState::ERROR;
+                    g_answer.req_id  = 0;
+                    g_answer.buf_len = util::str_copy(g_answer.buf, sizeof(g_answer.buf),
+                                                      Vfs::strerror(static_cast<int>(n)));
+                    break;
+                }
+                if (n > 0) {
+                    size_t un = static_cast<size_t>(n);
+                    size_t take = (status == TTAI_REQ_RUNNING)
+                        ? util::utf8_complete_prefix_len(chunk, un)
+                        : un;
+                    if (take > 0) {
+                        util::mem_copy(g_answer.buf + g_answer.buf_len, chunk, take);
+                        g_answer.buf_len += take;
+                        g_answer.buf[g_answer.buf_len] = '\0';
+                        g_answer.read_off += take;
+                        ++g_answer.chunks;
+                    }
+                    if (take == 0 && status == TTAI_REQ_RUNNING) {
+                        break;
+                    }
+                    if (g_answer.buf_len >= sizeof(g_answer.buf) - 1) {
+                        uint8_t dummy = 0;
+                        int32_t st2 = TTAI_REQ_RUNNING;
+                        int64_t more = ttai_read(g_answer.req_id, g_answer.read_off, &dummy, 1, &st2);
+                        if (more > 0 || st2 == TTAI_REQ_RUNNING) {
+                            g_answer.truncated = true;
+                        }
+                        status = st2;
+                    }
+                }
+                if (status == TTAI_REQ_ERROR) {
+                    uint8_t err_buf[256];
+                    int32_t st2 = TTAI_REQ_ERROR;
+                    int64_t en = ttai_read(g_answer.req_id, 0, err_buf, sizeof(err_buf) - 1, &st2);
+                    g_answer.state  = AnswerState::ERROR;
+                    g_answer.req_id = 0;
+                    if (en > 0) {
+                        err_buf[en] = '\0';
+                        g_answer.buf_len = util::str_copy(g_answer.buf, sizeof(g_answer.buf),
+                                                          reinterpret_cast<const char*>(err_buf));
+                    } else {
+                        g_answer.buf_len = util::str_copy(g_answer.buf, sizeof(g_answer.buf),
+                                                          "Fehler bei KI-Anfrage.");
+                    }
+                    break;
+                }
+                if (status == TTAI_REQ_DONE &&
+                    (n == 0 || g_answer.truncated || g_answer.buf_len >= sizeof(g_answer.buf) - 1)) {
+                    g_answer.state  = AnswerState::DONE;
+                    g_answer.req_id = 0;
+                    break;
+                }
+                if (n == 0) {
+                    break;
+                }
+            }
+        } else {
+            uint8_t dummy = 0;
+            int32_t status = TTAI_REQ_RUNNING;
+            int64_t rc = ttai_read(g_answer.req_id, g_answer.read_off, &dummy, 0, &status);
+            if (rc < 0) {
+                g_answer.state   = AnswerState::ERROR;
+                g_answer.req_id  = 0;
+                g_answer.buf_len = util::str_copy(g_answer.buf, sizeof(g_answer.buf),
+                                                  Vfs::strerror(static_cast<int>(rc)));
+            } else if (status == TTAI_REQ_DONE) {
+                g_answer.state  = AnswerState::DONE;
+                g_answer.req_id = 0;
+            } else if (status == TTAI_REQ_ERROR) {
+                uint8_t err_buf[256];
+                int32_t st2 = TTAI_REQ_ERROR;
+                int64_t en = ttai_read(g_answer.req_id, 0, err_buf, sizeof(err_buf) - 1, &st2);
+                g_answer.state  = AnswerState::ERROR;
+                g_answer.req_id = 0;
+                if (en > 0) {
+                    err_buf[en] = '\0';
+                    g_answer.buf_len = util::str_copy(g_answer.buf, sizeof(g_answer.buf),
+                                                      reinterpret_cast<const char*>(err_buf));
+                } else {
+                    g_answer.buf_len = util::str_copy(g_answer.buf, sizeof(g_answer.buf),
+                                                      "Fehler bei KI-Anfrage.");
+                }
+            }
+        }
+    }
+
+    if (out && cap > 0) {
+        if (g_answer.state == AnswerState::IDLE) {
+            out[0] = '\0';
+        } else {
+            size_t fit = util::utf8_fit_len(g_answer.buf, g_answer.buf_len, cap - 1);
+            util::mem_copy(out, g_answer.buf, fit);
+            out[fit] = '\0';
+        }
+    }
+    return g_answer.state;
+}
+
+size_t launcher_answer_status(char* out, size_t cap) {
+    if (!out || cap == 0) {
+        return 0;
+    }
+    ttos_ai_info_t info{};
+    ttai_get_info(&info);
+    if (info.route == TTOS_AI_ROUTE_LOCAL && info.local_state != TTOS_AI_LOCAL_NONE) {
+        char model[TTOS_AI_MODEL_NAME_MAX];
+        if (info.local_model[0] != '\0') {
+            util::str_copy(model, sizeof(model), info.local_model);
+        } else if (!util::resolve_default_model_name(model, sizeof(model))) {
+            util::str_copy(model, sizeof(model), "lokal");
+        }
+        size_t p = util::str_copy(out, cap, "Lokal: ");
+        return util::str_append(out, p, cap, model);
+    }
+    if (info.route == TTOS_AI_ROUTE_HOST && info.host_state == TTAI_STATE_CONNECTED) {
+        size_t p = util::str_copy(out, cap, "Host-KI: ");
+        return util::str_append(out, p, cap, info.host_model);
+    }
+    return util::str_copy(out, cap, "Offline-Assistent");
+}
+
+void launcher_answer_cancel() {
+    if (g_answer.state == AnswerState::RUNNING && g_answer.req_id > 0) {
+        ttai_cancel(g_answer.req_id);
+    }
+    reset_answer_state();
+}
+
+void launcher_answer_to_ai() {
+    if (g_answer.state != AnswerState::IDLE && g_answer.question[0] != '\0') {
+        bool is_done = (g_answer.state == AnswerState::DONE);
+        if (g_answer.state == AnswerState::RUNNING && g_answer.req_id > 0) {
+            ttai_cancel(g_answer.req_id);
+        }
+        size_t q_len = util::str_len(g_answer.question);
+        if (q_len > 255) {
+            q_len = 255;
+        }
+        size_t max_a = (TTOS_HANDOFF_TEXT_MAX > q_len) ? (TTOS_HANDOFF_TEXT_MAX - q_len) : 0;
+        size_t a_len = (g_answer.buf_len < max_a) ? g_answer.buf_len : max_a;
+
+        util::mem_zero(&g_launcher_handoff, sizeof(g_launcher_handoff));
+        util::str_copy(g_launcher_handoff.app_id, sizeof(g_launcher_handoff.app_id), "ai");
+        if (a_len == 0 && !is_done) {
+            g_launcher_handoff.kind     = TTOS_HANDOFF_AI_QUERY;
+            g_launcher_handoff.flags    = 0;
+            g_launcher_handoff.text_len = static_cast<uint32_t>(q_len);
+            g_launcher_handoff.split    = 0;
+            util::mem_copy(g_launcher_handoff.text, g_answer.question, q_len);
+        } else {
+            if (a_len == 0) {
+                g_launcher_handoff.text[q_len] = ' ';
+                a_len = 1;
+            } else {
+                util::mem_copy(g_launcher_handoff.text + q_len, g_answer.buf, a_len);
+            }
+            util::mem_copy(g_launcher_handoff.text, g_answer.question, q_len);
+            g_launcher_handoff.kind     = TTOS_HANDOFF_AI_ANSWER;
+            g_launcher_handoff.flags    = is_done ? TTOS_HANDOFF_F_COMPLETE : 0;
+            g_launcher_handoff.text_len = static_cast<uint32_t>(q_len + a_len);
+            g_launcher_handoff.split    = static_cast<uint32_t>(q_len);
+        }
+        Wm::handoff(0, g_launcher_handoff);
+        util::secure_zero(&g_launcher_handoff, sizeof(g_launcher_handoff));
+        reset_answer_state();
+        return;
+    }
+    reset_answer_state();
+    Wm::launch("ai", nullptr);
 }
 
 } // namespace ttos::apps

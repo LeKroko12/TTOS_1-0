@@ -21,6 +21,9 @@ public:
     static size_t used_bytes();
     static size_t free_bytes();
     static size_t alloc_count();
+    // Zero-trace shutdown (spec rev 7 §5.1): zero-fills the payload of every
+    // free heap block and returns the number of bytes cleared.
+    static size_t wipe_free();
 
 private:
     struct alignas(16) BlockHeader {

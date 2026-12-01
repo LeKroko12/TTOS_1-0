@@ -53,19 +53,25 @@ struct SurfaceSlot {
 // Restart context of a blocked (restartable) syscall, spec §4.3 E7.
 // Rev 6: `net_started` marks syscalls with a "first call" (NET_RESOLVE,
 // NET_PING, AI_ASK) whose operation is already running; `ai_req_id` is the
-// bridge request id of a running AI_ASK (cancelled on timeout and in E8).
+// bridge request id of a running AI_ASK (cancelled on timeout and in E8),
+// `ai_route` its route (spec rev 8 §4.6). Rev 9: `vault_mode` marks a pending
+// vault popup (spec rev 9 §4.14, E18).
 struct RestartCtx {
     bool     valid;
     bool     net_started;
     uint8_t  _pad[2];
     int32_t  prompt_id;           // > 0 while a permission prompt is open
     int32_t  ai_req_id;           // > 0 while AI_ASK owns a bridge request
-    uint32_t _pad2;
+    uint32_t ai_route;            // AI_ASK: route of ai_req_id (TTOS_AI_ROUTE_LOCAL/HOST)
     uint64_t nr;
     uint64_t rip;                 // address of the `int 0x80` instruction
     uint64_t start_ms;            // first entry
     uint64_t deadline_ms;         // 0 = none
     uint64_t prompt_cap;
+    // Rev 9 §4.14: != 0 while prompt_id names a kernel vault popup
+    // (sys::VAULT_MODE_ACCESS / _UNLOCK / _SETUP) instead of a sandbox prompt.
+    uint32_t vault_mode;
+    uint32_t _pad2;
 };
 
 constexpr size_t MAX_SURFACES  = 4;
@@ -93,7 +99,18 @@ struct Task {
     uint64_t slice_start;                   // ms when the current time slice began
     int64_t  exit_code;
     uint64_t exit_ms;
-    uint64_t mmap_used;                     // bytes handed out by MMAP_ANON
+    uint64_t mmap_used;                     // bytes handed out by MMAP_ANON and MAP_FILE
+    uint32_t map_file_count;                // MAP_FILE mappings (spec rev 8 §4.8, max 16)
+
+    // Open AI_STREAM of this process (spec rev 8 §4.9); id 0 = none.
+    int32_t  ai_stream_id;
+    uint32_t ai_stream_route;               // TTOS_AI_ROUTE_LOCAL / _HOST
+    uint64_t ai_stream_off;                 // answer bytes already returned by READ
+
+    // DESKTOP NOTIFY rate limit (spec rev 9 §4.13: max 4 toasts per second).
+    uint64_t notify_window_ms;              // start of the current 1 s window
+    uint32_t notify_count;                  // toasts shown in that window
+    uint32_t _pad_notify;
 
     RestartCtx  restart;
     FdEntry     fds[TTOS_FD_MAX];           // 0..2 unused (console / serial)
@@ -110,6 +127,7 @@ Task* kernel_task();
 Task* task_by_pid(uint32_t pid);
 Task* task_at(size_t slot);                 // slot 0 = pid 0, may return nullptr
 size_t live_count();                        // non-zombie processes incl. pid 0
+bool  shutting_down();                      // proc::shutdown_all() has run (E14.3)
 
 // E8 teardown. Safe for the current task (syscall / fault path) and for any
 // other task (called from pid 0).

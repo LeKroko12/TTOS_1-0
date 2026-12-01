@@ -596,12 +596,262 @@ inline size_t utf8_to_ascii(const char* src, size_t src_len, char* dst, size_t c
     return out;
 }
 
-// Spotlight -> TT-Term / TT-AI and TT-AI -> TT-Sec internal handoff queues (no global constructors).
+inline size_t sanitize_utf8_display(const char* src, size_t src_len, char* dst, size_t cap) {
+    if (!dst || cap == 0) {
+        return 0;
+    }
+    if (!src) {
+        dst[0] = '\0';
+        return 0;
+    }
+    size_t i = 0;
+    size_t out = 0;
+    while (i < src_len && out + 1 < cap) {
+        uint8_t b0 = static_cast<uint8_t>(src[i]);
+        if (b0 < 0x80U) {
+            if (b0 == '\n' || (b0 >= 0x20U && b0 <= 0x7EU)) {
+                dst[out++] = static_cast<char>(b0);
+            }
+            ++i;
+            continue;
+        }
+        size_t seq_len = 1;
+        if ((b0 & 0xE0U) == 0xC0U && i + 1 < src_len &&
+            (static_cast<uint8_t>(src[i + 1]) & 0xC0U) == 0x80U) {
+            seq_len = 2;
+        } else if ((b0 & 0xF0U) == 0xE0U && i + 2 < src_len &&
+                   (static_cast<uint8_t>(src[i + 1]) & 0xC0U) == 0x80U &&
+                   (static_cast<uint8_t>(src[i + 2]) & 0xC0U) == 0x80U) {
+            seq_len = 3;
+        } else if ((b0 & 0xF8U) == 0xF0U && i + 3 < src_len &&
+                   (static_cast<uint8_t>(src[i + 1]) & 0xC0U) == 0x80U &&
+                   (static_cast<uint8_t>(src[i + 2]) & 0xC0U) == 0x80U &&
+                   (static_cast<uint8_t>(src[i + 3]) & 0xC0U) == 0x80U) {
+            seq_len = 4;
+        }
+        if (out + seq_len >= cap) {
+            break;
+        }
+        for (size_t k = 0; k < seq_len; ++k) {
+            dst[out++] = src[i + k];
+        }
+        i += seq_len;
+    }
+    dst[out] = '\0';
+    return out;
+}
+
+inline size_t utf8_advance_cols(const char* s, size_t byte_len, size_t max_cols) {
+    if (!s || byte_len == 0 || max_cols == 0) {
+        return 0;
+    }
+    size_t i = 0;
+    size_t cols = 0;
+    while (i < byte_len && cols < max_cols) {
+        uint8_t b0 = static_cast<uint8_t>(s[i]);
+        size_t adv = 1;
+        if (b0 >= 0x80U) {
+            if ((b0 & 0xE0U) == 0xC0U && i + 1 < byte_len &&
+                (static_cast<uint8_t>(s[i + 1]) & 0xC0U) == 0x80U) {
+                adv = 2;
+            } else if ((b0 & 0xF0U) == 0xE0U && i + 2 < byte_len &&
+                       (static_cast<uint8_t>(s[i + 1]) & 0xC0U) == 0x80U &&
+                       (static_cast<uint8_t>(s[i + 2]) & 0xC0U) == 0x80U) {
+                adv = 3;
+            } else if ((b0 & 0xF8U) == 0xF0U && i + 3 < byte_len &&
+                       (static_cast<uint8_t>(s[i + 1]) & 0xC0U) == 0x80U &&
+                       (static_cast<uint8_t>(s[i + 2]) & 0xC0U) == 0x80U &&
+                       (static_cast<uint8_t>(s[i + 3]) & 0xC0U) == 0x80U) {
+                adv = 4;
+            }
+        }
+        i += adv;
+        ++cols;
+    }
+    return i;
+}
+
+inline size_t utf8_count_cols(const char* s, size_t byte_len) {
+    if (!s || byte_len == 0) {
+        return 0;
+    }
+    size_t i = 0;
+    size_t cols = 0;
+    while (i < byte_len) {
+        uint8_t b0 = static_cast<uint8_t>(s[i]);
+        size_t adv = 1;
+        if (b0 >= 0x80U) {
+            if ((b0 & 0xE0U) == 0xC0U && i + 1 < byte_len &&
+                (static_cast<uint8_t>(s[i + 1]) & 0xC0U) == 0x80U) {
+                adv = 2;
+            } else if ((b0 & 0xF0U) == 0xE0U && i + 2 < byte_len &&
+                       (static_cast<uint8_t>(s[i + 1]) & 0xC0U) == 0x80U &&
+                       (static_cast<uint8_t>(s[i + 2]) & 0xC0U) == 0x80U) {
+                adv = 3;
+            } else if ((b0 & 0xF8U) == 0xF0U && i + 3 < byte_len &&
+                       (static_cast<uint8_t>(s[i + 1]) & 0xC0U) == 0x80U &&
+                       (static_cast<uint8_t>(s[i + 2]) & 0xC0U) == 0x80U &&
+                       (static_cast<uint8_t>(s[i + 3]) & 0xC0U) == 0x80U) {
+                adv = 4;
+            }
+        }
+        i += adv;
+        ++cols;
+    }
+    return cols;
+}
+
+// Length of the longest prefix of data[0..len) that ends on a complete UTF-8
+// code point (or invalid single byte), never splitting a valid incomplete tail.
+inline size_t utf8_complete_prefix_len(const uint8_t* data, size_t len) {
+    if (!data || len == 0) {
+        return 0;
+    }
+    size_t i = 0;
+    while (i < len) {
+        uint8_t b0 = data[i];
+        if (b0 < 0x80U) {
+            ++i;
+            continue;
+        }
+        size_t need = 0;
+        if ((b0 & 0xE0U) == 0xC0U) {
+            need = 2;
+        } else if ((b0 & 0xF0U) == 0xE0U) {
+            need = 3;
+        } else if ((b0 & 0xF8U) == 0xF0U) {
+            need = 4;
+        } else {
+            ++i;
+            continue;
+        }
+        size_t avail = len - i;
+        if (avail < need) {
+            bool valid_so_far = true;
+            for (size_t k = 1; k < avail; ++k) {
+                if ((data[i + k] & 0xC0U) != 0x80U) {
+                    valid_so_far = false;
+                    break;
+                }
+            }
+            if (valid_so_far) {
+                return i;
+            }
+            ++i;
+            continue;
+        }
+        bool valid = true;
+        for (size_t k = 1; k < need; ++k) {
+            if ((data[i + k] & 0xC0U) != 0x80U) {
+                valid = false;
+                break;
+            }
+        }
+        i += valid ? need : 1;
+    }
+    return i;
+}
+
+// Largest prefix length <= min(src_len, max_bytes) ending on a UTF-8 codepoint boundary.
+inline size_t utf8_fit_len(const char* src, size_t src_len, size_t max_bytes) {
+    if (!src || src_len == 0 || max_bytes == 0) {
+        return 0;
+    }
+    size_t limit = (src_len < max_bytes) ? src_len : max_bytes;
+    size_t i = 0;
+    while (i < limit) {
+        uint8_t b0 = static_cast<uint8_t>(src[i]);
+        size_t seq = 1;
+        if (b0 < 0x80U) {
+            seq = 1;
+        } else if ((b0 & 0xE0U) == 0xC0U && i + 1 < src_len &&
+                   (static_cast<uint8_t>(src[i + 1]) & 0xC0U) == 0x80U) {
+            seq = 2;
+        } else if ((b0 & 0xF0U) == 0xE0U && i + 2 < src_len &&
+                   (static_cast<uint8_t>(src[i + 1]) & 0xC0U) == 0x80U &&
+                   (static_cast<uint8_t>(src[i + 2]) & 0xC0U) == 0x80U) {
+            seq = 3;
+        } else if ((b0 & 0xF8U) == 0xF0U && i + 3 < src_len &&
+                   (static_cast<uint8_t>(src[i + 1]) & 0xC0U) == 0x80U &&
+                   (static_cast<uint8_t>(src[i + 2]) & 0xC0U) == 0x80U &&
+                   (static_cast<uint8_t>(src[i + 3]) & 0xC0U) == 0x80U) {
+            seq = 4;
+        }
+        if (i + seq > limit) {
+            break;
+        }
+        i += seq;
+    }
+    return i;
+}
+
+inline bool is_ai_system_command(const char* trimmed) {
+    if (!trimmed || trimmed[0] == '\0') {
+        return false;
+    }
+    if (str_eq_ci(trimmed, "hilfe") || str_eq_ci(trimmed, "help") || str_eq_ci(trimmed, "?") ||
+        str_eq_ci(trimmed, "dunkel") || str_eq_ci(trimmed, "dark") || str_eq_ci(trimmed, "dark mode") ||
+        str_eq_ci(trimmed, "hell") || str_eq_ci(trimmed, "light") || str_eq_ci(trimmed, "light mode") ||
+        str_eq_ci(trimmed, "netz aus") || str_eq_ci(trimmed, "kill-switch") || str_eq_ci(trimmed, "offline") ||
+        str_eq_ci(trimmed, "netz an") ||
+        str_eq_ci(trimmed, "netz status") || str_eq_ci(trimmed, "ip") ||
+        str_eq_ci(trimmed, "zeige prozesse") || str_eq_ci(trimmed, "prozesse") || str_eq_ci(trimmed, "ps")) {
+        return true;
+    }
+    if (str_starts_with_ci(trimmed, "scanne ") ||
+        str_starts_with_ci(trimmed, "ping ") ||
+        str_starts_with_ci(trimmed, "oeffne ") || str_starts_with_ci(trimmed, "open ") ||
+        str_starts_with_ci(trimmed, "starte ") || str_starts_with_ci(trimmed, "run ") ||
+        str_starts_with_ci(trimmed, "suche ") || str_starts_with_ci(trimmed, "find ")) {
+        return true;
+    }
+    return false;
+}
+
+inline void format_unix_date(uint64_t unix_sec, char* out, size_t cap) {
+    if (!out || cap == 0) {
+        return;
+    }
+    if (unix_sec == 0) {
+        str_copy(out, cap, "-");
+        return;
+    }
+    uint64_t z = (unix_sec / 86400ULL) + 719468ULL;
+    uint64_t era = z / 146097ULL;
+    uint64_t doe = z - era * 146097ULL;
+    uint64_t yoe = (doe - doe / 1460ULL + doe / 36524ULL - doe / 146096ULL) / 365ULL;
+    uint64_t y = yoe + era * 400ULL;
+    uint64_t doy = doe - (365ULL * yoe + yoe / 4ULL - yoe / 100ULL);
+    uint64_t mp = (5ULL * doy + 2ULL) / 153ULL;
+    uint64_t d = doy - (153ULL * mp + 2ULL) / 5ULL + 1ULL;
+    uint64_t m = mp + (mp < 10ULL ? 3ULL : static_cast<uint64_t>(-9LL));
+    if (m <= 2ULL) {
+        ++y;
+    }
+    size_t p = str_append_uint_pad(out, 0, cap, y, 4, '0');
+    p = str_append_char(out, p, cap, '-');
+    p = str_append_uint_pad(out, p, cap, m, 2, '0');
+    p = str_append_char(out, p, cap, '-');
+    str_append_uint_pad(out, p, cap, d, 2, '0');
+}
+
+inline void format_us_as_ms1(uint32_t us, char* out, size_t cap) {
+    if (!out || cap == 0) {
+        return;
+    }
+    uint32_t tenths = (us + 50U) / 100U;
+    size_t p = str_append_uint(out, 0, cap, tenths / 10U);
+    p = str_append_char(out, p, cap, '.');
+    str_append_uint(out, p, cap, tenths % 10U);
+}
+
+// Spotlight -> TT-Term / TT-AI and app handoff internal queues (no global constructors).
 void enqueue_term_command(const char* cmd);
 bool dequeue_term_command(char* out, size_t cap);
-void enqueue_ai_query(const char* text);
-bool dequeue_ai_query(char* out, size_t cap);
+void enqueue_term_handoff(const char* line, const char* sender);
+bool dequeue_term_handoff(char* line_out, size_t line_cap, char* sender_out, size_t sender_cap);
 void enqueue_sec_scan(const char* target, const char* ports);
 bool dequeue_sec_scan(char* target_out, size_t target_cap, char* ports_out, size_t ports_cap);
+bool resolve_default_model_name(char* out, size_t cap);
 
 } // namespace ttos::apps::util

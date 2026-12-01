@@ -1,4 +1,4 @@
-/* TTOS 1.0 - QuickJS port: native ES module "socket" (spec rev 6 §7.13).
+/* TTOS 1.0 - QuickJS port: native ES module "socket" (spec rev 6 §7.13, rev 9 §7.25).
  *
  *   import * as socket from "socket"
  *   socket.connect(host, port, timeout_ms=5000)  -> TcpSocket
@@ -7,8 +7,17 @@
  *   socket.resolve(name, timeout_ms=5000)         -> "a.b.c.d"
  *   socket.ping(host, timeout_ms=2000)            -> number (ms)
  *
- * Synchronous: every call blocks the whole process like ttos.sleep_ms (the
- * kernel restarts the syscall, spec §4.3 E7). There is no global `socket`.
+ * Promise based (spec rev 9 §7.25), waiting in the main loop (event sources):
+ *   socket.connect_async(host, port, timeout_ms=10000)  -> Promise<TcpSocket>
+ *   TcpSocket.recv_async(max=4096, timeout_ms=-1)       -> Promise<Uint8Array|null>
+ *   TcpSocket.recv_text_async(max=4096, timeout_ms=-1)  -> Promise<string|null>
+ *   TcpSocket.send_async(data, timeout_ms=-1)           -> Promise<number>
+ *   TcpServer.accept_async(timeout_ms=-1)               -> Promise<TcpSocket>
+ *   UdpSocket.recv_from_async(max=1472, timeout_ms=-1)  -> Promise<{data, host, port}>
+ *
+ * The other methods are synchronous: every call blocks the whole process like
+ * ttos.sleep_ms (the kernel restarts the syscall, spec §4.3 E7). There is no
+ * global `socket`.
  * Data: a string is sent as UTF-8, ArrayBuffer / Uint8Array raw.
  * null = timeout, empty Uint8Array / "" = EOF. Errors throw ttos.OSError with
  * the negative TTOS_ERR_* code (qjs_throw_oserror), wrong argument types throw
@@ -24,6 +33,7 @@
 
 #define SOCK_RESOLVE_MS       5000    /* name resolution of connect / ping       */
 #define SOCK_CONNECT_DEF_MS   5000
+#define SOCK_CONNECT_ASYNC_DEF_MS 10000   /* connect_async (spec rev 9 §7.25)  */
 #define SOCK_RESOLVE_DEF_MS   5000
 #define SOCK_PING_DEF_MS      2000
 #define SOCK_RECV_DEF_MAX     4096
@@ -36,12 +46,16 @@ typedef enum sock_kind {
     SOCK_KIND_COUNT = 3
 } sock_kind_t;
 
+typedef struct sock_op sock_op_t;   /* pending promise operation (rev 9 §7.25) */
+
 typedef struct qjs_sock {
     int64_t         h;            /* socket handle, -1 after close()            */
     uint8_t         kind;         /* sock_kind_t                                */
     uint8_t         has_remote;
     uint16_t        local_port;   /* 0 = unknown (ephemeral, looked up lazily)  */
     ttos_sockaddr_t remote;
+    sock_op_t*      rx_op;        /* pending recv*_async / accept_async / recv_from_async */
+    sock_op_t*      tx_op;        /* pending send_async                          */
 } qjs_sock_t;
 
 static const char* const g_class_names[SOCK_KIND_COUNT] = { "TcpSocket", "TcpServer", "UdpSocket" };
@@ -386,6 +400,8 @@ static JSValue sock_close_common(JSContext* ctx, JSValueConst this_val, sock_kin
     }
     if (s->h > 0) {
         int64_t h = s->h;
+        /* Pending promises are rejected with OSError(-14) before NET_CLOSE. */
+        qjs_cancel_event_sources_for(h);
         s->h = -1;
         int64_t rc = ttos_net_close(h);
         if (rc < 0) {
@@ -413,12 +429,520 @@ static int64_t tcp_send_all(int64_t h, const sock_data_t* d) {
     return 0;
 }
 
+/* ---- promise based methods (spec rev 9 §7.25) ----------------------------------------
+ *
+ * Every *_async call first tries the operation without waiting (timeout 0).
+ * TTOS_ERR_AGAIN / TTOS_ERR_TIMEOUT -> one-shot event source (IN or OUT) with
+ * the deadline of the call; when it fires, the operation is tried again
+ * (again without waiting). Result: resolve, OSError(code) for kernel errors,
+ * OSError(-20) at the deadline, OSError(-14) when close() cancels the source.
+ * At most one pending receive (recv*_async, accept_async, recv_from_async) and
+ * one pending send_async per socket, a second one is rejected with
+ * OSError(-18). Argument errors and closed sockets throw synchronously like
+ * the blocking methods. The pending operation holds a reference to the socket
+ * object, so the finalizer never closes a socket under a pending promise. */
+
+typedef enum sock_op_kind {
+    OP_CONNECT = 0,
+    OP_RECV,
+    OP_RECV_TEXT,
+    OP_SEND,
+    OP_ACCEPT,
+    OP_RECV_FROM
+} sock_op_kind_t;
+
+struct sock_op {
+    uint8_t         kind;        /* sock_op_kind_t                                  */
+    int64_t         h;           /* socket handle                                   */
+    int64_t         deadline_ms; /* absolute uptime, -1 = none                      */
+    qjs_sock_t*     s;           /* owning socket (NULL for OP_CONNECT)             */
+    JSValue         sock_obj;    /* reference to the socket object (or undefined)   */
+    JSValue         resolve;
+    JSValue         reject;
+    size_t          max;         /* receive size                                    */
+    uint8_t*        data;        /* send: private copy of the bytes (malloc)        */
+    size_t          len;
+    size_t          off;
+    ttos_sockaddr_t remote;      /* connect target                                  */
+};
+
+static void async_event(JSContext* ctx, int id, uint32_t revents, void* opaque);
+
+/* Timeout argument of the async methods: -1 (default) = none, 0..600000. */
+static int arg_async_timeout(JSContext* ctx, int argc, JSValueConst* argv, int idx, const char* what,
+                             int64_t def, int64_t* deadline_out) {
+    int64_t tmo = 0;
+    if (arg_int_opt(ctx, argc, argv, idx, what, def, &tmo) < 0) {
+        return -1;
+    }
+    if (tmo < -1 || tmo > (int64_t)TTOS_NET_TIMEOUT_MAX) {
+        qjs_throw_oserror(ctx, TTOS_ERR_INVAL);
+        return -1;
+    }
+    *deadline_out = (tmo < 0) ? -1 : (int64_t)(ttos_uptime_ms() + (uint64_t)tmo);
+    return 0;
+}
+
+static sock_op_t* op_new(JSContext* ctx, sock_op_kind_t kind, int64_t h, int64_t deadline_ms) {
+    sock_op_t* op = (sock_op_t*)calloc(1, sizeof(*op));
+    if (!op) {
+        JS_ThrowOutOfMemory(ctx);
+        return NULL;
+    }
+    op->kind = (uint8_t)kind;
+    op->h = h;
+    op->deadline_ms = deadline_ms;
+    op->sock_obj = JS_UNDEFINED;
+    op->resolve = JS_UNDEFINED;
+    op->reject = JS_UNDEFINED;
+    return op;
+}
+
+/* Detaches op from its socket and frees it with every reference it holds. */
+static void op_free(JSContext* ctx, sock_op_t* op) {
+    if (op->s) {
+        if (op->s->rx_op == op) {
+            op->s->rx_op = NULL;
+        }
+        if (op->s->tx_op == op) {
+            op->s->tx_op = NULL;
+        }
+    }
+    JS_FreeValue(ctx, op->resolve);
+    JS_FreeValue(ctx, op->reject);
+    JS_FreeValue(ctx, op->sock_obj);
+    if (op->data) {
+        memset(op->data, 0, op->len);
+        free(op->data);
+    }
+    memset(op, 0, sizeof(*op));
+    free(op);
+}
+
+/* Calls fn(value) and reports an exception of the resolving function itself. */
+static void op_settle(JSContext* ctx, sock_op_t* op, bool ok, JSValue value) {
+    JSValue fn = ok ? op->resolve : op->reject;
+    JSValue r = JS_Call(ctx, fn, JS_UNDEFINED, 1, (JSValueConst*)&value);
+    if (JS_IsException(r)) {
+        qjs_report_exception(ctx);
+        qjs_loop_mark_failed();
+    }
+    JS_FreeValue(ctx, r);
+    JS_FreeValue(ctx, value);
+    op_free(ctx, op);
+}
+
+/* Rejects with the pending exception (e.g. out of memory while building the value). */
+static void op_reject_pending(JSContext* ctx, sock_op_t* op) {
+    op_settle(ctx, op, false, JS_GetException(ctx));
+}
+
+static void op_reject_code(JSContext* ctx, sock_op_t* op, int64_t code) {
+    qjs_throw_oserror(ctx, code);
+    op_reject_pending(ctx, op);
+}
+
+/* Waits for the readiness the operation needs. false: the op was settled. */
+static bool op_arm(JSContext* ctx, sock_op_t* op) {
+    const uint32_t ev = (op->kind == OP_CONNECT || op->kind == OP_SEND) ? TTOS_POLL_OUT : TTOS_POLL_IN;
+    if (qjs_add_event_source(TTOS_POLL_SOCKET, op->h, ev, op->deadline_ms, async_event, op) < 0) {
+        if (op->kind == OP_CONNECT && op->h > 0) {
+            (void)ttos_net_close(op->h);   /* the socket is closed on errors */
+            op->h = -1;
+        }
+        op_reject_code(ctx, op, TTOS_ERR_LIMIT);   /* more than QJS_MAX_EVENT_SOURCES */
+        return false;
+    }
+    return true;
+}
+
+static bool would_block(int64_t rc) {
+    return rc == TTOS_ERR_AGAIN || rc == TTOS_ERR_TIMEOUT;
+}
+
+/* One non-waiting attempt. Settles the op, or arms a new event source. */
+static void op_step(JSContext* ctx, sock_op_t* op) {
+    switch ((sock_op_kind_t)op->kind) {
+        case OP_CONNECT: {
+            int64_t rc = ttos_net_connect(op->h, &op->remote, 0);
+            if (would_block(rc)) {
+                (void)op_arm(ctx, op);   /* on failure op_arm closed the handle and rejected */
+                return;
+            }
+            if (rc < 0) {
+                (void)ttos_net_close(op->h);
+                op->h = -1;
+                op_reject_code(ctx, op, rc);
+                return;
+            }
+            JSValue obj = sock_wrap(ctx, op->h, SOCK_KIND_TCP, 0, &op->remote);
+            op->h = -1;   /* owned by obj now (closed by sock_wrap on failure) */
+            if (JS_IsException(obj)) {
+                op_reject_pending(ctx, op);
+                return;
+            }
+            op_settle(ctx, op, true, obj);
+            return;
+        }
+        case OP_RECV:
+        case OP_RECV_TEXT: {
+            uint8_t* buf = (uint8_t*)malloc(op->max);
+            if (!buf) {
+                JS_ThrowOutOfMemory(ctx);
+                op_reject_pending(ctx, op);
+                return;
+            }
+            int64_t rc = ttos_net_recv(op->h, buf, op->max, 0);
+            if (would_block(rc)) {
+                free(buf);
+                (void)op_arm(ctx, op);
+                return;
+            }
+            if (rc < 0) {
+                free(buf);
+                op_reject_code(ctx, op, rc);
+                return;
+            }
+            if (rc == 0) {
+                free(buf);
+                op_settle(ctx, op, true, JS_NULL);   /* EOF */
+                return;
+            }
+            size_t n = ((uint64_t)rc > op->max) ? op->max : (size_t)rc;
+            JSValue v = (op->kind == OP_RECV_TEXT) ? qjs_new_string_lossy(ctx, buf, n)
+                                                   : new_uint8_array(ctx, buf, n);
+            memset(buf, 0, n);
+            free(buf);
+            if (JS_IsException(v)) {
+                op_reject_pending(ctx, op);
+                return;
+            }
+            op_settle(ctx, op, true, v);
+            return;
+        }
+        case OP_SEND: {
+            while (op->off < op->len) {
+                int64_t rc = ttos_net_send(op->h, op->data + op->off, op->len - op->off, 0);
+                if (would_block(rc)) {
+                    (void)op_arm(ctx, op);
+                    return;
+                }
+                if (rc < 0) {
+                    op_reject_code(ctx, op, rc);
+                    return;
+                }
+                if (rc == 0) {
+                    op_reject_code(ctx, op, TTOS_ERR_CONNRESET);   /* TCP never accepts 0 bytes */
+                    return;
+                }
+                op->off += (size_t)rc;
+            }
+            op_settle(ctx, op, true, JS_NewInt64(ctx, (int64_t)op->len));
+            return;
+        }
+        case OP_ACCEPT: {
+            ttos_sockaddr_t peer;
+            memset(&peer, 0, sizeof(peer));
+            int64_t h = ttos_net_accept(op->h, &peer, 0);
+            if (would_block(h)) {
+                (void)op_arm(ctx, op);
+                return;
+            }
+            if (h < 0) {
+                op_reject_code(ctx, op, h);
+                return;
+            }
+            JSValue obj = sock_wrap(ctx, h, SOCK_KIND_TCP, op->s ? op->s->local_port : 0, &peer);
+            if (JS_IsException(obj)) {
+                op_reject_pending(ctx, op);
+                return;
+            }
+            op_settle(ctx, op, true, obj);
+            return;
+        }
+        case OP_RECV_FROM: {
+            uint8_t* buf = (uint8_t*)malloc(op->max);
+            if (!buf) {
+                JS_ThrowOutOfMemory(ctx);
+                op_reject_pending(ctx, op);
+                return;
+            }
+            ttos_sockaddr_t from;
+            memset(&from, 0, sizeof(from));
+            int64_t rc = ttos_net_recvfrom(op->h, buf, op->max, &from, 0);
+            if (would_block(rc)) {
+                free(buf);
+                (void)op_arm(ctx, op);
+                return;
+            }
+            if (rc < 0) {
+                free(buf);
+                op_reject_code(ctx, op, rc);
+                return;
+            }
+            size_t n = ((uint64_t)rc > op->max) ? op->max : (size_t)rc;
+            JSValue data = new_uint8_array(ctx, buf, n);
+            memset(buf, 0, n);
+            free(buf);
+            if (JS_IsException(data)) {
+                op_reject_pending(ctx, op);
+                return;
+            }
+            JSValue o = JS_NewObject(ctx);
+            if (JS_IsException(o)) {
+                JS_FreeValue(ctx, data);
+                op_reject_pending(ctx, op);
+                return;
+            }
+            if (JS_DefinePropertyValueStr(ctx, o, "data", data, JS_PROP_C_W_E) < 0 ||
+                JS_DefinePropertyValueStr(ctx, o, "host", qjs_new_ipv4_string(ctx, from.addr),
+                                          JS_PROP_C_W_E) < 0 ||
+                JS_DefinePropertyValueStr(ctx, o, "port", JS_NewInt32(ctx, from.port), JS_PROP_C_W_E) < 0) {
+                JS_FreeValue(ctx, o);
+                op_reject_pending(ctx, op);
+                return;
+            }
+            op_settle(ctx, op, true, o);
+            return;
+        }
+    }
+}
+
+/* Event source callback (one-shot, the source is already removed). */
+static void async_event(JSContext* ctx, int id, uint32_t revents, void* opaque) {
+    (void)id;
+    sock_op_t* op = (sock_op_t*)opaque;
+    if (revents & QJS_EV_CANCEL) {
+        op_reject_code(ctx, op, TTOS_ERR_BADF);   /* close() of the socket */
+        return;
+    }
+    if (revents & QJS_EV_TIMEOUT) {
+        if (op->kind == OP_CONNECT && op->h > 0) {
+            (void)ttos_net_close(op->h);   /* the socket is closed on errors */
+            op->h = -1;
+        }
+        op_reject_code(ctx, op, TTOS_ERR_TIMEOUT);
+        return;
+    }
+    op_step(ctx, op);
+}
+
+/* Creates the promise of op, then runs the first attempt. On failure to create
+ * the promise op is freed and JS_EXCEPTION is returned. */
+static JSValue op_start(JSContext* ctx, sock_op_t* op) {
+    JSValue funcs[2];
+    JSValue promise = JS_NewPromiseCapability(ctx, funcs);
+    if (JS_IsException(promise)) {
+        if (op->kind == OP_CONNECT && op->h > 0) {
+            (void)ttos_net_close(op->h);
+            op->h = -1;
+        }
+        op_free(ctx, op);
+        return JS_EXCEPTION;
+    }
+    op->resolve = funcs[0];
+    op->reject = funcs[1];
+    op_step(ctx, op);
+    return promise;
+}
+
+/* Rejected promise with OSError(code) (LIMIT for a second pending operation). */
+static JSValue rejected_with_code(JSContext* ctx, int64_t code) {
+    JSValue funcs[2];
+    JSValue promise = JS_NewPromiseCapability(ctx, funcs);
+    if (JS_IsException(promise)) {
+        return promise;
+    }
+    qjs_throw_oserror(ctx, code);
+    JSValue err = JS_GetException(ctx);
+    JSValue r = JS_Call(ctx, funcs[1], JS_UNDEFINED, 1, (JSValueConst*)&err);
+    JS_FreeValue(ctx, r);
+    JS_FreeValue(ctx, err);
+    JS_FreeValue(ctx, funcs[0]);
+    JS_FreeValue(ctx, funcs[1]);
+    return promise;
+}
+
+/* Common start of a socket method: a new op bound to s / this_val. rx selects
+ * the receive slot, otherwise the send slot. NULL with *early set to the
+ * rejected promise (LIMIT) or JS_EXCEPTION. */
+static sock_op_t* op_for_socket(JSContext* ctx, JSValueConst this_val, qjs_sock_t* s, bool rx,
+                                sock_op_kind_t kind, int64_t deadline_ms, JSValue* early) {
+    if ((rx && s->rx_op) || (!rx && s->tx_op)) {
+        *early = rejected_with_code(ctx, TTOS_ERR_LIMIT);
+        return NULL;
+    }
+    sock_op_t* op = op_new(ctx, kind, s->h, deadline_ms);
+    if (!op) {
+        *early = JS_EXCEPTION;
+        return NULL;
+    }
+    op->s = s;
+    op->sock_obj = JS_DupValue(ctx, this_val);
+    if (rx) {
+        s->rx_op = op;
+    } else {
+        s->tx_op = op;
+    }
+    return op;
+}
+
+static JSValue tcp_recv_async_common(JSContext* ctx, JSValueConst this_val, int argc, JSValueConst* argv,
+                                     bool as_text, const char* what) {
+    qjs_sock_t* s = sock_this(ctx, this_val, SOCK_KIND_TCP);
+    if (!s) {
+        return JS_EXCEPTION;
+    }
+    size_t max = 0;
+    int64_t deadline = -1;
+    if (arg_max(ctx, argc, argv, 0, what, SOCK_RECV_DEF_MAX, &max) < 0 ||
+        arg_async_timeout(ctx, argc, argv, 1, what, -1, &deadline) < 0) {
+        return JS_EXCEPTION;
+    }
+    JSValue early = JS_UNDEFINED;
+    sock_op_t* op = op_for_socket(ctx, this_val, s, true, as_text ? OP_RECV_TEXT : OP_RECV, deadline, &early);
+    if (!op) {
+        return early;
+    }
+    op->max = max;
+    return op_start(ctx, op);
+}
+
+static JSValue js_tcp_recv_async(JSContext* ctx, JSValueConst this_val, int argc, JSValueConst* argv) {
+    return tcp_recv_async_common(ctx, this_val, argc, argv, false, "recv_async");
+}
+
+static JSValue js_tcp_recv_text_async(JSContext* ctx, JSValueConst this_val, int argc, JSValueConst* argv) {
+    return tcp_recv_async_common(ctx, this_val, argc, argv, true, "recv_text_async");
+}
+
+static JSValue js_tcp_send_async(JSContext* ctx, JSValueConst this_val, int argc, JSValueConst* argv) {
+    qjs_sock_t* s = sock_this(ctx, this_val, SOCK_KIND_TCP);
+    if (!s) {
+        return JS_EXCEPTION;
+    }
+    if (argc < 1) {
+        return JS_ThrowTypeError(ctx, "send_async: Daten erwartet");
+    }
+    int64_t deadline = -1;
+    if (arg_async_timeout(ctx, argc, argv, 1, "send_async", -1, &deadline) < 0) {
+        return JS_EXCEPTION;
+    }
+    sock_data_t d;
+    if (data_get(ctx, argv[0], "send_async", &d) < 0) {
+        return JS_EXCEPTION;
+    }
+    /* Private copy: the caller may change the buffer while the send is pending. */
+    uint8_t* copy = (uint8_t*)malloc(d.len ? d.len : 1u);
+    if (!copy) {
+        data_free(ctx, &d);
+        return JS_ThrowOutOfMemory(ctx);
+    }
+    if (d.len) {
+        memcpy(copy, d.ptr, d.len);
+    }
+    const size_t len = d.len;
+    data_free(ctx, &d);
+
+    JSValue early = JS_UNDEFINED;
+    sock_op_t* op = op_for_socket(ctx, this_val, s, false, OP_SEND, deadline, &early);
+    if (!op) {
+        memset(copy, 0, len);
+        free(copy);
+        return early;
+    }
+    op->data = copy;
+    op->len = len;
+    op->off = 0;
+    return op_start(ctx, op);
+}
+
+static JSValue js_server_accept_async(JSContext* ctx, JSValueConst this_val, int argc, JSValueConst* argv) {
+    qjs_sock_t* s = sock_this(ctx, this_val, SOCK_KIND_SERVER);
+    if (!s) {
+        return JS_EXCEPTION;
+    }
+    int64_t deadline = -1;
+    if (arg_async_timeout(ctx, argc, argv, 0, "accept_async", -1, &deadline) < 0) {
+        return JS_EXCEPTION;
+    }
+    JSValue early = JS_UNDEFINED;
+    sock_op_t* op = op_for_socket(ctx, this_val, s, true, OP_ACCEPT, deadline, &early);
+    if (!op) {
+        return early;
+    }
+    return op_start(ctx, op);
+}
+
+static JSValue js_udp_recv_from_async(JSContext* ctx, JSValueConst this_val, int argc, JSValueConst* argv) {
+    qjs_sock_t* s = sock_this(ctx, this_val, SOCK_KIND_UDP);
+    if (!s) {
+        return JS_EXCEPTION;
+    }
+    size_t max = 0;
+    int64_t deadline = -1;
+    if (arg_max(ctx, argc, argv, 0, "recv_from_async", SOCK_UDP_DEF_MAX, &max) < 0 ||
+        arg_async_timeout(ctx, argc, argv, 1, "recv_from_async", -1, &deadline) < 0) {
+        return JS_EXCEPTION;
+    }
+    JSValue early = JS_UNDEFINED;
+    sock_op_t* op = op_for_socket(ctx, this_val, s, true, OP_RECV_FROM, deadline, &early);
+    if (!op) {
+        return early;
+    }
+    op->max = max;
+    return op_start(ctx, op);
+}
+
+/* socket.connect_async(host, port, timeout_ms = 10000) -> Promise<TcpSocket>.
+ * Names are resolved with the blocking NET_RESOLVE (5 s, spec rev 9 §7.8). */
+static JSValue js_socket_connect_async(JSContext* ctx, JSValueConst this_val, int argc, JSValueConst* argv) {
+    (void)this_val;
+    const char* host = arg_str(ctx, argc, argv, 0, "connect_async");
+    if (!host) {
+        return JS_EXCEPTION;
+    }
+    if (argc < 2 || !JS_IsNumber(argv[1])) {
+        JS_FreeCString(ctx, host);
+        return JS_ThrowTypeError(ctx, "connect_async: Port erwartet");
+    }
+    uint16_t port = 0;
+    int64_t deadline = -1;
+    if (arg_port(ctx, argc, argv, 1, "connect_async", 0, &port) < 0 ||
+        arg_async_timeout(ctx, argc, argv, 2, "connect_async", SOCK_CONNECT_ASYNC_DEF_MS, &deadline) < 0) {
+        JS_FreeCString(ctx, host);
+        return JS_EXCEPTION;
+    }
+    ttos_sockaddr_t to;
+    memset(&to, 0, sizeof(to));
+    int64_t rc = qjs_net_resolve_host(host, to.addr);
+    JS_FreeCString(ctx, host);
+    if (rc < 0) {
+        return rejected_with_code(ctx, rc);
+    }
+    to.port = port;
+    int64_t h = ttos_net_socket(TTOS_NET_TCP);
+    if (h < 0) {
+        return rejected_with_code(ctx, h);
+    }
+    sock_op_t* op = op_new(ctx, OP_CONNECT, h, deadline);
+    if (!op) {
+        (void)ttos_net_close(h);
+        return JS_EXCEPTION;
+    }
+    op->remote = to;
+    return op_start(ctx, op);
+}
+
 /* ---- TcpSocket ------------------------------------------------------------------------ */
 
 static JSValue js_tcp_send(JSContext* ctx, JSValueConst this_val, int argc, JSValueConst* argv) {
     qjs_sock_t* s = sock_this(ctx, this_val, SOCK_KIND_TCP);
     if (!s) {
         return JS_EXCEPTION;
+    }
+    if (s->tx_op) {
+        return qjs_throw_oserror(ctx, TTOS_ERR_LIMIT);   /* send_async pending */
     }
     if (argc < 1) {
         return JS_ThrowTypeError(ctx, "send: Daten erwartet");
@@ -439,6 +963,9 @@ static JSValue js_tcp_send_all(JSContext* ctx, JSValueConst this_val, int argc, 
     qjs_sock_t* s = sock_this(ctx, this_val, SOCK_KIND_TCP);
     if (!s) {
         return JS_EXCEPTION;
+    }
+    if (s->tx_op) {
+        return qjs_throw_oserror(ctx, TTOS_ERR_LIMIT);   /* send_async pending */
     }
     if (argc < 1) {
         return JS_ThrowTypeError(ctx, "send_all: Daten erwartet");
@@ -464,6 +991,9 @@ static JSValue tcp_recv_common(JSContext* ctx, JSValueConst this_val, int argc, 
     }
     size_t max = 0;
     int64_t tmo = 0;
+    if (s->rx_op) {
+        return qjs_throw_oserror(ctx, TTOS_ERR_LIMIT);   /* receive promise pending */
+    }
     if (arg_max(ctx, argc, argv, 0, what, SOCK_RECV_DEF_MAX, &max) < 0 ||
         arg_int_opt(ctx, argc, argv, 1, what, TTOS_NET_FOREVER, &tmo) < 0) {
         return JS_EXCEPTION;
@@ -530,6 +1060,9 @@ static const JSCFunctionListEntry g_tcp_proto[] = {
     JS_CFUNC_DEF("send_all", 1, js_tcp_send_all),
     JS_CFUNC_DEF("recv", 0, js_tcp_recv),
     JS_CFUNC_DEF("recv_text", 0, js_tcp_recv_text),
+    JS_CFUNC_DEF("recv_async", 0, js_tcp_recv_async),
+    JS_CFUNC_DEF("recv_text_async", 0, js_tcp_recv_text_async),
+    JS_CFUNC_DEF("send_async", 1, js_tcp_send_async),
     JS_CFUNC_DEF("close", 0, js_tcp_close),
     JS_CGETSET_DEF("remote", js_tcp_get_remote, NULL),
     JS_CGETSET_DEF("local_port", js_tcp_get_local_port, NULL),
@@ -541,6 +1074,9 @@ static JSValue js_server_accept(JSContext* ctx, JSValueConst this_val, int argc,
     qjs_sock_t* s = sock_this(ctx, this_val, SOCK_KIND_SERVER);
     if (!s) {
         return JS_EXCEPTION;
+    }
+    if (s->rx_op) {
+        return qjs_throw_oserror(ctx, TTOS_ERR_LIMIT);   /* accept_async pending */
     }
     int64_t tmo = 0;
     if (arg_int_opt(ctx, argc, argv, 0, "accept", TTOS_NET_FOREVER, &tmo) < 0) {
@@ -573,6 +1109,7 @@ static JSValue js_server_get_port(JSContext* ctx, JSValueConst this_val) {
 
 static const JSCFunctionListEntry g_server_proto[] = {
     JS_CFUNC_DEF("accept", 0, js_server_accept),
+    JS_CFUNC_DEF("accept_async", 0, js_server_accept_async),
     JS_CFUNC_DEF("close", 0, js_server_close),
     JS_CGETSET_DEF("port", js_server_get_port, NULL),
 };
@@ -628,6 +1165,9 @@ static JSValue js_udp_recv_from(JSContext* ctx, JSValueConst this_val, int argc,
     }
     size_t max = 0;
     int64_t tmo = 0;
+    if (s->rx_op) {
+        return qjs_throw_oserror(ctx, TTOS_ERR_LIMIT);   /* recv_from_async pending */
+    }
     if (arg_max(ctx, argc, argv, 0, "recv_from", SOCK_UDP_DEF_MAX, &max) < 0 ||
         arg_int_opt(ctx, argc, argv, 1, "recv_from", TTOS_NET_FOREVER, &tmo) < 0) {
         return JS_EXCEPTION;
@@ -683,6 +1223,7 @@ static JSValue js_udp_get_local_port(JSContext* ctx, JSValueConst this_val) {
 static const JSCFunctionListEntry g_udp_proto[] = {
     JS_CFUNC_DEF("send_to", 3, js_udp_send_to),
     JS_CFUNC_DEF("recv_from", 0, js_udp_recv_from),
+    JS_CFUNC_DEF("recv_from_async", 0, js_udp_recv_from_async),
     JS_CFUNC_DEF("close", 0, js_udp_close),
     JS_CGETSET_DEF("local_port", js_udp_get_local_port, NULL),
 };
@@ -877,6 +1418,7 @@ int qjs_socket_init(JSContext* ctx, JSValueConst ns) {
         return -1;
     }
     if (qjs_set_function(ctx, ns, "connect", js_socket_connect, 2) < 0 ||
+        qjs_set_function(ctx, ns, "connect_async", js_socket_connect_async, 2) < 0 ||
         qjs_set_function(ctx, ns, "listen", js_socket_listen, 1) < 0 ||
         qjs_set_function(ctx, ns, "udp", js_socket_udp, 0) < 0 ||
         qjs_set_function(ctx, ns, "resolve", js_socket_resolve, 1) < 0 ||

@@ -8,6 +8,8 @@
  * into it and calls TTOS_SYS_WIN_PRESENT; the compositor copies the surface into
  * the window's content area. Decorations (title bar, traffic lights, shadow)
  * are always drawn by the kernel.
+ * Rev 9: resizable windows, wheel and open-path events, Unicode code points (spec rev 9 §6.13).
+ * Rev 10: TTOS_EV_HANDOFF (spec rev 10 §6.16).
  */
 #pragma once
 
@@ -30,11 +32,13 @@ TTOS_STATIC_ASSERT(sizeof(ttos_rect_t) == 16, "ttos_rect_t must be 16 bytes");
 typedef struct ttos_win_desc {
     int32_t  width;        /* content size in pixels, clamped to MIN/MAX   */
     int32_t  height;
-    uint32_t flags;        /* reserved, must be 0                          */
+    uint32_t flags;        /* TTOS_WIN_F_*, other bits must be 0           */
     uint32_t _pad;
     char     title[56];    /* NUL-terminated                               */
 } ttos_win_desc_t;
 TTOS_STATIC_ASSERT(sizeof(ttos_win_desc_t) == 72, "ttos_win_desc_t must be 72 bytes");
+
+#define TTOS_WIN_F_RESIZABLE  0x01u  /* surface allocated at MAX size, stride TTOS_WIN_MAX_W */
 
 typedef struct ttos_win_info {
     uint64_t surface;      /* user VA of the ARGB8888 surface              */
@@ -56,6 +60,10 @@ TTOS_STATIC_ASSERT(sizeof(ttos_win_info_t) == 32, "ttos_win_info_t must be 32 by
 #define TTOS_EV_FOCUS_IN    6
 #define TTOS_EV_FOCUS_OUT   7
 #define TTOS_EV_REDRAW      8   /* surface content must be presented again        */
+#define TTOS_EV_WHEEL       9   /* x/y = position, (int32_t)key = steps, +1 up / -1 down  */
+#define TTOS_EV_RESIZE     10   /* x = new content width, y = new content height          */
+#define TTOS_EV_OPEN_PATH  11   /* a path waits: TTOS_SYS_DESKTOP / TTOS_DESK_TAKE_PATH    */
+#define TTOS_EV_HANDOFF    12   /* a handoff waits: TTOS_SYS_DESKTOP / TTOS_DESK_TAKE_HANDOFF  */
 
 /* Mouse buttons (ttos_event_t.buttons) */
 #define TTOS_BTN_LEFT    0x01u
@@ -103,8 +111,8 @@ typedef struct ttos_event {
     uint16_t mods;         /* TTOS_MOD_*                                   */
     int32_t  x;            /* content-relative mouse position              */
     int32_t  y;
-    uint32_t key;          /* TTOS_KEY_* for KEY_DOWN, else 0              */
-    uint32_t ch;           /* printable ASCII 0x20..0x7E or 0              */
+    uint32_t key;          /* TTOS_KEY_* for KEY_DOWN, wheel steps for WHEEL, else 0 */
+    uint32_t ch;           /* KEY_DOWN: Unicode code point (0x20..0x7E, 0xA0..0xFFFF) or 0 */
     uint64_t time_ms;      /* uptime when the event was generated          */
 } ttos_event_t;
 TTOS_STATIC_ASSERT(sizeof(ttos_event_t) == 32, "ttos_event_t must be 32 bytes");

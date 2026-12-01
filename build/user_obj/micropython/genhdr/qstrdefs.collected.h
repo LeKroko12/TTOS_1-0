@@ -2,6 +2,14 @@ Q(ACCENT)
 
 Q(AF_INET)
 
+Q(ANCHOR_BOTTOM)
+
+Q(ANCHOR_LEFT)
+
+Q(ANCHOR_RIGHT)
+
+Q(ANCHOR_TOP)
+
 Q(ArithmeticError)
 
 Q(ArithmeticError)
@@ -28,15 +36,27 @@ Q(BytesIO)
 
 Q(BytesIO)
 
+Q(Callback)
+
 Q(Canvas)
 
 Q(Canvas)
 
 Q(DANGER)
 
+Q(ED_NO_GUTTER)
+
+Q(ED_READONLY)
+
+Q(ED_WRAP)
+
 Q(EOFError)
 
 Q(EOFError)
+
+Q(Editor)
+
+Q(Editor)
 
 Q(Ellipsis)
 
@@ -45,6 +65,12 @@ Q(Ellipsis)
 Q(Exception)
 
 Q(Exception)
+
+Q(FD_DIR)
+
+Q(FD_OPEN)
+
+Q(FD_SAVE)
 
 Q(FG)
 
@@ -53,6 +79,20 @@ Q(FileIO)
 Q(GeneratorExit)
 
 Q(GeneratorExit)
+
+Q(HL_ACCENT)
+
+Q(HL_COMMENT)
+
+Q(HL_KEYWORD)
+
+Q(HL_NUMBER)
+
+Q(HL_PREPROC)
+
+Q(HL_STRING)
+
+Q(HL_TEXT)
 
 Q(IPPROTO_TCP)
 
@@ -72,13 +112,25 @@ Q(IndexError)
 
 Q(KEY_BACKSPACE)
 
+Q(KEY_DELETE)
+
 Q(KEY_DOWN)
+
+Q(KEY_END)
 
 Q(KEY_ENTER)
 
 Q(KEY_ESCAPE)
 
+Q(KEY_F5)
+
+Q(KEY_HOME)
+
 Q(KEY_LEFT)
+
+Q(KEY_PAGE_DOWN)
+
+Q(KEY_PAGE_UP)
 
 Q(KEY_RIGHT)
 
@@ -93,6 +145,22 @@ Q(KeyError)
 Q(KeyboardInterrupt)
 
 Q(KeyboardInterrupt)
+
+Q(LANG_C)
+
+Q(LANG_JS)
+
+Q(LANG_NONE)
+
+Q(LANG_PY)
+
+Q(LANG_RS)
+
+Q(LANG_TTSH)
+
+Q(List)
+
+Q(List)
 
 Q(LookupError)
 
@@ -143,6 +211,10 @@ Q(SOCK_STREAM)
 Q(SOL_SOCKET)
 
 Q(SO_REUSEADDR)
+
+Q(Scroll)
+
+Q(Scroll)
 
 Q(StdFile)
 
@@ -542,11 +614,23 @@ Q(add_canvas)
 
 Q(add_checkbox)
 
+Q(add_editor)
+
 Q(add_input)
 
 Q(add_label)
 
+Q(add_list)
+
+Q(add_menu_button)
+
 Q(add_progress)
+
+Q(add_row)
+
+Q(add_scroll)
+
+Q(add_tabs)
 
 Q(add_textbox)
 
@@ -577,6 +661,8 @@ Q(array)
 Q(array)
 
 Q(array)
+
+Q(ascending)
 
 Q(asin)
 
@@ -626,6 +712,8 @@ Q(cap_request)
 
 Q(ceil)
 
+Q(cells)
+
 Q(chr)
 
 Q(classmethod)
@@ -642,6 +730,18 @@ Q(clear)
 
 Q(clear)
 
+Q(clear)
+
+Q(clipboard_clear)
+
+Q(clipboard_get)
+
+Q(clipboard_get)
+
+Q(clipboard_set)
+
+Q(clipboard_set)
+
 Q(close)
 
 Q(close)
@@ -656,6 +756,8 @@ Q(close)
 
 Q(closure)
 
+Q(col)
+
 Q(collect)
 
 Q(collections)
@@ -668,6 +770,8 @@ Q(color)
 
 Q(color)
 
+Q(columns)
+
 Q(compile)
 
 Q(complex)
@@ -676,6 +780,8 @@ Q(complex)
 
 Q(configured)
 
+Q(confirm)
+
 Q(connect)
 
 Q(connections)
@@ -683,6 +789,8 @@ Q(connections)
 Q(const)
 
 Q(const)
+
+Q(copy)
 
 Q(copy)
 
@@ -704,9 +812,17 @@ Q(count)
 
 Q(count)
 
+Q(count)
+
 Q(cpu_load_permille)
 
 Q(cpu_ticks)
+
+Q(cursor)
+
+Q(cut)
+
+Q(data)
 
 Q(decode)
 
@@ -806,6 +922,8 @@ Q(file)
 
 Q(file)
 
+Q(file_dialog)
+
 Q(fileno)
 
 Q(filter)
@@ -813,6 +931,8 @@ Q(filter)
 Q(filter)
 
 Q(find)
+
+Q(flags)
 
 Q(flags)
 
@@ -874,6 +994,12 @@ Q(generator)
 
 Q(get)
 
+Q(get_cell)
+
+Q(get_data)
+
+Q(get_selection)
+
 Q(get_text)
 
 Q(get_value)
@@ -922,6 +1048,12 @@ Q(height)
 
 Q(height)
 
+Q(height)
+
+Q(height)
+
+Q(height)
+
 Q(hex)
 
 Q(hide)
@@ -945,6 +1077,10 @@ Q(index)
 Q(index)
 
 Q(input)
+
+Q(input_dialog)
+
+Q(insert)
 
 Q(insert)
 
@@ -1004,6 +1140,8 @@ Q(isupper)
 
 Q(items)
 
+Q(items)
+
 Q(iter)
 
 Q(iterable)
@@ -1038,6 +1176,8 @@ Q(killswitch)
 
 Q(killswitch)
 
+Q(labels)
+
 Q(last_block_ms)
 
 Q(ldexp)
@@ -1047,6 +1187,8 @@ Q(len)
 Q(lgamma)
 
 Q(line)
+
+Q(line_count)
 
 Q(link)
 
@@ -1138,6 +1280,8 @@ Q(mode)
 
 Q(modf)
 
+Q(modified)
+
 Q(module)
 
 Q(modules)
@@ -1164,15 +1308,29 @@ Q(object)
 
 Q(oct)
 
+Q(on_activate)
+
+Q(on_change)
+
+Q(on_change)
+
 Q(on_change)
 
 Q(on_click)
 
 Q(on_close)
 
+Q(on_context)
+
 Q(on_key)
 
 Q(on_mouse)
+
+Q(on_pick)
+
+Q(on_resize)
+
+Q(on_select)
 
 Q(on_submit)
 
@@ -1190,7 +1348,13 @@ Q(pack)
 
 Q(pack_into)
 
+Q(page)
+
 Q(parent)
+
+Q(parent)
+
+Q(paste)
 
 Q(path)
 
@@ -1217,6 +1381,8 @@ Q(pop)
 Q(pop)
 
 Q(popitem)
+
+Q(popup_menu)
 
 Q(port)
 
@@ -1302,11 +1468,15 @@ Q(remove)
 
 Q(remove)
 
+Q(remove_row)
+
 Q(rename)
 
 Q(replace)
 
 Q(repr)
+
+Q(resizable)
 
 Q(reverse)
 
@@ -1342,11 +1512,33 @@ Q(screen_h)
 
 Q(screen_w)
 
+Q(scroll_to)
+
+Q(scroll_to_end)
+
 Q(search)
 
 Q(search)
 
 Q(seek)
+
+Q(select)
+
+Q(selected)
+
+Q(self)
+
+Q(self)
+
+Q(self)
+
+Q(self)
+
+Q(self)
+
+Q(self)
+
+Q(self)
 
 Q(self)
 
@@ -1383,6 +1575,26 @@ Q(separators)
 Q(set)
 
 Q(set)
+
+Q(set_anchor)
+
+Q(set_cell)
+
+Q(set_content)
+
+Q(set_cursor)
+
+Q(set_flags)
+
+Q(set_language)
+
+Q(set_modified)
+
+Q(set_parent)
+
+Q(set_rect)
+
+Q(set_selection)
 
 Q(set_text)
 
@@ -1425,6 +1637,8 @@ Q(socket)
 Q(socket)
 
 Q(socket)
+
+Q(sort)
 
 Q(sort)
 
@@ -1513,6 +1727,8 @@ Q(tanh)
 Q(tcp)
 
 Q(tell)
+
+Q(text)
 
 Q(text)
 
@@ -1638,13 +1854,19 @@ Q(width)
 
 Q(width)
 
-Q(write)
+Q(width)
+
+Q(width)
+
+Q(width)
+
+Q(width)
 
 Q(write)
 
 Q(write)
 
-Q(x)
+Q(write)
 
 Q(x)
 
@@ -1659,6 +1881,24 @@ Q(x)
 Q(x)
 
 Q(x)
+
+Q(x)
+
+Q(x)
+
+Q(x)
+
+Q(x)
+
+Q(x)
+
+Q(y)
+
+Q(y)
+
+Q(y)
+
+Q(y)
 
 Q(y)
 

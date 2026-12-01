@@ -1,9 +1,9 @@
 // TTOS 1.0 - Shared Rust ABI definitions
-// Single source of truth in Rust for kernel/include/ttos/abi/{types,fs,caps,net,kernel_rust}.h.
+// Single source of truth in Rust for kernel/include/ttos/abi/{types,fs,caps,net,ai,kernel_rust}.h.
 
 use core::cell::UnsafeCell;
 use core::mem::{offset_of, size_of};
-use core::sync::atomic::{compiler_fence, Ordering};
+use core::sync::atomic::{compiler_fence, fence, Ordering};
 
 // =========================================================================
 // Status & Error Codes (abi/types.h)
@@ -61,15 +61,29 @@ pub const TTOS_CAP_PROC: u64 = 1u64 << 5;
 pub const TTOS_CAP_SYSINFO: u64 = 1u64 << 6;
 pub const TTOS_CAP_NET: u64 = 1u64 << 7;
 pub const TTOS_CAP_VAULT: u64 = 1u64 << 8;
+pub const TTOS_CAP_CLIPBOARD: u64 = 1u64 << 9;
+pub const TTOS_CAP_AI: u64 = 1u64 << 10;
+pub const TTOS_CAP_NET_RAW: u64 = 1u64 << 11;
+pub const TTOS_CAP_SYS_ADMIN: u64 = 1u64 << 12;
 
-pub const TTOS_CAP_ALL_DEFINED: u64 = 0x1FF;
-pub const TTOS_CAP_AUTO_GRANT: u64 = TTOS_CAP_CONSOLE | TTOS_CAP_GUI | TTOS_CAP_SYSINFO;
+pub const TTOS_CAP_ALL_DEFINED: u64 = 0x1FFF;
+pub const TTOS_CAP_AUTO_GRANT: u64 =
+    TTOS_CAP_CONSOLE | TTOS_CAP_GUI | TTOS_CAP_SYSINFO | TTOS_CAP_AI;
 
 pub const TTSB_ALLOW: i32 = 0;
 pub const TTSB_DENY: i32 = 1;
 pub const TTSB_ASK: i32 = 2;
 
 pub const TTOS_PROMPT_TIMEOUT_MS: u32 = 30_000;
+
+// =========================================================================
+// Clipboard Constants (abi/syscall.h, spec rev 7 §4.7, §10.9)
+// =========================================================================
+
+pub const TTOS_CLIP_GET: u32 = 1;
+pub const TTOS_CLIP_SET: u32 = 2;
+pub const TTOS_CLIP_CLEAR: u32 = 3;
+pub const TTOS_CLIP_MAX: usize = 16384;
 
 // =========================================================================
 // File Types & Permission Flags (abi/fs.h)
@@ -125,6 +139,7 @@ pub const TTOS_TCP_TIME_WAIT: u8 = 10;
 pub const TTOS_NET_DHCP_OFF: u8 = 0;
 pub const TTOS_NET_DHCP_RUNNING: u8 = 1;
 pub const TTOS_NET_DHCP_BOUND: u8 = 2;
+pub const TTOS_NET_DHCP_STATIC: u8 = 3;
 
 // =========================================================================
 // Kernel-Internal Network, Firewall, Scanner, Capture & AI Constants (abi/kernel_rust.h)
@@ -164,6 +179,86 @@ pub const TTAI_STATE_BLOCKED: i32 = 3;
 pub const TTAI_REQ_RUNNING: i32 = 0;
 pub const TTAI_REQ_DONE: i32 = 1;
 pub const TTAI_REQ_ERROR: i32 = 2;
+
+// =========================================================================
+// Rev 7 Constants (abi/kernel_rust.h, spec rev 7 §5.11, §8.5, §8.8-§8.11)
+// =========================================================================
+
+pub const TTNET_FW_F_PERSIST: u8 = 0x01;
+
+pub const TTNET_IPCFG_DHCP: u8 = 1;
+pub const TTNET_IPCFG_STATIC: u8 = 2;
+pub const TTNET_IPCFG_SRC_USER: u8 = 0;
+pub const TTNET_IPCFG_SRC_CMDLINE: u8 = 1;
+pub const TTNET_IPCFG_SRC_DB: u8 = 2;
+
+pub const TTFS_VAULT_NONE: i32 = 0;
+pub const TTFS_VAULT_LOCKED: i32 = 1;
+pub const TTFS_VAULT_UNLOCKED: i32 = 2;
+pub const TTFS_VAULT_PW_MIN: usize = 4;
+pub const TTFS_VAULT_PW_MAX: usize = 128;
+pub const TTFS_VAULT_SEAL_OVERHEAD: usize = 36;
+
+pub const TTSB_DB_ENTRIES_MAX: usize = 32;
+pub const TTSB_PERSISTABLE: u64 = TTOS_CAP_FS_READ
+    | TTOS_CAP_FS_WRITE
+    | TTOS_CAP_PROC
+    | TTOS_CAP_NET
+    | TTOS_CAP_CLIPBOARD
+    | TTOS_CAP_NET_RAW;
+
+// =========================================================================
+// Rev 9 Constants (abi/kernel_rust.h, spec rev 9 §4.10, §8.14, §9.11)
+// =========================================================================
+
+pub const TTSB_SYSTEM_GRANT: u64 = TTOS_CAP_CONSOLE
+    | TTOS_CAP_GUI
+    | TTOS_CAP_FS_READ
+    | TTOS_CAP_FS_WRITE
+    | TTOS_CAP_PROC
+    | TTOS_CAP_SYSINFO
+    | TTOS_CAP_CLIPBOARD
+    | TTOS_CAP_AI;
+
+pub const TTNET_POLL_IN: i32 = 0x01;
+pub const TTNET_POLL_OUT: i32 = 0x02;
+pub const TTNET_POLL_ERR: i32 = 0x04;
+pub const TTNET_POLL_HUP: i32 = 0x08;
+
+// =========================================================================
+// Rev 8 AI Constants (abi/ai.h, spec rev 8 §4.6, §4.9, §8.3, §10.10)
+// =========================================================================
+
+pub const TTOS_AI_ROUTE_DEFAULT: u32 = 0;
+pub const TTOS_AI_ROUTE_LOCAL: u32 = 1;
+pub const TTOS_AI_ROUTE_HOST: u32 = 2;
+
+pub const TTOS_AI_OP_SUBMIT: u32 = 1;
+pub const TTOS_AI_OP_READ: u32 = 2;
+pub const TTOS_AI_OP_CANCEL: u32 = 3;
+pub const TTOS_AI_OP_INFO: u32 = 4;
+
+pub const TTOS_AI_SERVE_READY: u32 = 1;
+pub const TTOS_AI_SERVE_TAKE: u32 = 2;
+pub const TTOS_AI_SERVE_EMIT: u32 = 3;
+pub const TTOS_AI_SERVE_DONE: u32 = 4;
+
+pub const TTOS_AI_LOCAL_NONE: u8 = 0;
+pub const TTOS_AI_LOCAL_IDLE: u8 = 1;
+pub const TTOS_AI_LOCAL_STARTING: u8 = 2;
+pub const TTOS_AI_LOCAL_READY: u8 = 3;
+pub const TTOS_AI_LOCAL_BUSY: u8 = 4;
+
+pub const TTOS_AI_SRC_DEFAULT: u8 = 0;
+pub const TTOS_AI_SRC_USER: u8 = 1;
+pub const TTOS_AI_SRC_DB: u8 = 2;
+
+pub const TTOS_AI_TEMP_DEFAULT: u32 = 0xFFFF_FFFF;
+pub const TTOS_AI_MAX_TOKENS_DEFAULT: u32 = 256;
+pub const TTOS_AI_MAX_TOKENS_MAX: u32 = 1024;
+pub const TTOS_AI_EMIT_MAX: usize = 1024;
+pub const TTOS_AI_ERRTEXT_MAX: usize = 60;
+pub const TTOS_AI_MODEL_NAME_MAX: usize = 24;
 
 // =========================================================================
 // Shared FFI Structs (abi/net.h & abi/kernel_rust.h)
@@ -255,7 +350,7 @@ pub struct TtnetFwRule {
     pub dir: u8,
     pub action: u8,
     pub proto: u8,
-    pub _pad0: u8,
+    pub flags: u8,
     pub port: u16,
     pub _pad1: u16,
     pub pid: u32,
@@ -338,6 +433,64 @@ pub struct TtnetCapMeta {
     pub dst_port: u16,
 }
 
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct TtnetIpcfg {
+    pub mode: u8,
+    pub prefix_len: u8,
+    pub persist: u8,
+    pub source: u8,
+    pub ip: [u8; 4],
+    pub gateway: [u8; 4],
+    pub dns: [u8; 4],
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct TtsbDbEntry {
+    pub app: [u8; 32],
+    pub path: [u8; 256],
+    pub elf_sha256: [u8; 32],
+    pub allow: u64,
+    pub deny: u64,
+    pub updated: u64,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct TtosAiParams {
+    pub route: u32,
+    pub max_tokens: u32,
+    pub temperature_milli: u32,
+    pub top_p_milli: u32,
+    pub seed: u64,
+    pub model: [u8; TTOS_AI_MODEL_NAME_MAX],
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct TtosAiJob {
+    pub id: i32,
+    pub prompt_len: u32,
+    pub params: TtosAiParams,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct TtosAiInfo {
+    pub route: u8,
+    pub route_source: u8,
+    pub local_state: u8,
+    pub host_state: u8,
+    pub stealth: u8,
+    pub route_saved: u8,
+    pub _pad: [u8; 2],
+    pub local_requests: u32,
+    pub local_tok_s_x10: u32,
+    pub local_model: [u8; TTOS_AI_MODEL_NAME_MAX],
+    pub host_model: [u8; 48],
+}
+
 // Compile-time ABI layout verification (size and field offsets)
 const _: () = {
     assert!(size_of::<TtfsStats>() == 64);
@@ -389,6 +542,7 @@ const _: () = {
 
     assert!(size_of::<TtnetFwRule>() == 56);
     assert!(offset_of!(TtnetFwRule, id) == 0);
+    assert!(offset_of!(TtnetFwRule, flags) == 7);
     assert!(offset_of!(TtnetFwRule, port) == 8);
     assert!(offset_of!(TtnetFwRule, pid) == 12);
     assert!(offset_of!(TtnetFwRule, app) == 16);
@@ -435,6 +589,49 @@ const _: () = {
     assert!(offset_of!(TtnetCapMeta, dst_addr) == 24);
     assert!(offset_of!(TtnetCapMeta, src_port) == 28);
     assert!(offset_of!(TtnetCapMeta, dst_port) == 30);
+
+    assert!(size_of::<TtnetIpcfg>() == 16);
+    assert!(offset_of!(TtnetIpcfg, mode) == 0);
+    assert!(offset_of!(TtnetIpcfg, prefix_len) == 1);
+    assert!(offset_of!(TtnetIpcfg, persist) == 2);
+    assert!(offset_of!(TtnetIpcfg, source) == 3);
+    assert!(offset_of!(TtnetIpcfg, ip) == 4);
+    assert!(offset_of!(TtnetIpcfg, gateway) == 8);
+    assert!(offset_of!(TtnetIpcfg, dns) == 12);
+
+    assert!(size_of::<TtsbDbEntry>() == 344);
+    assert!(offset_of!(TtsbDbEntry, app) == 0);
+    assert!(offset_of!(TtsbDbEntry, path) == 32);
+    assert!(offset_of!(TtsbDbEntry, elf_sha256) == 288);
+    assert!(offset_of!(TtsbDbEntry, allow) == 320);
+    assert!(offset_of!(TtsbDbEntry, deny) == 328);
+    assert!(offset_of!(TtsbDbEntry, updated) == 336);
+
+    assert!(size_of::<TtosAiParams>() == 48);
+    assert!(offset_of!(TtosAiParams, route) == 0);
+    assert!(offset_of!(TtosAiParams, max_tokens) == 4);
+    assert!(offset_of!(TtosAiParams, temperature_milli) == 8);
+    assert!(offset_of!(TtosAiParams, top_p_milli) == 12);
+    assert!(offset_of!(TtosAiParams, seed) == 16);
+    assert!(offset_of!(TtosAiParams, model) == 24);
+
+    assert!(size_of::<TtosAiJob>() == 56);
+    assert!(offset_of!(TtosAiJob, id) == 0);
+    assert!(offset_of!(TtosAiJob, prompt_len) == 4);
+    assert!(offset_of!(TtosAiJob, params) == 8);
+
+    assert!(size_of::<TtosAiInfo>() == 88);
+    assert!(offset_of!(TtosAiInfo, route) == 0);
+    assert!(offset_of!(TtosAiInfo, route_source) == 1);
+    assert!(offset_of!(TtosAiInfo, local_state) == 2);
+    assert!(offset_of!(TtosAiInfo, host_state) == 3);
+    assert!(offset_of!(TtosAiInfo, stealth) == 4);
+    assert!(offset_of!(TtosAiInfo, route_saved) == 5);
+    assert!(offset_of!(TtosAiInfo, _pad) == 6);
+    assert!(offset_of!(TtosAiInfo, local_requests) == 8);
+    assert!(offset_of!(TtosAiInfo, local_tok_s_x10) == 12);
+    assert!(offset_of!(TtosAiInfo, local_model) == 16);
+    assert!(offset_of!(TtosAiInfo, host_model) == 40);
 };
 
 // =========================================================================
@@ -468,4 +665,21 @@ pub fn zero_bytes(buf: &mut [u8]) {
         }
     }
     compiler_fence(Ordering::SeqCst);
+    fence(Ordering::SeqCst);
+}
+
+/// Overwrites an arbitrary typed region with zero bytes via volatile writes.
+#[inline(never)]
+pub unsafe fn zero_raw(ptr: *mut u8, len: usize) {
+    let mut i = 0usize;
+    while i < len {
+        core::ptr::write_volatile(ptr.add(i), 0);
+        i += 1;
+    }
+}
+
+#[inline(never)]
+pub fn wipe_fence() {
+    compiler_fence(Ordering::SeqCst);
+    fence(Ordering::SeqCst);
 }

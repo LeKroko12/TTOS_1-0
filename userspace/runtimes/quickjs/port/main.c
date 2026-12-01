@@ -319,6 +319,7 @@ static int run_repl(JSContext* ctx) {
         }
         qjs_run_jobs(ctx);
         qjs_run_due_timers(ctx);
+        qjs_events_dispatch_nowait(ctx);   /* promise sockets (spec rev 9 §7.25) */
         qjs_run_jobs(ctx);
     }
     qjs_dbuf_free(&src);
@@ -361,6 +362,7 @@ static int run_js(const char* path, int extra_argc, char** extra_argv) {
         return QJS_EXIT_NOMEM;
     }
     qjs_loop_init(rt);
+    qjs_loop_bind_context(ctx);
     qjs_loader_install(rt);
 
     JSValue args = make_script_args(ctx, path ? path : "", extra_argc, extra_argv);
